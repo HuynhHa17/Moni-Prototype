@@ -39,3 +39,15 @@ services:
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
+  podinfo:
+    image: ghcr.io/stefanprodan/podinfo:6.17.0
+    restart: unless-stopped
+    command: ["./podinfo", "--port=9898", "--level=info", "--ui-message=moni-podinfo"]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    expose: ["9898"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9898/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
