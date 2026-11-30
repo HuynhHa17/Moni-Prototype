@@ -92,12 +92,22 @@ scrape_configs:
           - /etc/prometheus/targets/http.json
         refresh_interval: 15s
     relabel_configs:
+      - source_labels: [module]
+        regex: (.+)
+        target_label: __param_module
       - source_labels: [__address__]
         target_label: __param_target
       - source_labels: [__param_target]
         target_label: instance
       - target_label: __address__
         replacement: blackbox:9115
+
+  - job_name: podinfo
+    metrics_path: /metrics
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/podinfo.json
+        refresh_interval: 15s
 
 rule_files:
   - /etc/prometheus/rules/*.yml

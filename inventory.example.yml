@@ -15,13 +15,18 @@ hosts:
     site: onprem-lab
     rack: rack-01
     team: app
-    profiles: [node, http, cadvisor]
+    profiles: [node, http, cadvisor, podinfo]
     node_port: 9100
     cadvisor_port: 8081
+    podinfo_metrics_port: 9797
     http_probes:
       - service: moni-nginx
         port: 8080
         path: /health
+      - service: podinfo
+        port: 8080
+        path: /app/api/info
+        module: http_app
 
   # Phase B (uncomment when expanding to VM Cloud and simulated DC):
   # - host: cloud-vm1

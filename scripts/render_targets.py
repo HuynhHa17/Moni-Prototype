@@ -21,7 +21,7 @@ INVENTORY_KEYS = {
     "WORKLOAD_CADVISOR_PORT", "WORKLOAD_VM3_CADVISOR_PORT",
     "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
-VALID_PROFILES = {"node", "http", "cadvisor", "snmp", "redfish"}
+VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "snmp", "redfish"}
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -239,7 +239,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
     if not isinstance(raw_hosts, list) or not raw_hosts:
         raise ValueError("inventory.hosts must be a non-empty list")
 
-    nodes, probes, containers, snmps, redfishes = [], [], [], [], []
+    nodes, probes, containers, apps, snmps, redfishes = [], [], [], [], [], []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
     seen_target_ids: set[tuple[str, str, str]] = set()
@@ -311,10 +311,11 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 scheme = str(probe.get("scheme", "http"))
                 if scheme not in ("http", "https"):
                     raise ValueError(f"hosts[{idx}].http_probes[{p_idx}].scheme must be http or https")
+                module = label(str(probe.get("module", "http_workload")), f"hosts[{idx}].http_probes[{p_idx}].module")
                 tid = str(probe.get("target_id", f"http-{host}-{svc}"))
                 probes.append({
                     "targets": [f"{scheme}://{authority}:{p_port}{path}"],
-                    "labels": register("http", tid, {"service": svc}),
+                    "labels": register("http", tid, {"service": svc, "module": module}),
                 })
         else:
             used_http_ports = set()
@@ -326,6 +327,17 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
             containers.append({
                 "targets": [f"{authority}:{cadvisor_port}"],
                 "labels": register("cadvisor", f"cadvisor-{host}"),
+            })
+        else:
+            cadvisor_port = None
+
+        if "podinfo" in profiles:
+            metrics_port = validate_port(entry.get("podinfo_metrics_port", "9797"), f"hosts[{idx}].podinfo_metrics_port")
+            if metrics_port in used_http_ports or metrics_port == cadvisor_port:
+                raise ValueError(f"hosts[{idx}].podinfo_metrics_port must differ from http and cadvisor ports")
+            apps.append({
+                "targets": [f"{authority}:{metrics_port}"],
+                "labels": register("podinfo", f"podinfo-{host}", {"service": "podinfo"}),
             })
 
         if "snmp" in profiles:
@@ -347,6 +359,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         ("node", nodes),
         ("http", probes),
         ("cadvisor", containers),
+        ("podinfo", apps),
         ("snmp", snmps),
         ("redfish", redfishes),
     ]
@@ -354,6 +367,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "node.json": nodes,
         "http.json": probes,
         "cadvisor.json": containers,
+        "podinfo.json": apps,
         "expected.rules.yml": inventory_rules(job_map),
     }
     if snmps:
