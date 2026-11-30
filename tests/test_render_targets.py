@@ -88,6 +88,28 @@ hosts:
         self.assertEqual(result["snmp.json"][0]["labels"]["team"], "idc")
         self.assertNotIn("192.0.2", json.dumps(result["expected.rules.yml"]))
 
+    def test_http_probe_module_and_podinfo_metrics_target(self):
+        inventory = {
+            "hosts": [{
+                "host": "workload-vm2", "address": "192.0.2.21",
+                "profiles": ["http", "cadvisor", "podinfo"],
+                "http_probes": [
+                    {"service": "moni-nginx", "port": "8080", "path": "/health"},
+                    {"service": "podinfo", "port": "8080", "path": "/app/api/info", "module": "http_app"},
+                ],
+            }],
+        }
+        result = render.build_targets_from_inventory(inventory)
+        self.assertEqual([p["labels"]["module"] for p in result["http.json"]], ["http_workload", "http_app"])
+        self.assertEqual(result["podinfo.json"][0]["targets"], ["192.0.2.21:9797"])
+        self.assertEqual(result["podinfo.json"][0]["labels"]["service"], "podinfo")
+        self.assertEqual(result["podinfo.json"][0]["labels"]["target_id"], "podinfo-workload-vm2")
+        jobs = {rule["labels"]["job"] for rule in result["expected.rules.yml"]["groups"][0]["rules"]}
+        self.assertIn("podinfo", jobs)
+        inventory["hosts"][0]["podinfo_metrics_port"] = "8080"
+        with self.assertRaises(ValueError):
+            render.build_targets_from_inventory(inventory)
+
     def test_cadvisor_target_uses_own_port(self):
         result = render.build_targets({"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_CADVISOR_PORT": "8090"})
         self.assertEqual(result["cadvisor.json"][0]["targets"], ["192.0.2.21:8090"])

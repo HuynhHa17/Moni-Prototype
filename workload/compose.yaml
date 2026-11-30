@@ -42,10 +42,12 @@ services:
   podinfo:
     image: ghcr.io/stefanprodan/podinfo:6.17.0
     restart: unless-stopped
-    command: ["./podinfo", "--port=9898", "--level=info", "--ui-message=moni-podinfo"]
+    command: ["./podinfo", "--port=9898", "--port-metrics=9797", "--level=info", "--ui-message=moni-podinfo"]
     read_only: true
     security_opt: ["no-new-privileges:true"]
     expose: ["9898"]
+    ports:
+      - "${WORKLOAD_PODINFO_METRICS_PORT:-9797}:9797"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9898/healthz"]
       interval: 15s

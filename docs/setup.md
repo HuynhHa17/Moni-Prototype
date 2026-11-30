@@ -52,7 +52,7 @@ sudo docker compose --env-file .env -f workload/compose.yaml up -d
 sudo docker compose --env-file .env -f workload/compose.yaml ps
 ```
 
-> **Lưu ý tường lửa (`ufw`) trên `VM2`:** nếu `VM2` bật `ufw`, cần cho phép IP của `VM1` truy cập cổng `8080` (Nginx), `9100` (Node Exporter), `8081` (cAdvisor) — và thêm cổng `9898` khi triển khai `podinfo` ở `M2b` (`#89` / `#90`).
+> **Lưu ý tường lửa (`ufw`) trên `VM2`:** nếu `VM2` bật `ufw`, cần cho phép IP của `VM1` truy cập cổng `8080` (Nginx), `9100` (Node Exporter), `8081` (cAdvisor) và `9797` (metrics `podinfo`, `#90`). Cổng ứng dụng `9898` của `podinfo` không cần mở vì chỉ Nginx gọi tới qua mạng nội bộ Compose.
 
 ---
 

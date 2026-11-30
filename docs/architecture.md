@@ -60,7 +60,7 @@ Mũi tên nét liền là luồng **Pha A**, nét đứt (`-.->`) là luồng **
 - **Docker DNS vs IP mạng lab:** Tên service như `prometheus`, `blackbox`, `postgres`, `webhook`, `node-exporter` chỉ phân giải bên trong Docker network của cùng một VM; kết nối từ `VM1` sang `VM2` luôn đi qua IP thực của lab khai báo trong `inventory.yml` / `.env`.
 - **Cổng mạng hiện tại:**
   - Trên `VM1`: Grafana `3000`, Prometheus `9090` (sẽ giới hạn loopback/TLS tại `SEC-01`), Alertmanager `127.0.0.1:9093` (chỉ nội bộ `VM1`). `postgres`, `webhook` và `node-exporter` của `VM1` **không publish cổng** ra ngoài host.
-  - Trên `VM2`: Nginx HTTP `8080`, Node Exporter `9100`, cAdvisor `8081` (và `podinfo` `9898` khi triển khai `M2b` — nếu bật `ufw` trên `VM2`, chỉ mở các cổng exporter cho IP của `VM1`).
+  - Trên `VM2`: Nginx HTTP `8080`, Node Exporter `9100`, cAdvisor `8081` và metrics `podinfo` `9797`; ứng dụng `podinfo` chỉ đi qua Nginx tại `/app/` (nếu bật `ufw` trên `VM2`, chỉ mở các cổng này cho IP của `VM1`).
 - **Lưu trữ bền vững:** `prometheus-data`, `grafana-data`, `alertmanager-data`, `postgres-data` dùng Docker named volume; sao lưu PostgreSQL thực hiện bằng `pg_dump`, không copy trực tiếp thư mục dữ liệu sống.
 - **Filesystem thử nghiệm:** `workload/scripts/disktest.sh` tạo phân vùng loopback 256 MiB riêng tại `/mnt/moni-disktest`; kiểm tra mount hợp lệ trước khi ghi để tuyệt đối không làm đầy phân vùng gốc `/`.
 
