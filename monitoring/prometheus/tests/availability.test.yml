@@ -73,3 +73,97 @@ tests:
               action: "Kiểm tra Nginx, log container, cổng trong URL instance và đường mạng từ VM1 tới host đích."
               dashboard: "/d/moni-vm2/?var-host=alpha"
               runbook: "docs/alerts.md#servicehttpdown"
+  - name: Only the stale expected container on a healthy host fires
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x24'
+      - series: 'moni:container_expected{host="beta",environment="lab",site="test",rack="rack-2",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+      - series: 'up{job="cadvisor",host="beta"}'
+        values: '1x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="old-nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '0+15x3 45+0x20'
+      - series: 'container_last_seen{job="cadvisor",host="beta",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '0+15x24'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ContainerDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ContainerDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: alpha
+              environment: lab
+              site: test
+              rack: rack-1
+              team: app
+              container_label_com_docker_compose_project: moni-workload
+              container_label_com_docker_compose_service: nginx
+            exp_annotations:
+              summary: "Container nginx trên alpha không còn được quan sát"
+              description: "Container service nginx thuộc project moni-workload không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
+              action: "Trên alpha, từ repo chạy sudo docker compose --env-file .env -f workload/compose.yaml ps và sudo docker compose --env-file .env -f workload/compose.yaml logs nginx; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
+              dashboard: "/d/moni-vm2/?var-host=alpha"
+              runbook: "docs/alerts.md#containerdown"
+  - name: A replacement container with stable Compose labels prevents a false alert
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="old-nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '0+15x3 45+0x20'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="new-nginx-id",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '0+15x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerDown",alertstate="firing"}'
+        eval_time: 3m
+        exp_samples: []
+  - name: An expected service missing from cAdvisor fires while scrape is healthy
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x16'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x16'
+    promql_expr_test:
+      - expr: 'count by(host) (ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{host="alpha"}'
+            value: 1
+  - name: cAdvisor scrape failure does not become ContainerDown
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '0x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerDown"}'
+        eval_time: 5m
+        exp_samples: []
+  - name: A fresh container observation resolves ContainerDown
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '0+15x3 45+0x10 195+15x10'
+    promql_expr_test:
+      - expr: 'count by(host) (ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{host="alpha"}'
+            value: 1
+      - expr: 'ALERTS{alertname="ContainerDown",alertstate="firing"}'
+        eval_time: 4m
+        exp_samples: []
