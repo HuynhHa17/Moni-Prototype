@@ -12,6 +12,11 @@
 - VM1: job `cadvisor` lấy target từ `.runtime/prometheus/targets/cadvisor.json`
   do `scripts/render_targets.py` sinh; bỏ series có `name=""` (cgroup hệ
   thống). Job nằm trong inventory nên `TargetMissing` và `ExporterDown` áp dụng.
+- Danh sách container cần chạy được khai báo riêng trong `expected_containers`
+  của mỗi host trong `inventory.yml`, theo đúng nhãn Compose project/service
+  mà cAdvisor xuất. `scripts/render_targets.py` sinh recording rules
+  `moni:container_expected`; rule `ContainerDown` ghép theo host/project/service,
+  không phụ thuộc tên hoặc ID thay đổi khi recreate.
 
 ## Kiểm tra tương thích (24/11/2026, giờ UTC)
 
@@ -58,3 +63,7 @@ chạy `timeout 60 yes > /dev/null` bên trong container nginx:
   `prometheus.yml` phải `up -d --force-recreate prometheus` (xem `docs/setup.md`).
 - Container dừng hoặc bị xóa không còn series mới: panel CPU/RAM dừng đường,
   bảng container chỉ liệt kê container có `container_last_seen` trong 60 giây.
+- `ContainerDown` dùng 60 giây làm ngưỡng freshness ban đầu để đồng bộ với
+  bảng container. Trước khi kết luận ngưỡng phù hợp, ghi thời điểm stop,
+  quan sát `container_last_seen` trên VM1 và đo thời gian cache/loại series
+  thực tế của cAdvisor; cAdvisor scrape lỗi phải không tạo `ContainerDown`.
