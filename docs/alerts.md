@@ -6,6 +6,7 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 | Cảnh báo | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
 |---|---|---|---|---|
 | ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
+| ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
 | HostHighCpu | warning | CPU host > 85% (trung bình 2 phút) | 3m | host, instance |
 | HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
@@ -40,6 +41,32 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 - **Không kết luận:** host đã tắt (Node Exporter có thể vẫn chạy) hoặc
   nguyên nhân là tài nguyên khi chưa có số liệu.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
+
+## ContainerDown
+
+- **Quan sát:** một project/service được liệt kê trong `expected_containers`
+  của inventory không có `container_last_seen` mới trong 60 giây, trong khi
+  scrape cAdvisor của chính host đó vẫn thành công. Alert dùng nhãn Compose
+  project/service và host, không dùng container ID hoặc tên sinh ra khi
+  container được tạo.
+- **Kiểm tra đầu tiên:** trên VM workload, chạy
+  `sudo docker compose --env-file .env -f workload/compose.yaml ps` và lệnh
+  tương ứng với `logs <service>` từ thư mục repo; đối chiếu nhãn
+  `com.docker.compose.project` và
+  `com.docker.compose.service` với inventory. Kiểm tra thêm
+  `up{job="cadvisor",host="<host>"}` trên Prometheus.
+- **Không kết luận:** metric chỉ cho biết container kỳ vọng không còn được
+  quan sát; không phân biệt được container bị stop, bị xóa hay lỗi bên trong.
+  Khi cAdvisor scrape lỗi, `ContainerDown` bị chặn và trạng thái container là
+  chưa xác định; xử lý `ExporterDown`/`TargetMissing` trước.
+- **Hết cảnh báo:** khi cAdvisor quan sát lại container với nhãn Compose phù
+  hợp. Recreate có thể đổi tên/ID nhưng không làm đổi đối tượng alert nếu
+  project/service/host giữ nguyên.
+- **Ngưỡng:** freshness 60 giây phù hợp với cửa sổ đang dùng cho bảng
+  container; phải đối chiếu giá trị `container_last_seen` và thời gian cache
+  thực tế trên từng phiên bản cAdvisor trước khi chốt vận hành. Với `for: 1m`,
+  thời gian firing tối thiểu xấp xỉ freshness + 1 phút, chưa kể chu kỳ scrape,
+  evaluation và Alertmanager.
 
 ## HostHighCpu
 

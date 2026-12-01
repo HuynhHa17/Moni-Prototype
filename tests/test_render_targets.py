@@ -49,6 +49,58 @@ class TargetRenderingTests(unittest.TestCase):
             self.assertIn("team", rule["labels"])
         self.assertNotIn("192.0.2", json.dumps(result["expected.rules.yml"]))
 
+    def test_inventory_renders_expected_compose_services_without_ip_addresses(self):
+        inventory = {
+            "hosts": [{
+                "host": "workload-vm2",
+                "address": "192.0.2.21",
+                "profiles": ["cadvisor"],
+                "expected_containers": [
+                    {"project": "moni-workload", "service": "nginx"},
+                    {"project": "moni-workload", "service": "cadvisor"},
+                ],
+            }],
+        }
+
+        result = render.build_targets_from_inventory(inventory)
+        expected = [rule for rule in result["expected.rules.yml"]["groups"][0]["rules"]
+                    if rule["record"] == "moni:container_expected"]
+
+        self.assertEqual(len(expected), 2)
+        self.assertEqual(
+            expected[0]["labels"],
+            {
+                "host": "workload-vm2",
+                "environment": "lab",
+                "site": "onprem-lab",
+                "rack": "rack-01",
+                "team": "infra",
+                "container_label_com_docker_compose_project": "moni-workload",
+                "container_label_com_docker_compose_service": "nginx",
+            },
+        )
+        self.assertEqual(expected[0]["expr"], "vector(1)")
+        self.assertNotIn("192.0.2", json.dumps(expected))
+
+    def test_expected_containers_require_cadvisor_and_unique_valid_services(self):
+        base_host = {
+            "host": "workload-vm2",
+            "address": "192.0.2.21",
+            "profiles": ["cadvisor"],
+            "expected_containers": [{"project": "moni-workload", "service": "nginx"}],
+        }
+        cases = [
+            {**base_host, "profiles": ["node"]},
+            {**base_host, "expected_containers": [
+                {"project": "moni-workload", "service": "nginx"},
+                {"project": "moni-workload", "service": "nginx"},
+            ]},
+            {**base_host, "expected_containers": [{"project": "moni-workload", "service": "bad service"}]},
+        ]
+        for host in cases:
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                render.build_targets_from_inventory({"hosts": [host]})
+
     def test_inventory_yaml_supports_profiles_and_multiple_http_probes(self):
         yaml_text = """
 environment: staging
@@ -62,6 +114,11 @@ hosts:
     team: app
     profiles: [node, http, cadvisor]
     cadvisor_port: 8081
+    expected_containers:
+      - project: moni-workload
+        service: nginx
+      - project: moni-workload
+        service: cadvisor
     http_probes:
       - service: moni-nginx
         port: 8080
@@ -84,6 +141,14 @@ hosts:
         self.assertEqual(len(result["http.json"]), 2)
         http_ids = [item["labels"]["target_id"] for item in result["http.json"]]
         self.assertEqual(http_ids, ["http-workload-vm2-moni-nginx", "http-workload-vm2-podinfo"])
+        expected_containers = [
+            rule for rule in result["expected.rules.yml"]["groups"][0]["rules"]
+            if rule["record"] == "moni:container_expected"
+        ]
+        self.assertEqual(
+            [rule["labels"]["container_label_com_docker_compose_service"] for rule in expected_containers],
+            ["nginx", "cadvisor"],
+        )
         self.assertEqual(result["snmp.json"][0]["targets"], ["192.0.2.50:1161"])
         self.assertEqual(result["snmp.json"][0]["labels"]["team"], "idc")
         self.assertNotIn("192.0.2", json.dumps(result["expected.rules.yml"]))

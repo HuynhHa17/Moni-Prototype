@@ -19,6 +19,15 @@ hosts:
     node_port: 9100
     cadvisor_port: 8081
     podinfo_metrics_port: 9797
+    expected_containers:
+      - project: moni-workload
+        service: nginx
+      - project: moni-workload
+        service: node-exporter
+      - project: moni-workload
+        service: cadvisor
+      - project: moni-workload
+        service: podinfo
     http_probes:
       - service: moni-nginx
         port: 8080
