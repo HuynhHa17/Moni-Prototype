@@ -16,6 +16,18 @@ minh luật đúng trên dữ liệu giả, không thay cho lượt nghiệm thu
 | Khôi phục | VM2: `docker compose start nginx`; `probe_success` = 1; alert hết; webhook nhận `resolve` cùng episode |
 | Giới hạn | Chỉ dừng container nginx, không tắt VM2; Node Exporter vẫn chạy |
 
+### TC-CTN: Container kỳ vọng dừng, restart và mất scrape cAdvisor (TST-12)
+
+| Mục | Nội dung |
+|---|---|
+| Điều kiện trước | VM1/VM2 healthy; inventory VM1 khai báo project/service; `up{job="cadvisor",host="workload-vm2"} = 1`; container có `container_last_seen` mới |
+| Gây lỗi | Trên VM2 dừng một service trong `expected_containers`, ví dụ `docker compose stop nginx` |
+| Kỳ vọng | Chỉ host/project/service đó có `ContainerDown` sau freshness + `for`; cAdvisor vẫn Up; host/container khác không bị gán lỗi |
+| Khôi phục | Trên VM2 start service; metric mới xuất hiện, alert resolve và webhook ghi resolve cùng episode |
+| Ca bổ sung | Restart nhanh không báo nhầm khi tên/ID đổi; dừng riêng cAdvisor thì `ExporterDown` có thể firing nhưng `ContainerDown` không firing |
+| Giới hạn | cAdvisor không phân biệt container bị stop với bị xóa; thời gian cache/freshness phải đo trên phiên bản thực tế |
+| Chi tiết chạy | [docs/container-e2e-check.md](container-e2e-check.md) |
+
 ### TC-CPU: CPU cao (TST-03)
 
 | Mục | Nội dung |
@@ -62,6 +74,7 @@ Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; lịch sử CLI hiển th�
 | TC | Ngày (UTC) | Commit | Kết quả | Chi tiết |
 |---|---|---|---|---|
 | TC-SVC | 23/11/2026 | 87ba02d (VM1), 3e2388c (VM2) | PASS | Mục 4 |
+| TC-CTN | — | — | NOT_RUN | Chưa nghiệm thu end-to-end trên hai VM |
 | TC-CPU | 21/11/2026 | ef696a4 | PASS | `docs/cpu-e2e-check.md` |
 | TC-DSK | 21/11/2026 | c51cd06 | PASS | `docs/disk-e2e-check.md` |
 
