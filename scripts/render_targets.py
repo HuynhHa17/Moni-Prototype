@@ -240,9 +240,11 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         raise ValueError("inventory.hosts must be a non-empty list")
 
     nodes, probes, containers, apps, snmps, redfishes = [], [], [], [], [], []
+    expected_containers = []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
     seen_target_ids: set[tuple[str, str, str]] = set()
+    seen_expected_containers: set[tuple[str, str, str]] = set()
 
     for idx, entry in enumerate(raw_hosts):
         if not isinstance(entry, dict):
@@ -278,6 +280,31 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
             "rack": rack,
             "team": team,
         }
+
+        raw_expected_containers = entry.get("expected_containers", [])
+        if not isinstance(raw_expected_containers, list):
+            raise ValueError(f"hosts[{idx}].expected_containers must be a list")
+        if raw_expected_containers and "cadvisor" not in profiles:
+            raise ValueError(f"hosts[{idx}].expected_containers requires the cadvisor profile")
+        for container_idx, expected in enumerate(raw_expected_containers):
+            where = f"hosts[{idx}].expected_containers[{container_idx}]"
+            if not isinstance(expected, dict):
+                raise ValueError(f"{where} must be a mapping")
+            project = label(str(expected.get("project", "")), f"{where}.project")
+            service = label(str(expected.get("service", "")), f"{where}.service")
+            key = (host, project, service)
+            if key in seen_expected_containers:
+                raise ValueError(
+                    f"Duplicate expected container service {service} for project {project} on {host}"
+                )
+            seen_expected_containers.add(key)
+            expected_containers.append({
+                "labels": {
+                    **base_labels,
+                    "container_label_com_docker_compose_project": project,
+                    "container_label_com_docker_compose_service": service,
+                },
+            })
 
         def register(job: str, target_id: str, extra: dict | None = None) -> dict:
             tid = label(target_id, f"hosts[{idx}].target_id")
@@ -368,7 +395,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "http.json": probes,
         "cadvisor.json": containers,
         "podinfo.json": apps,
-        "expected.rules.yml": inventory_rules(job_map),
+        "expected.rules.yml": inventory_rules(job_map, expected_containers),
     }
     if snmps:
         result["snmp.json"] = snmps
@@ -382,8 +409,11 @@ def build_targets(values: dict[str, str]) -> dict[str, list[dict] | dict]:
     return build_targets_from_inventory(env_to_inventory(values))
 
 
-def inventory_rules(job_entries: list[tuple[str, list[dict]]]) -> dict:
-    """Recording rules listing each target the lab expects, independent of service discovery."""
+def inventory_rules(
+    job_entries: list[tuple[str, list[dict]]],
+    expected_containers: list[dict] | None = None,
+) -> dict:
+    """Recording rules listing expected targets and container services."""
     rules = []
     for job, entries in job_entries:
         for entry in entries:
@@ -392,6 +422,12 @@ def inventory_rules(job_entries: list[tuple[str, list[dict]]]) -> dict:
                 "expr": "vector(1)",
                 "labels": {"job": job, **entry["labels"]},
             })
+    for container in expected_containers or []:
+        rules.append({
+            "record": "moni:container_expected",
+            "expr": "vector(1)",
+            "labels": container["labels"],
+        })
     return {"groups": [{"name": "moni_inventory", "rules": rules}]}
 
 
