@@ -1,0 +1,47 @@
+rule_files:
+  - ../rules/service_partial_error.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # 1. Bình thường (0-5m) -> 2. Lỗi 17.53% đủ lưu lượng (6-12m) -> 3. Phục hồi (13-18m)
+      - series: 'http_requests_total{job="nginx-service", instance="vm2:80", status="200"}'
+        values: '0+600x5 3000+480x7 6360+600x6'
+      - series: 'http_requests_total{job="nginx-service", instance="vm2:80", status="500"}'
+        values: '0+6x5 30+120x7 870+0x6'
+
+      # 4. Không có traffic / Mẫu quá ít (2 req/phút, lỗi 100% -> KHÔNG ĐƯỢC BÁO)
+      - series: 'http_requests_total{job="low-traffic-svc", instance="vm2:8081", status="200"}'
+        values: '0+0x15'
+      - series: 'http_requests_total{job="low-traffic-svc", instance="vm2:8081", status="500"}'
+        values: '0+2x15'
+
+      # 5. Mất scrape (Bình thường 0-3m, sau đó mất kết nối/stale -> KHÔNG ĐƯỢC BÁO)
+      - series: 'http_requests_total{job="dead-scrape-svc", instance="vm2:8082", status="200"}'
+        values: '0+600x3 stale stale stale stale stale stale stale'
+      - series: 'http_requests_total{job="dead-scrape-svc", instance="vm2:8082", status="500"}'
+        values: '0+6x3 stale stale stale stale stale stale stale'
+
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ServiceHighPartialErrorRate
+        exp_alerts: []
+
+      - eval_time: 10m
+        alertname: ServiceHighPartialErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              milestone: M2
+              threshold_type: provisional
+              job: nginx-service
+              instance: vm2:80
+            exp_annotations:
+              summary: "Phát hiện lỗi một phần cao trên nginx-service (vm2:80)"
+              description: "- Host/Service: vm2:80 / nginx-service\n- Tỷ lệ lỗi 5xx hiện tại: 17.53% (Ngưỡng tạm thời: > 5%, chưa đối chiếu BSL-01).\n- Bước kiểm tra:\n  1. Kiểm tra access.log / error.log trên vm2:80 để xác định mã lỗi 500/502/503/504.\n  2. Kiểm tra kết nối giữa Nginx và dịch vụ backend.\n  3. Kiểm tra tài nguyên (CPU/RAM/Disk) của VM1/VM2.\n"
+
+      - eval_time: 18m
+        alertname: ServiceHighPartialErrorRate
+        exp_alerts: []
