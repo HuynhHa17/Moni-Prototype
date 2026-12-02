@@ -2,7 +2,7 @@ groups:
   - name: monitoring_coverage
     rules:
       - alert: ExporterDown
-        expr: up{job=~"node|cadvisor|blackbox-exporter|webhook"} == 0
+        expr: up{job=~"node|cadvisor|podinfo|blackbox-exporter|webhook"} == 0
         for: 1m
         labels:
           severity: warning
