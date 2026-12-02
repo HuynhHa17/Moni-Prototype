@@ -6,12 +6,14 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 | Cảnh báo | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
 |---|---|---|---|---|
 | ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
+| ServiceSloFastBurn | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 2m | host, service, instance |
+| ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 15m | host, service, instance |
 | ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
 | HostHighCpu | warning | CPU host > 85% (trung bình 2 phút) | 3m | host, instance |
 | HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
-| ExporterDown | warning | `up{job=~"node\|cadvisor\|blackbox-exporter\|webhook"} == 0` | 1m | job, instance, host |
+| ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter\|webhook"} == 0` | 1m | job, instance, host |
 | ProbeScrapeFailed | warning | `up{job="http"} == 0` | 1m | host, instance |
 | TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
@@ -160,3 +162,17 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 - **Kiểm tra đầu tiên:** mở trang TSDB Status của Prometheus kiểm tra số series và cardinality của các nhãn; kiểm tra dung lượng đĩa còn lại trên VM1.
 - **Không kết luận:** Prometheus đã ngừng ghi; TSDB sẽ tự cắt dữ liệu cũ sớm hơn 60 ngày khi chạm trần.
 - **Hết cảnh báo:** khi dung lượng TSDB giảm xuống dưới 85% mức trần.
+
+## ServiceSloFastBurn
+
+- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `podinfo` vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="podinfo"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
+- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `podinfo` và `nginx` (`sudo docker compose --env-file .env -f workload/compose.yaml logs --tail=100 podinfo nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
+- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="podinfo"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
+- **Hết cảnh báo:** ngay khi tỷ lệ lỗi 5xx trong cửa sổ ngắn `5m` giảm xuống `<= 1.44%` với `up = 1` (không phải chờ hết cửa sổ `1h`).
+
+## ServiceSloSlowBurn
+
+- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `podinfo` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
+- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `podinfo` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
+- **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
+- **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
