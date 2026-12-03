@@ -179,5 +179,55 @@ class ServiceDashboardTests(unittest.TestCase):
                 self.assertNotIn("{{instance}}", target.get("legendFormat", ""))
 
 
+
+class AllDashboardsSuiteTests(unittest.TestCase):
+    FILES = ("overview.json", "host.json", "container.json", "service.json")
+    EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service"}
+
+    def setUp(self):
+        dash_dir = ROOT / "monitoring/grafana/dashboards"
+        self.dashboards = {
+            name: json.loads((dash_dir / name).read_text(encoding="utf-8"))
+            for name in self.FILES
+        }
+
+    def test_four_dashboards_have_expected_uids_and_cross_links(self):
+        self.assertEqual({d["uid"] for d in self.dashboards.values()}, self.EXPECTED_UIDS)
+        for name, doc in self.dashboards.items():
+            with self.subTest(dashboard=name):
+                urls = [link["url"] for link in doc.get("links", [])]
+                for uid in self.EXPECTED_UIDS:
+                    self.assertTrue(any(f"/d/{uid}/" in u for u in urls), f"{name} missing link to {uid}")
+
+    def test_all_dashboards_respect_grid_legend_and_null_rules(self):
+        for name, doc in self.dashboards.items():
+            with self.subTest(dashboard=name):
+                cells = {}
+                for panel in doc["panels"]:
+                    pos = panel["gridPos"]
+                    self.assertLessEqual(pos["x"] + pos["w"], 24, panel["title"])
+                    for x in range(pos["x"], pos["x"] + pos["w"]):
+                        for y in range(pos["y"], pos["y"] + pos["h"]):
+                            self.assertNotIn((x, y), cells, panel["title"])
+                            cells[(x, y)] = panel["title"]
+                    if panel["type"] == "timeseries":
+                        self.assertFalse(panel["fieldConfig"]["defaults"]["custom"]["spanNulls"])
+                    for target in panel.get("targets", []):
+                        self.assertNotIn("{{instance}}", target.get("legendFormat", ""))
+
+    def test_overview_and_container_dashboards_cover_investigation_flow(self):
+        overview_panels = {p["id"]: p for p in self.dashboards["overview.json"]["panels"]}
+        self.assertEqual(overview_panels[7]["targets"][0]["expr"], 'ALERTS{alertstate="firing"}')
+        matrix_json = json.dumps(overview_panels[8])
+        self.assertIn("/d/moni-vm2/?var-host=", matrix_json)
+        self.assertIn("/d/moni-service/?var-host=", matrix_json)
+        self.assertIn("${__url_time_range}", matrix_json)
+
+        container_panels = {p["id"]: p for p in self.dashboards["container.json"]["panels"]}
+        self.assertIn("moni:container_expected", container_panels[5]["targets"][0]["expr"])
+        self.assertIn("container_last_seen", container_panels[5]["targets"][0]["expr"])
+        self.assertIn("container_spec_memory_limit_bytes", container_panels[9]["targets"][0]["expr"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -71,7 +71,7 @@ tests:
               summary: "Dịch vụ moni-nginx trên alpha không đạt kiểm tra HTTP"
               description: "Kiểm tra http://alpha/health thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả probe (up = 1). Người dùng gọi endpoint này có thể đang nhận lỗi; nguyên nhân chưa xác định."
               action: "Kiểm tra Nginx, log container, cổng trong URL instance và đường mạng từ VM1 tới host đích."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-service/?var-host=alpha"
               runbook: "docs/alerts.md#servicehttpdown"
   - name: Only the stale expected container on a healthy host fires
     interval: 15s
@@ -108,7 +108,7 @@ tests:
               summary: "Container nginx trên alpha không còn được quan sát"
               description: "Container service nginx thuộc project moni-workload không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
               action: "Trên alpha, từ repo chạy sudo docker compose --env-file .env -f workload/compose.yaml ps và sudo docker compose --env-file .env -f workload/compose.yaml logs nginx; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-container/?var-host=alpha"
               runbook: "docs/alerts.md#containerdown"
   - name: A replacement container with stable Compose labels prevents a false alert
     interval: 15s

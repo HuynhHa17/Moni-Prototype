@@ -417,7 +417,18 @@
       "description": "Series ALERTS của Prometheus cho host này. pending = điều kiện đúng nhưng chưa đủ thời gian chờ; firing = đã gửi Alertmanager.",
       "fieldConfig": {
         "defaults": {
-          "noValue": "Không có cảnh báo"
+          "noValue": "Không có cảnh báo",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "—"
+                }
+              }
+            }
+          ]
         },
         "overrides": [
           {
@@ -474,7 +485,10 @@
               "instance": true,
               "job": true,
               "environment": true,
-              "host": true
+              "host": true,
+              "module": true,
+              "target_id": true,
+              "container_label_com_docker_compose_project": true
             },
             "indexByName": {
               "alertname": 0,
@@ -1250,11 +1264,41 @@
           "refId": "HostVariable"
         },
         "refresh": 1,
-        "sort": 1,
+        "sort": 2,
         "multi": false,
         "includeAll": false,
         "current": {}
       }
     ]
-  }
+  },
+  "links": [
+    {
+      "title": "Tổng quan",
+      "type": "link",
+      "url": "/d/moni-overview/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "Host",
+      "type": "link",
+      "url": "/d/moni-vm2/?var-host=${host}&${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "Container",
+      "type": "link",
+      "url": "/d/moni-container/?var-host=${host}&${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "Service",
+      "type": "link",
+      "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    }
+  ]
 }
