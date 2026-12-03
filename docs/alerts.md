@@ -7,6 +7,7 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 |---|---|---|---|---|
 | ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
 | ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
+| ContainerHighMemory | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
 | HostHighCpu | warning | CPU host > 85% (trung bình 2 phút) | 3m | host, instance |
 | HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
@@ -67,6 +68,28 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
   thực tế trên từng phiên bản cAdvisor trước khi chốt vận hành. Với `for: 1m`,
   thời gian firing tối thiểu xấp xỉ freshness + 1 phút, chưa kể chu kỳ scrape,
   evaluation và Alertmanager.
+
+## ContainerHighMemory
+
+- **Quan sát:** cAdvisor working set của một container có Compose labels vượt
+  70% memory limit hữu hạn liên tục 2 phút. Đây là ngưỡng provisional cho lab,
+  không phải giới hạn hiệu năng đã được thống nhất.
+- **Kiểm tra đầu tiên:** trên VM1 đối chiếu
+  `container_memory_working_set_bytes` và
+  `container_spec_memory_limit_bytes` theo cùng host/project/service/container.
+  Trên VM workload chạy `docker stats --no-stream` và `docker inspect` để xác
+  nhận working set và hard limit.
+- **Không kết luận:** vượt ngưỡng cảnh báo không đồng nghĩa OOM hoặc container
+  đã vượt hard limit. Giá trị limit bằng 0, không có metric limit, hoặc giá
+  trị sentinel từ cAdvisor biểu thị unlimited bị loại khỏi phép tính; lúc đó
+  không có đủ dữ liệu để phát cảnh báo này. Khi cAdvisor scrape lỗi, xử lý
+  `ExporterDown` thay vì kết luận RAM container bình thường.
+- **Hết cảnh báo:** khi working set quan sát được xuống dưới 70% finite limit.
+  Nếu container bị OOMKilled hoặc restart, đó là kết quả khác với mục tiêu
+  kiểm tra cảnh báo dưới hard limit.
+- **Ngưỡng:** 70% trong 2 phút là provisional M2; so với baseline lab và hiệu
+  chỉnh qua BSL-01. Không làm cạn RAM host hoặc tăng tải tới hard limit trong
+  bài thử.
 
 ## HostHighCpu
 

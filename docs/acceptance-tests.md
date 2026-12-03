@@ -28,6 +28,18 @@ minh luật đúng trên dữ liệu giả, không thay cho lượt nghiệm thu
 | Giới hạn | cAdvisor không phân biệt container bị stop với bị xóa; thời gian cache/freshness phải đo trên phiên bản thực tế |
 | Chi tiết chạy | [docs/container-e2e-check.md](container-e2e-check.md) |
 
+### TC-CTN-MEM: RAM container có giới hạn (TST-15)
+
+| Mục | Nội dung |
+|---|---|
+| Điều kiện trước | VM2 còn đủ RAM dự phòng; service thử có hard limit 256 MiB đã xác nhận bằng `docker inspect`; cAdvisor Up và có working set/limit |
+| Gây lỗi | Script bounded tăng working set tối đa 180 MiB; chạy 240 giây cho sustained và 45 giây cho spike |
+| Kỳ vọng | `ContainerHighMemory` firing khi >70% finite limit đủ `for: 2m`; spike ngắn không firing; không chạm hard limit/OOM |
+| Khôi phục | Script tự giải phóng hoặc dừng bằng SIGINT; working set giảm, alert resolve, webhook/history cùng episode |
+| Ca bổ sung | Mất scrape cAdvisor không được kết luận là memory bình thường; metric limit zero/unlimited/thiếu không được dùng làm mẫu số |
+| Giới hạn | 70%/2m là provisional M2, hiệu chỉnh ở BSL-01; tuyệt đối không làm cạn RAM host |
+| Chi tiết chạy | [docs/container-memory-e2e-check.md](container-memory-e2e-check.md) |
+
 ### TC-CPU: CPU cao (TST-03)
 
 | Mục | Nội dung |
@@ -75,6 +87,7 @@ Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; lịch sử CLI hiển th�
 |---|---|---|---|---|
 | TC-SVC | 23/11/2026 | 87ba02d (VM1), 3e2388c (VM2) | PASS | Mục 4 |
 | TC-CTN | — | — | NOT_RUN | Chưa nghiệm thu end-to-end trên hai VM |
+| TC-CTN-MEM | — | — | NOT_RUN | Chưa nghiệm thu end-to-end trên hai VM |
 | TC-CPU | 21/11/2026 | ef696a4 | PASS | `docs/cpu-e2e-check.md` |
 | TC-DSK | 21/11/2026 | c51cd06 | PASS | `docs/disk-e2e-check.md` |
 

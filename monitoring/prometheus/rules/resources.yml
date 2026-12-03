@@ -97,3 +97,53 @@ groups:
           action: "Trên {{ $labels.host }} chạy df -i {{ $labels.mountpoint }} và tìm thư mục chứa nhiều file nhỏ bất thường để dọn dẹp an toàn."
           dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#filesysteminodesalmostfull"
+
+  - name: container_resources
+    rules:
+      - alert: ContainerHighMemory
+        expr: |
+          (
+            max by (
+              job,
+              host,
+              environment,
+              site,
+              rack,
+              team,
+              container_label_com_docker_compose_project,
+              container_label_com_docker_compose_service,
+              name
+            ) (
+              100 *
+              (
+                container_memory_working_set_bytes{job="cadvisor", name!=""}
+                / on (
+                  job,
+                  host,
+                  id,
+                  container_label_com_docker_compose_project,
+                  container_label_com_docker_compose_service
+                )
+                (
+                  (
+                    container_spec_memory_limit_bytes{job="cadvisor", name!=""} > 0
+                  )
+                  and
+                  (
+                    container_spec_memory_limit_bytes{job="cadvisor", name!=""} < 1e18
+                  )
+                )
+              )
+            ) > 70
+          )
+          and on(job, host)
+          max by(job, host) (up{job="cadvisor"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} trên {{ $labels.host }} dùng nhiều RAM"
+          description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} là {{ $value | printf \"%.1f\" }}% hard memory limit trong ít nhất 2 phút. Đây là ngưỡng cảnh báo dưới hard limit, không phải bằng chứng container đã OOM."
+          action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect; nếu container thử nghiệm đang chạy, dừng script container-memory-load.py trước khi xem xét thay đổi limit."
+          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#containerhighmemory"

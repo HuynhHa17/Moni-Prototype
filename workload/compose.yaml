@@ -53,3 +53,17 @@ services:
       interval: 15s
       timeout: 3s
       retries: 3
+
+  memory-test:
+    image: python:3.13-alpine
+    profiles: ["ctn-test"]
+    restart: "no"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    command: ["python3", "-c", "import time; time.sleep(10**9)"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=1m
+    volumes:
+      - ./scripts/container-memory-load.py:/opt/moni-scripts/container-memory-load.py:ro
