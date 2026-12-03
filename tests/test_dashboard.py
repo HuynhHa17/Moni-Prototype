@@ -134,5 +134,50 @@ class HostDashboardTests(unittest.TestCase):
             self.assertIn("vector(-1)", expression)
 
 
+
+class ServiceDashboardTests(unittest.TestCase):
+    def setUp(self):
+        path = ROOT / "monitoring/grafana/dashboards/service.json"
+        self.dashboard = json.loads(path.read_text(encoding="utf-8"))
+        self.panels = {panel["id"]: panel for panel in self.dashboard["panels"]}
+        self.content = [p for p in self.dashboard["panels"] if p["type"] != "row"]
+
+    def test_uid_and_host_variable(self):
+        self.assertEqual(self.dashboard["uid"], "moni-service")
+        host_var = self.dashboard["templating"]["list"][0]
+        self.assertEqual(host_var["definition"], "label_values(up, host)")
+
+    def test_probes_separate_nginx_and_podinfo_with_unknown_fallback(self):
+        nginx_expr = self.panels[1]["targets"][0]["expr"]
+        app_expr = self.panels[2]["targets"][0]["expr"]
+        self.assertIn('service="moni-nginx"', nginx_expr)
+        self.assertIn('service="podinfo"', app_expr)
+        for expr in (nginx_expr, app_expr):
+            self.assertIn('(up{job="http",host="$host"} == 1)', expr)
+            self.assertIn("vector(-1)", expr)
+
+    def test_red_and_slo_panels_use_recording_rules_and_histogram(self):
+        self.assertIn("slo:http_requests:rate5m", self.panels[3]["targets"][0]["expr"])
+        self.assertIn("slo:http_error_ratio:rate5m", self.panels[4]["targets"][0]["expr"])
+        self.assertIn("slo:http_error_ratio:rate1h", self.panels[5]["targets"][0]["expr"])
+        self.assertIn("http_request_duration_seconds_bucket", self.panels[6]["targets"][0]["expr"])
+        steps = [s["value"] for s in self.panels[12]["fieldConfig"]["defaults"]["thresholds"]["steps"]]
+        self.assertEqual(steps, [None, 0.6, 1.44])
+
+    def test_panels_do_not_overlap_or_leak_instance_or_bridge_nulls(self):
+        cells = {}
+        for panel in self.dashboard["panels"]:
+            pos = panel["gridPos"]
+            self.assertLessEqual(pos["x"] + pos["w"], 24, panel["title"])
+            for x in range(pos["x"], pos["x"] + pos["w"]):
+                for y in range(pos["y"], pos["y"] + pos["h"]):
+                    self.assertNotIn((x, y), cells, panel["title"])
+                    cells[(x, y)] = panel["title"]
+            if panel["type"] == "timeseries":
+                self.assertFalse(panel["fieldConfig"]["defaults"]["custom"]["spanNulls"])
+            for target in panel.get("targets", []):
+                self.assertNotIn("{{instance}}", target.get("legendFormat", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
