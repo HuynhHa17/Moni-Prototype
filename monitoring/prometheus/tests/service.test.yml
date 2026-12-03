@@ -32,7 +32,7 @@ tests:
               summary: "Dịch vụ podinfo trên workload-vm2 đốt nhanh Error Budget (lỗi 5xx cao)"
               description: "Tỷ lệ phản hồi HTTP 5xx trong 5 phút đạt 20.0% (vượt ngưỡng burn rate 14.4x của SLO 99.9% ở cả cửa sổ 5m và 1h, lưu lượng > 0.2 req/s) liên tục ít nhất 2 phút."
               action: "Kiểm tra log container podinfo và nginx trên workload-vm2, đối chiếu độ trễ và tài nguyên CPU/RAM container để tìm nguyên nhân lỗi một phần."
-              dashboard: "/d/moni-vm2/?var-host=workload-vm2"
+              dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#serviceslofastburn"
       - eval_time: 11m
         alertname: ServiceSloFastBurn
@@ -111,5 +111,5 @@ tests:
               summary: "Dịch vụ podinfo trên workload-vm2 suy giảm tỷ lệ thành công kéo dài (SLO slow burn)"
               description: "Tỷ lệ phản hồi HTTP 5xx trong 30 phút đạt 1.0% (vượt ngưỡng burn rate 6x của SLO 99.9% ở cả cửa sổ 30m và 6h, lưu lượng > 0.2 req/s) liên tục ít nhất 15 phút."
               action: "Kiểm tra xu hướng lỗi 5xx của podinfo và nginx trên workload-vm2, kiểm tra kết nối upstream và tài nguyên hệ thống trước khi cạn Error Budget."
-              dashboard: "/d/moni-vm2/?var-host=workload-vm2"
+              dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#servicesloslowburn"
