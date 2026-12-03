@@ -117,13 +117,7 @@ groups:
               100 *
               (
                 container_memory_working_set_bytes{job="cadvisor", name!=""}
-                / on (
-                  job,
-                  host,
-                  id,
-                  container_label_com_docker_compose_project,
-                  container_label_com_docker_compose_service
-                )
+                /
                 (
                   (
                     container_spec_memory_limit_bytes{job="cadvisor", name!=""} > 0
