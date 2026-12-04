@@ -227,6 +227,9 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         self.assertIn("moni:container_expected", container_panels[5]["targets"][0]["expr"])
         self.assertIn("container_last_seen", container_panels[5]["targets"][0]["expr"])
         self.assertIn("container_spec_memory_limit_bytes", container_panels[9]["targets"][0]["expr"])
+        for pid in (4, 9):
+            steps = container_panels[pid]["fieldConfig"]["defaults"]["thresholds"]["steps"]
+            self.assertEqual(steps[-1]["value"], 70)
 
 
 if __name__ == "__main__":

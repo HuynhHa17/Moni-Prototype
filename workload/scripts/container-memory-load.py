@@ -7,13 +7,14 @@ import gc
 import math
 import os
 from pathlib import Path
+import signal
 import time
 
 MIB = 1024 * 1024
 MAX_TARGET_MIB = 192
 MAX_DURATION_SECONDS = 600
 PAGE_SIZE = 4096
-PID_FILE = Path("/tmp/container-memory-load.pid")
+PID_FILE = Path(os.environ.get("MONI_MEMORY_PID_FILE", "/tmp/container-memory-load.pid"))
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,12 +46,53 @@ def touch_pages(block: bytearray) -> None:
         block[offset] = 1
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _acquire_pid_file(pid_file: Path) -> None:
+    if pid_file.exists():
+        try:
+            existing_pid = int(pid_file.read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            existing_pid = -1
+        if _pid_alive(existing_pid):
+            raise RuntimeError(f"another memory test may be running (PID {existing_pid}, file: {pid_file})")
+        pid_file.unlink(missing_ok=True)
+    pid_file.write_text(f"{os.getpid()}\n", encoding="ascii")
+
+
+def _raise_interrupt(_signum: int, _frame) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> int:
     args = parse_args()
-    if PID_FILE.exists():
-        raise RuntimeError(f"another memory test may be running (PID file: {PID_FILE})")
-
-    PID_FILE.write_text(f"{os.getpid()}\n", encoding="ascii")
+    signal.signal(signal.SIGTERM, _raise_interrupt)
+    _acquire_pid_file(PID_FILE)
     target_bytes = args.target_mib * MIB
     step_bytes = args.step_mib * MIB
     blocks: list[bytearray] = []
