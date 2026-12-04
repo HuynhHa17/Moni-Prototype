@@ -2,6 +2,59 @@
 
 Các lệnh dưới đây chạy bên trong Linux guest (`VM1` và `VM2`), tại thư mục gốc của repository. Yêu cầu mỗi VM đã cài sẵn **Docker Engine**, **Docker Compose plugin** và **Python 3**.
 
+## Bắt đầu thực hành trên hai VM
+
+Thực hiện bước này **sau khi đăng nhập trực tiếp/SSH vào từng VM**. File `.env`
+và `inventory.yml` là cấu hình riêng của lab: sửa chúng ngay trên VM, không
+đưa IP thật hoặc mật khẩu vào commit. Không sửa `inventory.example.yml` để
+điền địa chỉ cá nhân.
+
+1. **Trên cả VM1 (Monitoring) và VM2 (Workload)**, vào repo và tạo file cục bộ
+   nếu chưa có:
+   ```bash
+   cd ~/Moni-Prototype
+   test -f .env || cp .env.example .env
+   ```
+2. **Trên VM2**, mở `.env` để đặt cổng workload (mặc định HTTP `8080`,
+   cAdvisor `8081`):
+   ```bash
+   cd ~/Moni-Prototype
+   nano .env
+   ```
+3. **Trên VM1**, tạo và sửa inventory:
+   ```bash
+   cd ~/Moni-Prototype
+   test -f inventory.yml || cp inventory.example.yml inventory.yml
+   nano .env
+   nano inventory.yml
+   ```
+   Trong `.env`, khai báo IP thật của VM2 ở `WORKLOAD_IP`. Trong
+   `inventory.yml`, thay `address: CHANGE_ME` của `workload-vm2` bằng IP VM2.
+   Giữ `host: workload-vm2` nhất quán với nhãn đang dùng. Trong
+   `expected_containers`, khai báo các cặp project/service cần luôn chạy;
+   dùng đúng tên Compose project/service trên VM2, không dùng container ID.
+4. **Trên VM2**, xác minh nhãn project/service trước khi đưa chúng vào
+   inventory:
+   ```bash
+   CID=$(sudo docker compose --env-file .env -f workload/compose.yaml ps -q nginx)
+   sudo docker inspect "$CID" --format '{{ index .Config.Labels "com.docker.compose.project" }} {{ index .Config.Labels "com.docker.compose.service" }}'
+   ```
+   Lặp lại với từng service dự kiến giám sát, thay `nginx` trong lệnh. Cấu hình
+   mẫu dùng project `moni-workload`; luôn ưu tiên giá trị quan sát được trên VM.
+5. **Trên VM1**, đặt mật khẩu Grafana và PostgreSQL trong `.env` trước khi
+   khởi chạy stack. Mở firewall VM2 chỉ cho phép IP VM1 truy cập các cổng
+   workload cần thiết, bao gồm `8081` (cAdvisor).
+6. **CTN-02:** chỉ sau khi triển khai rule và script đã review, trên VM2 bật
+   service giới hạn RAM theo profile riêng; không thêm `memory-test` vào
+   `expected_containers` vì service thử mặc định không chạy:
+   ```bash
+   cd ~/Moni-Prototype
+   sudo docker compose --env-file .env --profile ctn-test \
+     -f workload/compose.yaml up -d memory-test
+   ```
+   Kiểm tra limit thực tế trước khi tạo tải. Các ca thử và lệnh dừng sớm nằm
+   trong [container-memory-e2e-check.md](container-memory-e2e-check.md).
+
 ## 1. Cấu hình `.env` và `inventory.yml`
 
 Tạo file cấu hình cục bộ từ file mẫu (không ghi đè nếu đã có `.env` đang dùng):
@@ -41,6 +94,8 @@ python3 scripts/render_targets.py --env-file .env
 ```
 
 Đầu ra tạo nguyên tử tại `.runtime/prometheus/targets/` gồm `node.json`, `http.json`, `cadvisor.json` (kèm bộ nhãn chuẩn `environment`, `site`, `rack`, `team`, `host`, `target_id`) và `expected.rules.yml`.
+CTN-01 cần danh sách `expected_containers` trong `inventory.yml`; chế độ
+`.env` tương thích ngược không có khai báo container kỳ vọng.
 
 ---
 
@@ -115,6 +170,10 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
 ```
 
 Trên giao diện Prometheus (`http://<VM1_IP>:9090/targets`), xác nhận các job `prometheus`, `alertmanager`, `webhook`, `blackbox-exporter`, `node` (gồm cả `monitoring-vm1` và `workload-vm2`), `cadvisor` và `http` đều ở trạng thái **`UP`**.
+
+Khi chuyển sang thực hành CTN-01 trên hai VM, chạy các bước nghiệm thu riêng
+trong [container-e2e-check.md](container-e2e-check.md). Dừng/restart container
+chỉ trên VM2; kiểm tra rule, alert và lịch sử trên VM1.
 
 ## 7. Chạy bộ kiểm thử tự động trong mã nguồn
 

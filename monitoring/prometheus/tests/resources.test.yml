@@ -236,3 +236,118 @@ tests:
               action: "Trên alpha chạy df -i /mnt/moni-disktest và tìm thư mục chứa nhiều file nhỏ bất thường để dọn dẹp an toàn."
               dashboard: "/d/moni-vm2/?var-host=alpha"
               runbook: "docs/alerts.md#filesysteminodesalmostfull"
+
+  - name: Sustained container working set above its finite limit fires ContainerHighMemory
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",instance="192.0.2.21:8081",host="alpha",environment="lab",site="test",rack="rack-1",team="app",id="/docker/test-id",name="moni-workload-memory-test-1",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '750x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",instance="192.0.2.21:8081",host="alpha",environment="lab",site="test",rack="rack-1",team="app",id="/docker/test-id",name="moni-workload-memory-test-1",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'up{job="cadvisor",instance="192.0.2.21:8081",host="alpha"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ContainerHighMemory
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ContainerHighMemory
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: cadvisor
+              host: alpha
+              environment: lab
+              site: test
+              rack: rack-1
+              team: app
+              container_label_com_docker_compose_project: moni-workload
+              container_label_com_docker_compose_service: memory-test
+              name: moni-workload-memory-test-1
+            exp_annotations:
+              summary: "Container moni-workload-memory-test-1 trên alpha dùng nhiều RAM"
+              description: "Working set của moni-workload/memory-test là 75.0% hard memory limit trong ít nhất 2 phút. Đây là ngưỡng cảnh báo dưới hard limit, không phải bằng chứng container đã OOM."
+              action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect; nếu container thử nghiệm đang chạy, dừng script container-memory-load.py trước khi xem xét thay đổi limit."
+              dashboard: "/d/moni-vm2/?var-host=alpha"
+              runbook: "docs/alerts.md#containerhighmemory"
+
+  - name: Normal container memory usage does not fire
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '600x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Short high-memory spike clears before the for duration
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '750x4 600x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x28'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x28'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Zero unlimited and missing limits do not fire ContainerHighMemory
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/zero",name="zero-limit",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/zero",name="zero-limit",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '0x24'
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/unlimited",name="unlimited",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/unlimited",name="unlimited",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '9223372036854771712x24'
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/missing",name="missing-limit",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Failed cAdvisor scrape is not evaluated as container memory
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '0x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: ContainerHighMemory resolves after working set falls below threshold
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '750x14 600x14'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x28'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x28'
+    promql_expr_test:
+      - expr: 'count by(host) (ALERTS{alertname="ContainerHighMemory",alertstate="firing"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{host="alpha"}'
+            value: 1
+      - expr: 'ALERTS{alertname="ContainerHighMemory",alertstate="firing"}'
+        eval_time: 4m
+        exp_samples: []
