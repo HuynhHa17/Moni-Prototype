@@ -17,11 +17,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY_KEYS = {
     "WORKLOAD_IP", "WORKLOAD_HOST", "WORKLOAD_HTTP_PORT", "ENVIRONMENT",
-    "WORKLOAD_VM3_IP", "WORKLOAD_VM3_HOST", "WORKLOAD_VM3_HTTP_PORT",
-    "WORKLOAD_CADVISOR_PORT", "WORKLOAD_VM3_CADVISOR_PORT",
-    "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
+    "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
-VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "snmp", "redfish"}
+VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "icmp", "snmp", "redfish"}
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -203,28 +201,23 @@ def env_to_inventory(values: dict[str, str]) -> dict:
         "rack": values.get("DEFAULT_RACK", "rack-01"),
         "team": values.get("DEFAULT_TEAM", "infra"),
     }
-    hosts = []
-    for prefix, default_host in (("WORKLOAD", "workload-vm2"), ("WORKLOAD_VM3", "workload-vm3")):
-        raw_address = values.get(f"{prefix}_IP", "")
-        if prefix == "WORKLOAD_VM3" and not raw_address:
-            continue
-        http_port = port_value(values, f"{prefix}_HTTP_PORT", "8080")
-        cadvisor_port = port_value(values, f"{prefix}_CADVISOR_PORT", "8081")
-        if cadvisor_port == http_port:
-            raise ValueError(f"{prefix}_CADVISOR_PORT: must differ from {prefix}_HTTP_PORT")
-        hosts.append({
-            "host": values.get(f"{prefix}_HOST", default_host),
-            "address": raw_address,
-            "site": defaults["site"],
-            "rack": defaults["rack"],
-            "team": defaults["team"],
-            "profiles": ["node", "http", "cadvisor"],
-            "node_port": "9100",
-            "cadvisor_port": cadvisor_port,
-            "http_probes": [{"service": "moni-nginx", "port": http_port, "path": "/health"}],
-            "_ip_key": f"{prefix}_IP",
-            "_host_key": f"{prefix}_HOST",
-        })
+    http_port = port_value(values, "WORKLOAD_HTTP_PORT", "8080")
+    cadvisor_port = port_value(values, "WORKLOAD_CADVISOR_PORT", "8081")
+    if cadvisor_port == http_port:
+        raise ValueError("WORKLOAD_CADVISOR_PORT: must differ from WORKLOAD_HTTP_PORT")
+    hosts = [{
+        "host": values.get("WORKLOAD_HOST", "workload-vm2"),
+        "address": values.get("WORKLOAD_IP", ""),
+        "site": defaults["site"],
+        "rack": defaults["rack"],
+        "team": defaults["team"],
+        "profiles": ["node", "http", "cadvisor"],
+        "node_port": "9100",
+        "cadvisor_port": cadvisor_port,
+        "http_probes": [{"service": "moni-nginx", "port": http_port, "path": "/health"}],
+        "_ip_key": "WORKLOAD_IP",
+        "_host_key": "WORKLOAD_HOST",
+    }]
     return {"environment": environment, "defaults": defaults, "hosts": hosts}
 
 
@@ -239,7 +232,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
     if not isinstance(raw_hosts, list) or not raw_hosts:
         raise ValueError("inventory.hosts must be a non-empty list")
 
-    nodes, probes, containers, apps, snmps, redfishes = [], [], [], [], [], []
+    nodes, probes, containers, apps, icmps, snmps, redfishes = [], [], [], [], [], [], []
     expected_containers = []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
@@ -367,6 +360,12 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "labels": register("podinfo", f"podinfo-{host}", {"service": "podinfo"}),
             })
 
+        if "icmp" in profiles:
+            icmps.append({
+                "targets": [authority.strip("[]")],
+                "labels": register("icmp", f"icmp-{host}"),
+            })
+
         if "snmp" in profiles:
             snmp_port = validate_port(entry.get("snmp_port", "161"), f"hosts[{idx}].snmp_port")
             snmp_module = label(str(entry.get("snmp_module", "ups_mib")), f"hosts[{idx}].snmp_module")
@@ -387,6 +386,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         ("http", probes),
         ("cadvisor", containers),
         ("podinfo", apps),
+        ("icmp", icmps),
         ("snmp", snmps),
         ("redfish", redfishes),
     ]
@@ -395,6 +395,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "http.json": probes,
         "cadvisor.json": containers,
         "podinfo.json": apps,
+        "icmp.json": icmps,
         "expected.rules.yml": inventory_rules(job_map, expected_containers),
     }
     if snmps:

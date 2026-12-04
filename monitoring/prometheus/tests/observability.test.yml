@@ -50,13 +50,40 @@ tests:
               host: alpha
               environment: lab
             exp_annotations:
-              summary: "Không lấy được kết quả kiểm tra HTTP http://alpha:8080/health trên alpha"
-              description: "Prometheus không scrape được Blackbox cho probe này liên tục ít nhất 1 phút. Trạng thái HTTP là chưa xác định, không phải HTTP lỗi hay HTTP đạt; ServiceHttpDown không đánh giá khi mất probe."
+              summary: "Không lấy được kết quả kiểm tra http http://alpha:8080/health trên alpha"
+              description: "Prometheus không scrape được Blackbox cho probe http này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
               action: "Kiểm tra container blackbox trên VM1 và log của nó; nếu ExporterDown của blackbox-exporter cũng firing thì xử lý Blackbox trước."
               dashboard: "/d/moni-vm2/?var-host=alpha"
               runbook: "docs/alerts.md#probescrapefailed"
       - eval_time: 2m
         alertname: ServiceHttpDown
+        exp_alerts: []
+
+  - name: Failed ICMP probe scrape fires ProbeScrapeFailed, not HostDown
+    interval: 15s
+    input_series:
+      - series: 'up{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '0x12'
+      - series: 'probe_success{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ProbeScrapeFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: icmp
+              instance: 192.0.2.21
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "Không lấy được kết quả kiểm tra icmp 192.0.2.21 trên alpha"
+              description: "Prometheus không scrape được Blackbox cho probe icmp này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
+              action: "Kiểm tra container blackbox trên VM1 và log của nó; nếu ExporterDown của blackbox-exporter cũng firing thì xử lý Blackbox trước."
+              dashboard: "/d/moni-vm2/?var-host=alpha"
+              runbook: "docs/alerts.md#probescrapefailed"
+      - eval_time: 2m
+        alertname: HostDown
         exp_alerts: []
 
   - name: Target that disappears from discovery fires TargetMissing even with sibling target on same host

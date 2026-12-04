@@ -167,3 +167,63 @@ tests:
       - expr: 'ALERTS{alertname="ContainerDown",alertstate="firing"}'
         eval_time: 4m
         exp_samples: []
+
+  - name: HostDown fires only for unreachable host with healthy Blackbox scrape and resolves on recovery
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '0x12 1x12'
+      - series: 'up{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '1x24'
+      - series: 'probe_success{job="icmp",instance="192.0.2.22",host="beta",environment="lab"}'
+        values: '1x24'
+      - series: 'up{job="icmp",instance="192.0.2.22",host="beta",environment="lab"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: HostDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HostDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: icmp
+              instance: 192.0.2.21
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "Host alpha không phản hồi kiểm tra reachability (ICMP)"
+              description: "Kiểm tra ICMP tới 192.0.2.21 thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả từ Blackbox (up = 1). Host có thể đã tắt, mất mạng hoặc bị tường lửa chặn ICMP; chưa kết luận chỉ từ node_exporter."
+              action: "Kiểm tra trạng thái nguồn máy chủ alpha, đường mạng từ VM1 tới 192.0.2.21 và quy tắc tường lửa ICMP."
+              dashboard: "/d/moni-vm2/?var-host=alpha"
+              runbook: "docs/alerts.md#hostdown"
+      - eval_time: 4m
+        alertname: HostDown
+        exp_alerts: []
+
+  - name: Stopping node_exporter alone does not fire HostDown when ICMP succeeds
+    interval: 15s
+    input_series:
+      - series: 'up{job="node",instance="192.0.2.21:9100",host="alpha",environment="lab"}'
+        values: '0x12'
+      - series: 'probe_success{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '1x12'
+      - series: 'up{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '1x12'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostDown"}'
+        eval_time: 2m
+        exp_samples: []
+
+  - name: Blackbox scrape failure on ICMP does not fire HostDown
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '0x12'
+      - series: 'up{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
+        values: '0x12'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostDown"}'
+        eval_time: 2m
+        exp_samples: []
