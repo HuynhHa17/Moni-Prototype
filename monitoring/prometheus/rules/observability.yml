@@ -14,13 +14,13 @@ groups:
           runbook: "docs/alerts.md#exporterdown"
 
       - alert: ProbeScrapeFailed
-        expr: up{job="http"} == 0
+        expr: up{job=~"http|icmp"} == 0
         for: 1m
         labels:
           severity: warning
         annotations:
-          summary: "Không lấy được kết quả kiểm tra HTTP {{ $labels.instance }} trên {{ $labels.host }}"
-          description: "Prometheus không scrape được Blackbox cho probe này liên tục ít nhất 1 phút. Trạng thái HTTP là chưa xác định, không phải HTTP lỗi hay HTTP đạt; ServiceHttpDown không đánh giá khi mất probe."
+          summary: "Không lấy được kết quả kiểm tra {{ $labels.job }} {{ $labels.instance }} trên {{ $labels.host }}"
+          description: "Prometheus không scrape được Blackbox cho probe {{ $labels.job }} này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
           action: "Kiểm tra container blackbox trên VM1 và log của nó; nếu ExporterDown của blackbox-exporter cũng firing thì xử lý Blackbox trước."
           dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#probescrapefailed"

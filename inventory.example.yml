@@ -15,7 +15,7 @@ hosts:
     site: onprem-lab
     rack: rack-01
     team: app
-    profiles: [node, http, cadvisor, podinfo]
+    profiles: [node, http, cadvisor, podinfo, icmp]
     node_port: 9100
     cadvisor_port: 8081
     podinfo_metrics_port: 9797

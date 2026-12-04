@@ -22,3 +22,9 @@ modules:
       fail_if_body_not_matches_regexp:
         - '"message":\s*"moni-podinfo"'
         - '"hostname":\s*"[^"]+"'
+
+  icmp_host:
+    prober: icmp
+    timeout: 5s
+    icmp:
+      preferred_ip_protocol: ip4

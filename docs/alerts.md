@@ -6,6 +6,7 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 | Cảnh báo | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
 |---|---|---|---|---|
 | ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
+| HostDown | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
 | ServiceSloFastBurn | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 2m | host, service, instance |
 | ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 15m | host, service, instance |
 | ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
@@ -15,7 +16,7 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
 | ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter\|webhook"} == 0` | 1m | job, instance, host |
-| ProbeScrapeFailed | warning | `up{job="http"} == 0` | 1m | host, instance |
+| ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
 | TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
 | PrometheusRuleEvaluationFailures | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
@@ -33,6 +34,20 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
   ghi cố định IP vào cảnh báo.
 - Nội dung cảnh báo chỉ mô tả điều quan sát được. Nguyên nhân gốc được xác định
   sau khi kiểm tra, không suy ra từ cảnh báo.
+
+## HostDown
+
+- **Quan sát:** kiểm tra ICMP reachability (`job="icmp"`, module `icmp_host`)
+  thất bại liên tục 1 phút trong khi Prometheus vẫn thu được kết quả từ
+  Blackbox (`up{job="icmp"} = 1`).
+- **Kiểm tra đầu tiên:** kiểm tra trạng thái nguồn VM/máy chủ đích, đường mạng
+  hoặc tunnel VPN từ VM1 tới `instance`, và quy tắc tường lửa/security group
+  cho ICMP Echo.
+- **Không kết luận:** không đồng nhất `node_exporter` `up = 0` với `HostDown`
+  khi ICMP vẫn thông (đó là `ExporterDown`), và không suy `HostDown` nếu
+  `up{job="icmp"} = 0` (`ProbeScrapeFailed`) hoặc target mất khỏi discovery
+  (`TargetMissing`).
+- **Hết cảnh báo:** khi `probe_success{job="icmp"} = 1` với `up{job="icmp"} = 1`.
 
 ## ServiceHttpDown
 

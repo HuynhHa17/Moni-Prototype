@@ -30,16 +30,26 @@ class TargetRenderingTests(unittest.TestCase):
         self.assertEqual(result["http.json"][0]["labels"]["target_id"], "http-alice-workload-moni-nginx")
 
     def test_integration_lab_keeps_separate_hosts(self):
-        result = render.build_targets({"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_VM3_IP": "192.0.2.22"})
-        self.assertEqual([entry["labels"]["host"] for entry in result["node.json"]], ["workload-vm2", "workload-vm3"])
+        result = render.build_targets_from_inventory({
+            "hosts": [
+                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "http", "cadvisor"]},
+                {"host": "cloud-vm1", "address": "192.0.2.22", "profiles": ["node", "http", "cadvisor"]},
+            ]
+        })
+        self.assertEqual([entry["labels"]["host"] for entry in result["node.json"]], ["workload-vm2", "cloud-vm1"])
         self.assertEqual(len(result["http.json"]), 2)
 
     def test_inventory_lists_every_expected_target_with_target_id(self):
-        result = render.build_targets({"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_VM3_IP": "192.0.2.22"})
+        result = render.build_targets_from_inventory({
+            "hosts": [
+                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "http", "cadvisor"]},
+                {"host": "cloud-vm1", "address": "192.0.2.22", "profiles": ["node", "http", "cadvisor"]},
+            ]
+        })
         rules = result["expected.rules.yml"]["groups"][0]["rules"]
         expected = {(rule["labels"]["job"], rule["labels"]["host"]) for rule in rules}
         self.assertEqual(expected, {(job, host) for job in ("node", "http", "cadvisor")
-                                    for host in ("workload-vm2", "workload-vm3")})
+                                    for host in ("workload-vm2", "cloud-vm1")})
         for rule in rules:
             self.assertEqual(rule["record"], "moni:target_expected")
             self.assertEqual(rule["expr"], "vector(1)")
@@ -189,11 +199,15 @@ hosts:
     def test_invalid_inventory_rejected(self):
         for values in ({"WORKLOAD_IP": "CHANGE_ME"}, {"WORKLOAD_IP": "127.0.0.1"},
                        {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_HTTP_PORT": "65536"},
-                       {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_HOST": "bad host"},
-                       {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_VM3_IP": "192.0.2.21"},
-                       {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_VM3_IP": "192.0.2.22", "WORKLOAD_VM3_HOST": "workload-vm2"}):
+                       {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_HOST": "bad host"}):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 render.build_targets(values)
+        for hosts in (
+            [{"host": "workload-vm2", "address": "192.0.2.21"}, {"host": "cloud-vm1", "address": "192.0.2.21"}],
+            [{"host": "workload-vm2", "address": "192.0.2.21"}, {"host": "workload-vm2", "address": "192.0.2.22"}],
+        ):
+            with self.subTest(hosts=hosts), self.assertRaises(ValueError):
+                render.build_targets_from_inventory({"hosts": hosts})
 
     def test_cli_does_not_replace_valid_targets_on_bad_input(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -225,6 +239,20 @@ hosts:
             env.write_text("WORKLOAD_IP=192.0.2.21\nGRAFANA_PASSWORD='literal$secret'\n", encoding="utf-8")
             result = render.build_targets(render.read_env(env))
             self.assertNotIn("secret", json.dumps(result))
+
+    def test_icmp_reachability_target_uses_bare_ip_and_registers_expected_target(self):
+        inventory = {
+            "hosts": [
+                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "icmp"]},
+                {"host": "ipv6-vm", "address": "2001:db8::22", "profiles": ["icmp"]},
+            ],
+        }
+        result = render.build_targets_from_inventory(inventory)
+        self.assertEqual([item["targets"][0] for item in result["icmp.json"]], ["192.0.2.21", "2001:db8::22"])
+        self.assertEqual(result["icmp.json"][0]["labels"]["target_id"], "icmp-workload-vm2")
+        jobs = {(r["labels"]["job"], r["labels"]["host"]) for r in result["expected.rules.yml"]["groups"][0]["rules"]}
+        self.assertIn(("icmp", "workload-vm2"), jobs)
+        self.assertIn(("icmp", "ipv6-vm"), jobs)
 
 
 if __name__ == "__main__":

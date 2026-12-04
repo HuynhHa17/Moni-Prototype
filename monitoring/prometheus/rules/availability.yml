@@ -46,3 +46,20 @@ groups:
           action: "Trên {{ $labels.host }}, từ repo chạy sudo docker compose --env-file .env -f workload/compose.yaml ps và sudo docker compose --env-file .env -f workload/compose.yaml logs {{ $labels.container_label_com_docker_compose_service }}; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
           dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#containerdown"
+
+  - name: host_availability
+    rules:
+      - alert: HostDown
+        expr: |
+          (probe_success{job="icmp"} == 0)
+          and on(job, instance, host)
+          (up{job="icmp"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Host {{ $labels.host }} không phản hồi kiểm tra reachability (ICMP)"
+          description: "Kiểm tra ICMP tới {{ $labels.instance }} thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả từ Blackbox (up = 1). Host có thể đã tắt, mất mạng hoặc bị tường lửa chặn ICMP; chưa kết luận chỉ từ node_exporter."
+          action: "Kiểm tra trạng thái nguồn máy chủ {{ $labels.host }}, đường mạng từ VM1 tới {{ $labels.instance }} và quy tắc tường lửa ICMP."
+          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#hostdown"
