@@ -301,11 +301,11 @@
               },
               {
                 "color": "orange",
-                "value": 75
+                "value": 60
               },
               {
                 "color": "red",
-                "value": 85
+                "value": 70
               }
             ]
           },
@@ -342,7 +342,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(100 * (sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"} > 0) < 1e15))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "max(100 * ((sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"} > 0) < 1e18)) and on(name) (max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60)))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -712,11 +712,11 @@
               },
               {
                 "color": "orange",
-                "value": 75
+                "value": 60
               },
               {
                 "color": "red",
-                "value": 85
+                "value": 70
               }
             ]
           }
@@ -735,7 +735,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * (sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"} > 0) < 1e15)) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "100 * ((sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"} > 0) < 1e18)) and on(name) (max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{name}}",
           "instant": false,
           "range": true

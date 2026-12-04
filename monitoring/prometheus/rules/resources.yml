@@ -116,20 +116,22 @@ groups:
             ) (
               100 *
               (
-                container_memory_working_set_bytes{job="cadvisor", name!=""}
+                container_memory_working_set_bytes{job="cadvisor", name!="", container_label_com_docker_compose_service!=""}
                 /
                 (
                   (
-                    container_spec_memory_limit_bytes{job="cadvisor", name!=""} > 0
+                    container_spec_memory_limit_bytes{job="cadvisor", name!="", container_label_com_docker_compose_service!=""} > 0
                   )
                   and
                   (
-                    container_spec_memory_limit_bytes{job="cadvisor", name!=""} < 1e18
+                    container_spec_memory_limit_bytes{job="cadvisor", name!="", container_label_com_docker_compose_service!=""} < 1e18
                   )
                 )
               )
             ) > 70
           )
+          and on(job, host, name)
+          max by(job, host, name) (container_last_seen{job="cadvisor", name!=""} > time() - 60)
           and on(job, host)
           max by(job, host) (up{job="cadvisor"} == 1)
         for: 2m
@@ -139,5 +141,5 @@ groups:
           summary: "Container {{ $labels.name }} trên {{ $labels.host }} dùng nhiều RAM"
           description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} là {{ $value | printf \"%.1f\" }}% hard memory limit trong ít nhất 2 phút. Đây là ngưỡng cảnh báo dưới hard limit, không phải bằng chứng container đã OOM."
           action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect; nếu container thử nghiệm đang chạy, dừng script container-memory-load.py trước khi xem xét thay đổi limit."
-          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#containerhighmemory"
