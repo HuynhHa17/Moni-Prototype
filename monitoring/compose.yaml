@@ -117,8 +117,23 @@ services:
     environment:
       WEBHOOK_DSN: "postgresql://${POSTGRES_USER:-moni}:${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES}@postgres:5432/${POSTGRES_DB:-moni_history}"
       WEBHOOK_DB: /data/history.db
+      WEBHOOK_FAILOPEN_WAL: /data/failopen.wal
+      WEBHOOK_DAG: /etc/moni/dag.json
+      PROMETHEUS_URL: http://prometheus:9090
+      ALERTMANAGER_URL: http://alertmanager:9093
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      SENTINEL_URL: ${SENTINEL_URL:-}
+      SENTINEL_TAILSCALE_URL: ${SENTINEL_TAILSCALE_URL:-}
+      SENTINEL_TOKEN_FILE: ${SENTINEL_TOKEN_FILE:-}
     volumes:
       - webhook-data:/data
+      - type: bind
+        source: ../.runtime
+        target: /etc/moni
+        read_only: true
+        bind:
+          create_host_path: false
 
 volumes:
   prometheus-data:

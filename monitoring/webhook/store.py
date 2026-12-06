@@ -355,6 +355,8 @@ def get_incident(conn, incident_id) -> dict | None:
     keys = ("id", "root_cause", "dag_version", "status", "severity", "t0", "root_locked_at",
             "impact_locked_at", "stabilized_by_timeout", "flapping", "blast_radius", "resolved_at")
     record = dict(zip(keys, row))
+    for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at"):
+        record[name] = _as_text_time(record[name])
     if isinstance(record["blast_radius"], str):
         record["blast_radius"] = json.loads(record["blast_radius"])
     record["stabilized_by_timeout"] = bool(record["stabilized_by_timeout"])
@@ -402,3 +404,85 @@ def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updat
          " ON CONFLICT (incident_id, channel) DO UPDATE SET message_id = excluded.message_id,"
          " last_sent_hash = excluded.last_sent_hash, updated_at = excluded.updated_at",
          (incident_id, channel, str(message_id), sent_hash, updated_at or utc_now()))
+
+
+# ---------------------------------------------------------------------------
+# Engine pipeline reads (spec v12, section 3).
+
+_EPISODE_KEYS = ("id", "fingerprint", "starts_at", "alertname", "host", "service",
+                 "severity", "labels", "annotations")
+
+
+def _as_text_time(value):
+    """TIMESTAMPTZ comes back as datetime on PostgreSQL; keep ISO 8601 UTC text everywhere."""
+    if isinstance(value, datetime):
+        stamp = value.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+        return stamp.replace("+00:00", "Z")
+    return value
+
+
+def _as_json(value):
+    if isinstance(value, str):
+        return json.loads(value)
+    return value or {}
+
+
+def firing_episodes(conn) -> list[dict]:
+    """Every episode still firing, oldest first."""
+    rows = _run(conn,
+                "SELECT id, fingerprint, starts_at, alertname, host, service, severity,"
+                " labels_json, annotations_json FROM episodes WHERE status = 'firing'"
+                " ORDER BY starts_at, id",
+                fetch="all")
+    out = []
+    for row in rows:
+        record = dict(zip(_EPISODE_KEYS, row))
+        record["id"] = int(record["id"])
+        record["starts_at"] = _as_text_time(record["starts_at"])
+        record["labels"] = _as_json(record["labels"])
+        record["annotations"] = _as_json(record["annotations"])
+        out.append(record)
+    return out
+
+
+def open_incidents(conn) -> list[dict]:
+    rows = _run(conn, "SELECT id FROM incidents WHERE status = 'open' ORDER BY id", fetch="all")
+    return [get_incident(conn, int(r[0])) for r in rows]
+
+
+def relocate_root(conn, incident_id, new_root, t0, updated_at=None) -> bool:
+    """Move an incident to an earlier root cause, keeping its id (and its card).
+
+    Only allowed while the root is not locked by the watermark
+    (``root_locked_at IS NULL``). Former root links become symptoms. Returns
+    False when the incident is already locked or closed.
+    """
+    when = updated_at or utc_now()
+    sql = _sql(conn,
+               "UPDATE incidents SET root_cause = ?, t0 = ?, updated_at = ?"
+               " WHERE id = ? AND status = 'open' AND root_locked_at IS NULL")
+    params = (new_root, t0, when, incident_id)
+    if _is_pg_conn(conn):
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                moved = cur.rowcount == 1
+                if moved:
+                    cur.execute("UPDATE incident_episodes SET role = 'symptom' WHERE incident_id = %s",
+                                (incident_id,))
+            conn.commit()
+            return moved
+        except Exception:
+            conn.rollback()
+            raise
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        moved = conn.execute(sql, params).rowcount == 1
+        if moved:
+            conn.execute("UPDATE incident_episodes SET role = 'symptom' WHERE incident_id = ?",
+                         (incident_id,))
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return moved

@@ -1,0 +1,467 @@
+"""Notifier: step 5 of the Engine (spec v12, section 3.1).
+
+* The first card of an incident is sent at once (0 s buffer) and its
+  ``message_id`` is kept in ``notifications``.
+* Later changes rewrite that same message with ``editMessageText``. The
+  ``last_sent_hash`` column skips edits whose text did not change (Telegram
+  rejects them). Bursts of changes to one incident are folded into a single
+  edit: an edit waits 3 s after the latest change, 5 s at most after the
+  first one.
+* A severity rise from warning to critical adds one short ``reply`` so the
+  phone rings.
+* Every call to Telegram goes through a per ``chat_id`` token bucket
+  (1 message/s, 20 messages/min, edits included) and honours the
+  ``retry_after`` of an HTTP 429.
+
+The notifier only raises ``NotifierStoreError`` for a database failure, so
+the Engine can switch that batch to Fail-Open without sending twice.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import hashlib
+import json
+import logging
+import threading
+import urllib.error
+import urllib.request
+
+import store
+from clock import format_time
+
+log = logging.getLogger("notifier")
+
+CHANNEL = "telegram"
+COALESCE_QUIET = 3.0   # an edit waits this long after the latest change...
+COALESCE_MAX = 5.0     # ...but never longer than this after the first one
+MAX_ATTEMPTS = 5
+
+SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
+
+
+# ---------------------------------------------------------------------------
+# Telegram Bot API
+
+
+class TelegramError(Exception):
+    """Telegram refused a call for a reason other than rate limiting."""
+
+
+class TelegramRetryAfter(TelegramError):
+    def __init__(self, retry_after: float, description: str = ""):
+        super().__init__(description or f"429 retry after {retry_after}s")
+        self.retry_after = float(retry_after)
+
+
+class TelegramClient:
+    """``sendMessage`` / ``editMessageText`` over the Bot HTTP API (plain text)."""
+
+    def __init__(self, token: str, api_base: str = "https://api.telegram.org",
+                 timeout: float = 5.0, opener=None):
+        if not token:
+            raise ValueError("Telegram bot token is empty")
+        self._base = f"{api_base.rstrip('/')}/bot{token}"
+        self.timeout = timeout
+        self._open = opener or urllib.request.urlopen
+
+    def _call(self, method: str, payload: dict) -> dict:
+        request = urllib.request.Request(
+            f"{self._base}/{method}",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with self._open(request, timeout=self.timeout) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            try:
+                body = json.loads(err.read().decode("utf-8"))
+            except (OSError, ValueError):
+                body = {"ok": False, "error_code": err.code, "description": str(err)}
+        except (OSError, ValueError) as exc:
+            # The token is part of the URL: never put the request URL in the error.
+            raise TelegramError(f"{method} failed: {type(exc).__name__}") from None
+        if body.get("ok"):
+            return body.get("result") or {}
+        description = str(body.get("description", ""))
+        if body.get("error_code") == 429:
+            retry = (body.get("parameters") or {}).get("retry_after", 1)
+            raise TelegramRetryAfter(retry, description)
+        raise TelegramError(f"{method}: {body.get('error_code')} {description}")
+
+    def send(self, chat_id: str, text: str, reply_to: str | None = None) -> str:
+        payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+        if reply_to is not None:
+            payload["reply_to_message_id"] = int(reply_to)
+            payload["allow_sending_without_reply"] = True
+        return str(self._call("sendMessage", payload)["message_id"])
+
+    def edit(self, chat_id: str, message_id: str, text: str) -> None:
+        try:
+            self._call("editMessageText", {
+                "chat_id": chat_id, "message_id": int(message_id), "text": text,
+                "disable_web_page_preview": True,
+            })
+        except TelegramRetryAfter:
+            raise
+        except TelegramError as exc:
+            if "message is not modified" in str(exc):
+                return
+            raise
+
+
+class LogOnlyTelegram:
+    """Stand-in when no bot token is configured: logs instead of sending."""
+
+    def __init__(self):
+        self._next = 0
+        self._lock = threading.Lock()
+
+    def send(self, chat_id, text, reply_to=None) -> str:
+        with self._lock:
+            self._next += 1
+            message_id = f"local-{self._next}"
+        log.info("telegram (not configured) send message_id=%s chars=%d", message_id, len(text))
+        return message_id
+
+    def edit(self, chat_id, message_id, text) -> None:
+        log.info("telegram (not configured) edit message_id=%s chars=%d", message_id, len(text))
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting
+
+
+class TokenBucket:
+    """Rate limiter of one ``chat_id``: 1 message/s and 20 messages/min.
+
+    The per-second bucket holds a single token refilled every second. The
+    per-minute limit is kept over a rolling 60 s window, so no burst ever puts
+    more than 20 calls in any minute. ``reserve`` hands out the next free
+    slot and returns how long the caller must wait for it; ``block_until``
+    pushes every slot past a 429 ``retry_after``.
+    """
+
+    def __init__(self, clock, per_second: int = 1, per_minute: int = 20):
+        self.clock = clock
+        self.spacing = 1.0 / per_second
+        self.per_minute = per_minute
+        self._slots: deque = deque()
+        self._blocked_until = float("-inf")
+        self._lock = threading.Lock()
+
+    def reserve(self) -> float:
+        with self._lock:
+            now = self.clock.now()
+            slot = max(now, self._blocked_until)
+            if self._slots:
+                slot = max(slot, self._slots[-1] + self.spacing)
+            if len(self._slots) >= self.per_minute:
+                slot = max(slot, self._slots[-self.per_minute] + 60.0)
+            self._slots.append(slot)
+            while self._slots and self._slots[0] <= slot - 60.0:
+                self._slots.popleft()
+            return slot - now
+
+    def wait(self) -> None:
+        self.clock.sleep(self.reserve())
+
+    def block_until(self, when: float) -> None:
+        with self._lock:
+            self._blocked_until = max(self._blocked_until, when)
+
+
+class RateLimitedTelegram:
+    """Wraps a Telegram client with one TokenBucket per chat_id and 429 retries."""
+
+    def __init__(self, client, clock, max_attempts: int = MAX_ATTEMPTS):
+        self.client = client
+        self.clock = clock
+        self.max_attempts = max_attempts
+        self._buckets: dict[str, TokenBucket] = {}
+        self._lock = threading.Lock()
+        self.retries_after_429 = 0
+
+    def bucket(self, chat_id: str) -> TokenBucket:
+        with self._lock:
+            if chat_id not in self._buckets:
+                self._buckets[chat_id] = TokenBucket(self.clock)
+            return self._buckets[chat_id]
+
+    def _with_limit(self, chat_id, call):
+        bucket = self.bucket(chat_id)
+        for attempt in range(1, self.max_attempts + 1):
+            bucket.wait()
+            try:
+                return call()
+            except TelegramRetryAfter as exc:
+                self.retries_after_429 += 1
+                bucket.block_until(self.clock.now() + exc.retry_after)
+                log.warning("telegram 429 chat=%s, waiting retry_after=%ss (attempt %d)",
+                            chat_id, exc.retry_after, attempt)
+                if attempt == self.max_attempts:
+                    raise
+
+    def send(self, chat_id, text, reply_to=None) -> str:
+        return self._with_limit(chat_id, lambda: self.client.send(chat_id, text, reply_to))
+
+    def edit(self, chat_id, message_id, text) -> None:
+        self._with_limit(chat_id, lambda: self.client.edit(chat_id, message_id, text))
+
+
+# ---------------------------------------------------------------------------
+# Cards
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _names(items) -> str:
+    return ", ".join(items) if items else "—"
+
+
+def render_card(card: dict) -> str:
+    """Plain text of an incident card (no parse_mode, nothing to escape)."""
+    severity = (card.get("severity") or "warning").lower()
+    if card.get("status") == "resolved":
+        head = f"✅ [RESOLVED] Sự cố #{card['incident_id']} — gốc: {card['root_cause']}"
+    else:
+        icon = "🔴" if severity == "critical" else "🟠"
+        head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {card['root_cause']}"
+    if card.get("flapping"):
+        head += " [FLAPPING]"
+    lines = [head]
+    radius = card.get("blast_radius") or {}
+    ttls = card.get("ttl") or {}
+    at_risk = [f"{n} ({ttls.get(n, 'TTL = ?')})" for n in radius.get("at_risk", [])]
+    lines += [
+        f"IMPACTED: {_names(radius.get('impacted'))}",
+        f"DEGRADED: {_names(radius.get('degraded'))}",
+        f"AT_RISK: {_names(at_risk)}",
+        f"UNKNOWN: {_names(radius.get('unknown'))}",
+    ]
+    if card.get("root_ttl"):
+        lines.append(f"Gốc đang chạy dự phòng: {card['root_ttl']}")
+    alerts = card.get("alerts") or []
+    if alerts:
+        shown = alerts[:8]
+        more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
+        lines.append(f"Cảnh báo: {', '.join(shown)}{more}")
+    locks = []
+    locks.append("gốc đã chốt" if card.get("root_locked") else "gốc chưa chốt")
+    locks.append("ảnh hưởng đã chốt" if card.get("impact_locked") else "ảnh hưởng chưa chốt")
+    if card.get("stabilized_by_timeout"):
+        locks.append("chốt do hết giờ chờ")
+    lines.append(" · ".join(locks))
+    lines.append(f"t0 {card.get('t0', '?')} · dag {card.get('dag_version', '?')}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Notifier
+
+
+class NotifierStoreError(Exception):
+    """The database failed inside the Notifier. ``message_id`` is set when the
+    card had already reached Telegram, so Fail-Open must not send it again."""
+
+    def __init__(self, incident_id, message_id, cause):
+        super().__init__(f"notifier store error for incident {incident_id}: {cause}")
+        self.incident_id = incident_id
+        self.message_id = message_id
+
+
+@dataclass
+class Card:
+    message_id: str
+    sent_hash: str | None
+    severity: str = "warning"
+    persisted: bool = True
+
+
+@dataclass
+class PendingEdit:
+    text: str
+    first: float
+    due: float
+    severity: str = "warning"
+
+
+@dataclass
+class Notifier:
+    telegram: object
+    chat_id: str
+    clock: object
+    quiet: float = COALESCE_QUIET
+    max_wait: float = COALESCE_MAX
+    cards: dict = field(default_factory=dict)      # incident_id -> Card
+    pending: dict = field(default_factory=dict)    # incident_id -> PendingEdit
+    sent: int = 0
+    edits: int = 0
+    replies: int = 0
+
+    def __post_init__(self):
+        self._lock = threading.RLock()
+
+    # -- lookups --------------------------------------------------------------
+
+    def card(self, conn, incident_id) -> Card | None:
+        with self._lock:
+            if incident_id in self.cards:
+                return self.cards[incident_id]
+        try:
+            row = store.get_notification(conn, incident_id, CHANNEL)
+        except Exception as exc:
+            raise NotifierStoreError(incident_id, None, exc) from exc
+        if row is None:
+            return None
+        card = Card(message_id=row[0], sent_hash=row[1])
+        with self._lock:
+            return self.cards.setdefault(incident_id, card)
+
+    def message_of(self, incident_id) -> str | None:
+        card = self.cards.get(incident_id)
+        return card.message_id if card else None
+
+    def _persist(self, conn, incident_id, card: Card) -> None:
+        try:
+            store.upsert_notification(conn, incident_id, CHANNEL, card.message_id,
+                                      card.sent_hash or "", _stamp(self.clock))
+            card.persisted = True
+        except Exception as exc:
+            card.persisted = False
+            raise NotifierStoreError(incident_id, card.message_id, exc) from exc
+
+    # -- publishing ------------------------------------------------------------
+
+    def publish(self, conn, incident_id, text: str, severity: str = "warning",
+                adopt: list | None = None, reuse_from=None) -> str:
+        """Bring the incident's card in line with ``text``.
+
+        * no card yet: adopt a Fail-Open message (``adopt``), reuse the card of
+          a flapping predecessor (``reuse_from``), or send a new one at once;
+        * card exists, same hash: nothing to do;
+        * card exists, new text: queue a coalesced edit.
+
+        Returns what happened: sent, adopted, reused, queued or unchanged.
+        """
+        severity = (severity or "warning").lower()
+        card = self.card(conn, incident_id)
+        if card is None:
+            adopt = [m for m in (adopt or []) if m]
+            if adopt:
+                card = Card(message_id=str(adopt[0]), sent_hash=None, severity=severity)
+                self._edit_now(card, text)
+                with self._lock:
+                    self.cards[incident_id] = card
+                self._persist(conn, incident_id, card)
+                return "adopted"
+            if reuse_from is not None and self.message_of(reuse_from):
+                card = Card(message_id=self.message_of(reuse_from), sent_hash=None, severity=severity)
+                with self._lock:
+                    self.cards[incident_id] = card
+                    self.pending.pop(reuse_from, None)
+                self._edit_now(card, text)
+                self._persist(conn, incident_id, card)
+                return "reused"
+            message_id = self.telegram.send(self.chat_id, text)
+            self.sent += 1
+            card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity)
+            with self._lock:
+                self.cards[incident_id] = card
+            self._persist(conn, incident_id, card)
+            return "sent"
+
+        if SEVERITY_RANK.get(severity, 1) > SEVERITY_RANK.get(card.severity, 1):
+            if severity == "critical":
+                self.telegram.send(self.chat_id, f"‼️ Sự cố #{incident_id} tăng lên CRITICAL",
+                                   reply_to=card.message_id)
+                self.replies += 1
+            card.severity = severity
+
+        digest = text_hash(text)
+        now = self.clock.now()
+        with self._lock:
+            if digest == card.sent_hash:
+                self.pending.pop(incident_id, None)
+                return "unchanged"
+            pending = self.pending.get(incident_id)
+            if pending is None:
+                self.pending[incident_id] = PendingEdit(text, now, now + self.quiet, severity)
+            else:
+                pending.text = text
+                pending.severity = severity
+                pending.due = min(now + self.quiet, pending.first + self.max_wait)
+        return "queued"
+
+    def _edit_now(self, card: Card, text: str) -> None:
+        self.telegram.edit(self.chat_id, card.message_id, text)
+        self.edits += 1
+        card.sent_hash = text_hash(text)
+
+    def edit_message(self, message_id: str, text: str) -> None:
+        """One-off edit of a message the Notifier does not track (merged Fail-Open messages)."""
+        self.telegram.edit(self.chat_id, message_id, text)
+        self.edits += 1
+
+    def flush(self, conn_factory=None, force: bool = False) -> int:
+        """Send every coalesced edit that is due. Returns how many were sent.
+
+        Telegram errors keep the edit queued for the next flush. A database
+        failure while saving the new hash is only logged: the card in memory
+        is right and is saved again on the next successful flush.
+        """
+        now = self.clock.now()
+        with self._lock:
+            due = [(iid, p) for iid, p in self.pending.items() if force or p.due <= now]
+            for iid, _ in due:
+                self.pending.pop(iid, None)
+        done = 0
+        for incident_id, edit in due:
+            card = self.cards.get(incident_id)
+            if card is None:
+                continue
+            if text_hash(edit.text) == card.sent_hash:
+                continue
+            try:
+                self._edit_now(card, edit.text)
+                card.persisted = False
+                done += 1
+            except TelegramError as exc:
+                log.warning("edit of incident %s failed, will retry: %s", incident_id, exc)
+                with self._lock:
+                    self.pending.setdefault(incident_id, PendingEdit(edit.text, now, now + self.quiet,
+                                                                     edit.severity))
+        self._save_unpersisted(conn_factory)
+        return done
+
+    def _save_unpersisted(self, conn_factory) -> None:
+        dirty = [(iid, c) for iid, c in list(self.cards.items()) if not c.persisted]
+        if not dirty or conn_factory is None:
+            return
+        try:
+            conn = conn_factory()
+        except Exception as exc:
+            log.warning("cannot save %d notification hash(es) yet: %s", len(dirty), exc)
+            return
+        try:
+            for incident_id, card in dirty:
+                try:
+                    self._persist(conn, incident_id, card)
+                except NotifierStoreError as exc:
+                    log.warning("%s", exc)
+                    return
+        finally:
+            conn.close()
+
+    def next_due(self) -> float | None:
+        with self._lock:
+            return min((p.due for p in self.pending.values()), default=None)
+
+
+def _stamp(clock) -> str:
+    return format_time(clock.now())

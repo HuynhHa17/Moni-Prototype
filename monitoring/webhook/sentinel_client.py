@@ -36,9 +36,16 @@ class SentinelStatus:
 
 
 class SentinelClient:
+    """``url`` is the public HTTPS address; ``tailscale_url`` the VPN one.
+
+    ``GET /status`` only uses the public path. The Watchdog heartbeat of
+    ``stage=engine`` goes out on both paths, each with the Bearer token.
+    """
+
     def __init__(self, url: str = "", token_file: str | Path | None = None,
-                 timeout: float = 2.0, opener=None):
+                 timeout: float = 2.0, opener=None, tailscale_url: str = ""):
         self.url = (url or "").rstrip("/")
+        self.tailscale_url = (tailscale_url or "").rstrip("/")
         self.token_file = Path(token_file) if token_file else None
         self.timeout = timeout
         self._open = opener or urllib.request.urlopen
@@ -73,6 +80,37 @@ class SentinelClient:
             if isinstance(value, str)
         }
         return SentinelStatus(reachable=True, nodes=nodes)
+
+    def heartbeat_targets(self) -> list[tuple[str, str]]:
+        paths = [("tailscale", self.tailscale_url), ("public", self.url)]
+        return [(name, base) for name, base in paths if base]
+
+    def send_heartbeat(self, body: bytes, stage: str = "engine") -> dict[str, bool]:
+        """Forward one Watchdog notification as ``/heartbeat?path=..&stage=..``.
+
+        Never raises: returns {path: delivered}. It does not touch the
+        database, so it keeps running while the Engine is in Fail-Open.
+        """
+        results: dict[str, bool] = {}
+        try:
+            token = self._token()
+        except OSError as exc:
+            log.warning("sentinel token unreadable, sending heartbeat without it: %s", exc)
+            token = ""
+        for path, base in self.heartbeat_targets():
+            request = urllib.request.Request(
+                f"{base}/heartbeat?path={path}&stage={stage}", data=body, method="POST")
+            request.add_header("Content-Type", "application/json")
+            if token:
+                request.add_header("Authorization", f"Bearer {token}")
+            try:
+                with self._open(request, timeout=self.timeout) as response:
+                    response.read()
+                results[path] = True
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                log.warning("sentinel heartbeat path=%s stage=%s failed: %s", path, stage, exc)
+                results[path] = False
+        return results
 
 
 def vpn_tunnel_obs(tailscale_up: int, tailscale_total: int, sentinel_reachable: bool) -> str:

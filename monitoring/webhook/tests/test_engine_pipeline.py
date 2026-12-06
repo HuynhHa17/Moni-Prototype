@@ -1,0 +1,503 @@
+"""PR 2b: the whole Engine pipeline with a SimulatedClock.
+
+1. Ingest -> 2. Correlator & Blast Radius -> 3. TTL -> 4. Flap -> 5. Notifier,
+the watermark beside it, Fail-Open without the database, failopen.wal
+recovery, the Reconciler and Telegram rate limits (spec v12, section 3).
+"""
+
+import io
+import json
+import logging
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import app  # noqa: E402
+import dag as dagmod  # noqa: E402
+import store  # noqa: E402
+from clock import SimulatedClock, format_time, parse_time  # noqa: E402
+from failopen import FailOpen, read_wal  # noqa: E402
+from notifier import (  # noqa: E402
+    Notifier, RateLimitedTelegram, TelegramRetryAfter, TokenBucket,
+)
+from reconciler import Reconciler  # noqa: E402
+from sentinel_client import SentinelClient  # noqa: E402
+from ttl_forecaster import TtlForecaster  # noqa: E402
+
+T0 = "2026-12-10T09:00:00.000Z"
+CHAT = "-100123"
+
+
+def at(seconds: float) -> str:
+    return format_time(parse_time(T0) + seconds)
+
+
+def topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "ups-a", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
+        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
+        {"id": "dc01-srv01", "kind": "server", "depends_on": ["pdu-a"]},
+    ]})
+
+
+def alert(name, fingerprint, starts, status="firing", severity="warning", ends=None, **labels):
+    labels = {"alertname": name, "severity": severity, **labels}
+    return {
+        "status": status, "fingerprint": fingerprint, "starts_at": starts,
+        "ends_at": ends, "alertname": name, "host": labels.get("host"),
+        "service": labels.get("service"), "severity": severity,
+        "labels": labels, "annotations": {"summary": f"{name} test"},
+    }
+
+
+class FakeTelegram:
+    """Records every call with the simulated time; can answer 429 first."""
+
+    def __init__(self, clock, fail_429=()):
+        self.clock = clock
+        self.calls = []
+        self._next = 100
+        self._fail = list(fail_429)
+
+    def _maybe_429(self):
+        if self._fail:
+            raise TelegramRetryAfter(self._fail.pop(0))
+
+    def send(self, chat_id, text, reply_to=None):
+        self._maybe_429()
+        self._next += 1
+        self.calls.append(("send", str(self._next), text, self.clock.now(), reply_to))
+        return str(self._next)
+
+    def edit(self, chat_id, message_id, text):
+        self._maybe_429()
+        self.calls.append(("edit", str(message_id), text, self.clock.now(), None))
+
+    def of(self, kind):
+        """Calls of one kind; "send" excludes replies, "reply" is a send with reply_to."""
+        if kind == "reply":
+            return [c for c in self.calls if c[0] == "send" and c[4] is not None]
+        if kind == "send":
+            return [c for c in self.calls if c[0] == "send" and c[4] is None]
+        return [c for c in self.calls if c[0] == kind]
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Rig:
+    """One Engine on a temporary SQLite database with fake outside world."""
+
+    def __init__(self, test, dag=None, ttl_opener=None, sentinel=None, db=None, telegram=None,
+                 clock=None):
+        tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(tmp.cleanup)
+        self.dir = pathlib.Path(tmp.name)
+        self.db = db or str(self.dir / "history.db")
+        self.wal = self.dir / "failopen.wal"
+        self.clock = clock or SimulatedClock(at(30))
+        self.tg = telegram or FakeTelegram(self.clock)
+        limited = RateLimitedTelegram(self.tg, self.clock)
+        self.metrics = app.Metrics()
+        self.engine = app.Engine(
+            self.db, clock=self.clock, dag=dag or topology(),
+            notifier=Notifier(limited, CHAT, self.clock),
+            failopen=FailOpen(limited, CHAT, self.wal, self.clock),
+            sentinel=sentinel or SentinelClient(),
+            forecaster=TtlForecaster("http://prometheus:9090" if ttl_opener else "", opener=ttl_opener),
+            metrics=self.metrics, async_heartbeat=False,
+        )
+        self.engine.reconciler = Reconciler(self.engine, app.normalize_alert)
+
+    def send(self, *alerts):
+        return self.engine.process("test", list(alerts))
+
+    def incident(self, incident_id):
+        conn = store.connect(self.db)
+        try:
+            return store.get_incident(conn, incident_id)
+        finally:
+            conn.close()
+
+    def incidents(self):
+        conn = store.connect(self.db)
+        try:
+            rows = conn.execute("SELECT id FROM incidents ORDER BY id").fetchall()
+            return [store.get_incident(conn, r[0]) for r in rows]
+        finally:
+            conn.close()
+
+    def links(self, incident_id):
+        conn = store.connect(self.db)
+        try:
+            return store.episodes_of_incident(conn, incident_id)
+        finally:
+            conn.close()
+
+    def notification(self, incident_id):
+        conn = store.connect(self.db)
+        try:
+            return store.get_notification(conn, incident_id, "telegram")
+        finally:
+            conn.close()
+
+
+def db_down(*_args, **_kwargs):
+    raise store.StoreError("không kết nối được PostgreSQL: connection refused")
+
+
+class PipelineOrderTests(unittest.TestCase):
+    def test_five_steps_run_in_order_and_watermark_comes_after_the_notifier(self):
+        rig = Rig(self)
+        order = []
+        for name in ("_ingest", "_correlate", "_forecast", "_dampen", "_notify", "_watermark"):
+            original = getattr(rig.engine, name)
+
+            def spy(*args, _name=name, _original=original, **kwargs):
+                order.append(_name)
+                return _original(*args, **kwargs)
+            setattr(rig.engine, name, spy)
+        outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        self.assertEqual((outcomes, code), (["new"], 200))
+        self.assertEqual(order, ["_ingest", "_correlate", "_forecast", "_dampen", "_notify", "_watermark"])
+
+    def test_first_card_goes_out_with_zero_buffer(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(30), severity="critical", host="dc01-srv01"))
+        sends = rig.tg.of("send")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(sends[0][3], parse_time(at(30)))  # same simulated instant: 0 s
+        self.assertIn("gốc: dc01-srv01", sends[0][2])
+        self.assertIn("[CRITICAL]", sends[0][2])
+        incident = rig.incidents()[0]
+        self.assertIsNone(incident["root_locked_at"])  # the watermark did not hold the card back
+        self.assertEqual(rig.notification(incident["id"])[0], sends[0][1])
+
+
+class RetroactiveRootTests(unittest.TestCase):
+    def test_late_root_moves_the_same_incident_and_edits_the_same_card(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        first = rig.incidents()[0]
+        message_id = rig.tg.of("send")[0][1]
+
+        rig.clock.advance(10)
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), severity="critical", node="ups-a"))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1, "no second incident, the first one is re-rooted")
+        moved = incidents[0]
+        self.assertEqual(moved["id"], first["id"])
+        self.assertEqual(moved["root_cause"], "ups-a")
+        self.assertEqual(moved["t0"], T0)
+        self.assertEqual(moved["blast_radius"]["impacted"], ["dc01-srv01", "pdu-a"])
+        roles = dict((role, ep) for ep, role in rig.links(moved["id"]))
+        self.assertEqual(set(roles), {"root", "symptom"})
+
+        self.assertEqual(len(rig.tg.of("send")), 1, "no new message while coalescing")
+        rig.clock.advance(3)
+        rig.engine.tick()
+        edits = rig.tg.of("edit")
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0][1], message_id)
+        self.assertIn("gốc: ups-a", edits[0][2])
+        replies = rig.tg.of("reply")
+        self.assertEqual(len(replies), 1, "warning -> critical rings once with a reply")
+        self.assertEqual(replies[0][4], message_id)
+
+    def test_locked_root_is_never_moved(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        first = rig.incidents()[0]
+        rig.clock.advance(200)  # past T_max = 2 x 90 s of the SNMP/Redfish branch
+        rig.engine.tick()
+        locked = rig.incident(first["id"])
+        self.assertIsNotNone(locked["root_locked_at"])
+        self.assertTrue(locked["stabilized_by_timeout"])
+
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["dc01-srv01", "ups-a"])
+        self.assertEqual([i["status"] for i in incidents], ["open", "open"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_relocation_is_refused_by_the_database_once_locked(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        incident = rig.incidents()[0]
+        conn = store.connect(rig.db)
+        try:
+            store.update_incident(conn, incident["id"], root_locked_at=at(60))
+            self.assertFalse(store.relocate_root(conn, incident["id"], "ups-a", T0))
+        finally:
+            conn.close()
+        self.assertEqual(rig.incident(incident["id"])["root_cause"], "dc01-srv01")
+
+    def test_watermark_lock_is_stored_and_shown(self):
+        rig = Rig(self, dag=dagmod.load_topology({"nodes": [{"id": "web"}]}))
+        rig.send(app.normalize_alert({
+            "status": "firing", "fingerprint": "wd", "startsAt": at(0),
+            "labels": {"alertname": "Watchdog"}}, 0))
+        rig.send(alert("HttpDown", "fp-web", at(30), node="web"))
+        rig.clock.advance(31)  # Prometheus alive: W = now - 30 s >= t0
+        rig.engine.tick()
+        incident = rig.incidents()[0]
+        self.assertEqual(incident["root_locked_at"], at(61))
+        self.assertEqual(incident["impact_locked_at"], at(61))
+        self.assertFalse(incident["stabilized_by_timeout"])
+        rig.clock.advance(3)
+        rig.engine.tick()
+        self.assertIn("gốc đã chốt", rig.tg.of("edit")[-1][2])
+
+
+class TtlAndFlapTests(unittest.TestCase):
+    def test_ttl_api_failure_degrades_to_question_mark_without_fail_open(self):
+        def broken(*_a, **_k):
+            raise OSError("connection refused")
+        rig = Rig(self, ttl_opener=broken)
+        _, code = rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        self.assertEqual(code, 200)
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("AT_RISK: dc01-srv01 (TTL = ?), pdu-a (TTL = ?)", text)
+        self.assertIn("Gốc đang chạy dự phòng: TTL = ?", text)
+        self.assertEqual(sum(rig.metrics.failopen.values()), 0)
+        self.assertFalse(rig.wal.exists())
+
+    def test_ttl_from_prometheus(self):
+        body = {"status": "success", "data": {"resultType": "vector",
+                                               "result": [{"value": [0, "750"]}]}}
+        rig = Rig(self, ttl_opener=lambda *_a, **_k: FakeResponse(json.dumps(body).encode()))
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        self.assertIn("pdu-a (TTL = 12m30s)", rig.tg.of("send")[0][2])
+
+    def test_flapping_root_folds_into_one_card(self):
+        rig = Rig(self)
+        starts = [at(0), at(60), at(120)]
+        for index, start in enumerate(starts):
+            rig.send(alert("Disk", "fp-disk", start, host="web-1"))
+            rig.clock.advance(30)
+            rig.send(alert("Disk", "fp-disk", start, status="resolved", ends=at(60 * index + 30),
+                           host="web-1"))
+            rig.clock.advance(30)
+            rig.engine.notifier.flush(rig.engine.connect, force=True)
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 3)
+        self.assertTrue(incidents[-1]["flapping"])
+        self.assertEqual(len(rig.tg.of("send")), 2, "the 3rd opening reuses the card of the 2nd")
+        self.assertEqual(rig.notification(incidents[2]["id"])[0], rig.notification(incidents[1]["id"])[0])
+        self.assertIn("[FLAPPING]", rig.tg.calls[-1][2])
+
+
+class FailOpenTests(unittest.TestCase):
+    def test_db_down_goes_fail_open_and_dedups_in_ram(self):
+        rig = Rig(self)
+        boom = alert("HostDown", "fp-srv", at(30), severity="critical", host="dc01-srv01")
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            outcomes, code = rig.send(boom)
+            self.assertEqual((outcomes, code), (["failopen_sent"], 500))
+            rig.clock.advance(300)  # Alertmanager repeat_interval
+            outcomes, code = rig.send(boom)
+            self.assertEqual(outcomes, ["failopen_duplicate"])
+        sends = rig.tg.of("send")
+        self.assertEqual(len(sends), 1)
+        self.assertTrue(sends[0][2].startswith("[FAIL-OPEN]"))
+        records = read_wal(rig.wal)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["message_id"], sends[0][1])
+        self.assertEqual((records[0]["fingerprint"], records[0]["starts_at"]), ("fp-srv", at(30)))
+        self.assertEqual(rig.metrics.failopen["ingest"], 2)
+
+    def test_watchdog_and_heartbeat_keep_running_in_fail_open(self):
+        seen = []
+
+        def opener(request, timeout=None):
+            seen.append(request)
+            return FakeResponse(b"{}")
+        token = pathlib.Path(tempfile.mkdtemp()) / "token"
+        token.write_text("s3cret\n", encoding="utf-8")
+        sentinel = SentinelClient(url="https://sentinel.example", tailscale_url="http://100.64.0.9:9095",
+                                  token_file=token, opener=opener)
+        rig = Rig(self, sentinel=sentinel)
+        watchdog = app.normalize_alert({"status": "firing", "fingerprint": "wd", "startsAt": at(0),
+                                        "labels": {"alertname": "Watchdog"}}, 0)
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+            rig.clock.advance(60)
+            outcomes, code = rig.send(watchdog)
+        self.assertEqual((outcomes, code), (["watchdog"], 200))
+        self.assertEqual(rig.metrics.last_processed, parse_time(at(90)))
+        self.assertIn(f"engine_last_processed_timestamp_seconds {parse_time(at(90)):.3f}",
+                      rig.metrics.render())
+        urls = sorted(r.full_url for r in seen)
+        self.assertEqual(urls, ["http://100.64.0.9:9095/heartbeat?path=tailscale&stage=engine",
+                                "https://sentinel.example/heartbeat?path=public&stage=engine"])
+        self.assertTrue(all(r.get_header("Authorization") == "Bearer s3cret" for r in seen))
+        self.assertTrue(rig.engine.failopen_active)
+
+    def test_correlator_exception_goes_fail_open_but_keeps_the_episode(self):
+        rig = Rig(self)
+        with mock.patch.object(rig.engine, "_correlate", side_effect=RuntimeError("bug")):
+            outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        self.assertEqual((outcomes, code), (["new"], 200))
+        self.assertEqual(rig.metrics.failopen["correlator"], 1)
+        self.assertTrue(rig.tg.of("send")[0][2].startswith("[FAIL-OPEN]"))
+
+    def test_notifier_db_error_after_send_is_not_sent_twice(self):
+        rig = Rig(self)
+        with mock.patch.object(store, "upsert_notification", side_effect=db_down):
+            outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        self.assertEqual(code, 200)
+        self.assertEqual(rig.metrics.failopen["notifier"], 1)
+        sends = rig.tg.of("send")
+        self.assertEqual(len(sends), 1, "the card already went out; Fail-Open only logs it")
+        self.assertEqual(read_wal(rig.wal)[0]["message_id"], sends[0][1])
+
+    def test_recovery_upgrades_the_fail_open_message_in_place(self):
+        rig = Rig(self)
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+            rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a"))
+        raw = rig.tg.of("send")
+        self.assertEqual(len(raw), 2)
+
+        rig.clock.advance(60)
+        rig.engine.tick()  # the database answers again
+        self.assertFalse(rig.wal.exists())
+        self.assertTrue(rig.wal.with_name("failopen.wal.replayed").exists())
+        self.assertEqual(len(rig.tg.of("send")), 2, "0 duplicate: no new message after recovery")
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["ups-a"])
+        card = rig.notification(incidents[0]["id"])[0]
+        self.assertIn(card, {m[1] for m in raw})
+        edited = {e[1]: e[2] for e in rig.tg.of("edit")}
+        self.assertEqual(set(edited), {m[1] for m in raw})
+        self.assertIn("gốc: ups-a", edited[card])
+        other = ({m[1] for m in raw} - {card}).pop()
+        self.assertIn(f"gộp vào sự cố #{incidents[0]['id']}", edited[other])
+
+
+class ReconcilerTests(unittest.TestCase):
+    def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
+        rig = Rig(self)
+        # Before the crash: two alerts stored normally.
+        rig.send(alert("Disk", "fp-old", at(0), host="web-1"))
+        rig.send(alert("Disk", "fp-blind", at(0), host="web-2"))
+        # Then the database died and one alert went Fail-Open.
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        sent_before = len(rig.tg.of("send"))
+
+        # Restart: new Engine, empty RAM, same database, WAL and Telegram chat.
+        am = [{"fingerprint": "fp-new", "startsAt": at(40), "labels": {"alertname": "Cpu", "host": "web-3",
+                                                                       "severity": "warning"},
+               "annotations": {}, "status": {"state": "active"}},
+              {"fingerprint": "wd", "startsAt": at(0), "labels": {"alertname": "Watchdog"}}]
+        up = {"web-1": "1", "web-2": None}
+
+        def opener(url, timeout=None):
+            if "/api/v2/alerts" in url:
+                return FakeResponse(json.dumps(am).encode())
+            host = "web-1" if "web-1" in url else "web-2"
+            result = [] if up[host] is None else [{"value": [0, up[host]]}]
+            return FakeResponse(json.dumps({"status": "success",
+                                            "data": {"resultType": "vector", "result": result}}).encode())
+        rig.clock.advance(120)
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock)
+        again.wal = rig.wal
+        again.engine.failopen.wal_path = rig.wal
+        again.engine.reconciler = Reconciler(again.engine, app.normalize_alert,
+                                             alertmanager_url="http://am:9093",
+                                             prometheus_url="http://prometheus:9090", opener=opener)
+        report = again.engine.reconciler.startup()
+
+        self.assertEqual(report["wal"]["replayed"], 1)
+        self.assertEqual(report["caught_up"], 1)
+        self.assertEqual(report["stale"], {"closed": 1, "unknown": 2})
+        by_root = {i["root_cause"]: i for i in again.incidents()}
+        self.assertEqual(by_root["alert:fp-old"]["status"], "resolved", "up == 1: closed")
+        self.assertEqual(by_root["alert:fp-blind"]["status"], "open", "no data: not closed")
+        self.assertEqual(by_root["dc01-srv01"]["status"], "open")
+        self.assertEqual(by_root["alert:fp-new"]["status"], "open")
+        # The [FAIL-OPEN] message became the dc01-srv01 card; only fp-new was new.
+        self.assertEqual(len(rig.tg.of("send")), sent_before + 1)
+        self.assertEqual(again.notification(by_root["dc01-srv01"]["id"])[0],
+                         read_wal(rig.wal.with_name("failopen.wal.replayed"))[0]["message_id"])
+
+
+class RateLimitTests(unittest.TestCase):
+    def test_token_bucket_one_per_second_twenty_per_minute(self):
+        clock = SimulatedClock(T0)
+        bucket = TokenBucket(clock)
+        stamps = []
+        for _ in range(45):
+            bucket.wait()
+            stamps.append(clock.now())
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+        self.assertGreaterEqual(min(gaps), 1.0)
+        for start in stamps:
+            self.assertLessEqual(sum(1 for s in stamps if start <= s < start + 60), 20)
+
+    def test_429_retry_after_is_honoured(self):
+        clock = SimulatedClock(T0)
+        tg = FakeTelegram(clock, fail_429=[7])
+        limited = RateLimitedTelegram(tg, clock)
+        message_id = limited.send(CHAT, "x")
+        self.assertEqual(tg.of("send")[0][1], message_id)
+        self.assertEqual(clock.now() - parse_time(T0), 7)
+        self.assertEqual(limited.retries_after_429, 1)
+        limited.send(CHAT, "y")  # the next slot also respects the 1 s spacing
+        self.assertGreaterEqual(tg.of("send")[1][3] - tg.of("send")[0][3], 1)
+
+    def test_429_through_the_pipeline_still_delivers_once(self):
+        rig = Rig(self)
+        rig.tg._fail = [5, 5]
+        _, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        self.assertEqual(code, 200)
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(rig.tg.of("send")[0][3], parse_time(at(40)))
+
+    def test_edits_are_coalesced_three_to_five_seconds(self):
+        clock = SimulatedClock(T0)
+        tg = FakeTelegram(clock)
+        notifier = Notifier(RateLimitedTelegram(tg, clock), CHAT, clock)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = str(pathlib.Path(tmp.name) / "n.db")
+        conn = store.connect(db)
+        self.addCleanup(conn.close)
+        version = store.save_dag_snapshot(conn, topology().to_json())
+        incident = store.open_incident(conn, "ups-a", version, T0)
+        notifier.publish(conn, incident, "v1")
+        for text in ("v2", "v3", "v4"):  # a change every 2 s keeps resetting the 3 s quiet time
+            clock.advance(2)
+            notifier.publish(conn, incident, text)
+            notifier.flush()
+        self.assertEqual(tg.of("edit"), [], "not yet: 6 s since v2 but 5 s cap starts at v2 (t=2)")
+        clock.advance(1)  # t = 7 = first change (2) + 5
+        self.assertEqual(notifier.flush(), 1)
+        self.assertEqual([e[2] for e in tg.of("edit")], ["v4"])
+        notifier.publish(conn, incident, "v4")
+        self.assertEqual(notifier.flush(force=True), 0, "same hash: no edit")
+
+
+class MetricsTests(unittest.TestCase):
+    def test_metrics_expose_engine_series(self):
+        rig = Rig(self)
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        text = rig.metrics.render()
+        self.assertIn("# TYPE engine_last_processed_timestamp_seconds gauge", text)
+        self.assertIn('moni_engine_failopen_total{stage="ingest"} 1', text)
+        self.assertIn('moni_engine_failopen_total{stage="notifier"} 0', text)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    unittest.main()
