@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     WEBHOOK_PORT=8080 \
-    WEBHOOK_DB=/data/history.db
+    WEBHOOK_DB=/data/history.db \
+    WEBHOOK_FAILOPEN_WAL=/data/failopen.wal
 
 RUN useradd --system --uid 10001 --no-create-home webhook \
     && mkdir /data \
@@ -12,7 +13,7 @@ RUN useradd --system --uid 10001 --no-create-home webhook \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py store.py history.py schema.sql schema_pg.sql ./
+COPY *.py schema.sql schema_pg.sql ./
 
 USER webhook
 EXPOSE 8080
