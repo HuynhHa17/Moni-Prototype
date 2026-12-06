@@ -49,6 +49,26 @@ class TelegramError(Exception):
     """Telegram refused a call for a reason other than rate limiting."""
 
 
+def is_telegram_id(message_id) -> bool:
+    """True for a real Telegram message_id (an integer).
+
+    ``LogOnlyTelegram`` hands out ``local-N``: such a card never reached
+    Telegram and cannot be edited there.
+    """
+    try:
+        int(str(message_id))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _as_message_id(value, what: str) -> int:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        raise TelegramError(f"{what} {value!r} is not a Telegram message_id") from None
+
+
 class TelegramRetryAfter(TelegramError):
     def __init__(self, retry_after: float, description: str = ""):
         super().__init__(description or f"429 retry after {retry_after}s")
@@ -57,6 +77,8 @@ class TelegramRetryAfter(TelegramError):
 
 class TelegramClient:
     """``sendMessage`` / ``editMessageText`` over the Bot HTTP API (plain text)."""
+
+    real = True
 
     def __init__(self, token: str, api_base: str = "https://api.telegram.org",
                  timeout: float = 5.0, opener=None):
@@ -95,14 +117,18 @@ class TelegramClient:
     def send(self, chat_id: str, text: str, reply_to: str | None = None) -> str:
         payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
         if reply_to is not None:
-            payload["reply_to_message_id"] = int(reply_to)
+            payload["reply_to_message_id"] = _as_message_id(reply_to, "reply_to")
             payload["allow_sending_without_reply"] = True
-        return str(self._call("sendMessage", payload)["message_id"])
+        result = self._call("sendMessage", payload)
+        if "message_id" not in result:
+            raise TelegramError("sendMessage: answer without message_id")
+        return str(result["message_id"])
 
     def edit(self, chat_id: str, message_id: str, text: str) -> None:
+        message_id = _as_message_id(message_id, "message_id")
         try:
             self._call("editMessageText", {
-                "chat_id": chat_id, "message_id": int(message_id), "text": text,
+                "chat_id": chat_id, "message_id": message_id, "text": text,
                 "disable_web_page_preview": True,
             })
         except TelegramRetryAfter:
@@ -115,6 +141,8 @@ class TelegramClient:
 
 class LogOnlyTelegram:
     """Stand-in when no bot token is configured: logs instead of sending."""
+
+    real = False
 
     def __init__(self):
         self._next = 0
@@ -184,6 +212,11 @@ class RateLimitedTelegram:
         self._buckets: dict[str, TokenBucket] = {}
         self._lock = threading.Lock()
         self.retries_after_429 = 0
+
+    @property
+    def real(self) -> bool:
+        """False while only logging (no bot token): ``local-N`` ids are then expected."""
+        return getattr(self.client, "real", True)
 
     def bucket(self, chat_id: str) -> TokenBucket:
         with self._lock:
@@ -311,8 +344,9 @@ class Notifier:
 
     def card(self, conn, incident_id) -> Card | None:
         with self._lock:
-            if incident_id in self.cards:
-                return self.cards[incident_id]
+            cached = self.cards.get(incident_id)
+        if cached is not None:
+            return self._usable(incident_id, cached)
         try:
             row = store.get_notification(conn, incident_id, CHANNEL)
         except Exception as exc:
@@ -321,7 +355,21 @@ class Notifier:
             return None
         card = Card(message_id=row[0], sent_hash=row[1])
         with self._lock:
-            return self.cards.setdefault(incident_id, card)
+            card = self.cards.setdefault(incident_id, card)
+        return self._usable(incident_id, card)
+
+    def _usable(self, incident_id, card: Card) -> Card | None:
+        """A ``local-N`` card (logged while no token was set) counts as never sent
+        once a real Telegram is configured: the caller sends a new card and the
+        ``notifications`` row is overwritten."""
+        if card is None or is_telegram_id(card.message_id) or not getattr(self.telegram, "real", True):
+            return card
+        log.info("sự cố %s: thẻ %s chưa từng lên Telegram, sẽ gửi thẻ mới", incident_id, card.message_id)
+        with self._lock:
+            if self.cards.get(incident_id) is card:
+                del self.cards[incident_id]
+            self.pending.pop(incident_id, None)
+        return None
 
     def message_of(self, incident_id) -> str | None:
         card = self.cards.get(incident_id)
@@ -352,7 +400,8 @@ class Notifier:
         severity = (severity or "warning").lower()
         card = self.card(conn, incident_id)
         if card is None:
-            adopt = [m for m in (adopt or []) if m]
+            real = getattr(self.telegram, "real", True)
+            adopt = [m for m in (adopt or []) if m and (is_telegram_id(m) or not real)]
             if adopt:
                 card = Card(message_id=str(adopt[0]), sent_hash=None, severity=severity)
                 self._edit_now(card, text)
@@ -360,7 +409,8 @@ class Notifier:
                     self.cards[incident_id] = card
                 self._persist(conn, incident_id, card)
                 return "adopted"
-            if reuse_from is not None and self.message_of(reuse_from):
+            if reuse_from is not None and self.message_of(reuse_from) and (
+                    is_telegram_id(self.message_of(reuse_from)) or not getattr(self.telegram, "real", True)):
                 card = Card(message_id=self.message_of(reuse_from), sent_hash=None, severity=severity)
                 with self._lock:
                     self.cards[incident_id] = card

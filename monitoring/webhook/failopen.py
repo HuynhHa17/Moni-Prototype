@@ -30,7 +30,10 @@ _WAL_FIELDS = ("status", "fingerprint", "starts_at", "ends_at", "alertname", "ho
                "service", "severity", "labels", "annotations")
 
 
-def raw_text(alert: dict) -> str:
+DB_REASON = "Engine chưa ghi được CSDL"
+
+
+def raw_text(alert: dict, reason: str = DB_REASON) -> str:
     status = "✅ RESOLVED" if alert.get("status") == "resolved" else "🔥 FIRING"
     severity = (alert.get("severity") or "?").upper()
     lines = [f"{TAG} {status} [{severity}] {alert.get('alertname')}"]
@@ -39,7 +42,7 @@ def raw_text(alert: dict) -> str:
     if summary:
         lines.append(str(summary))
     lines.append(f"startsAt {alert.get('starts_at')}")
-    lines.append("Engine chưa ghi được CSDL; thẻ sự cố đầy đủ sẽ thay tin này khi CSDL hoạt động lại.")
+    lines.append(f"{reason}; thẻ sự cố đầy đủ sẽ thay tin này khi Engine xử lý lại được.")
     return "\n".join(lines)
 
 
@@ -83,14 +86,15 @@ class FailOpen:
     # -- handling ---------------------------------------------------------------
 
     def handle(self, alerts: list[dict], stage: str, known: dict | None = None,
-               message_id: str | None = None) -> list[str]:
+               message_id: str | None = None, reason: str = DB_REASON) -> list[str]:
         """Deliver ``alerts`` without the database. Returns one outcome per alert.
 
         ``known`` maps ``(fingerprint, starts_at)`` to the ``message_id`` of a
         card the Notifier already sent; such alerts are only written to the
         WAL. ``message_id`` is a card that reached Telegram in this very batch
         just before the Notifier's database write failed: it covers every
-        alert of the batch, so nothing is sent twice.
+        alert of the batch, so nothing is sent twice. ``reason`` is printed in
+        the raw message, so a non-database failure is not reported as one.
         """
         known = known or {}
         outcomes = []
@@ -108,12 +112,12 @@ class FailOpen:
             outcome = "failopen_logged"
             try:
                 if existing is None and alert["status"] == "firing":
-                    sent_id = self.telegram.send(self.chat_id, raw_text(alert))
+                    sent_id = self.telegram.send(self.chat_id, raw_text(alert, reason))
                     self.sent += 1
                     outcome = "failopen_sent"
                 elif existing is not None and seen is not None and alert["status"] == "resolved":
                     # Our own raw message: show the resolution in place.
-                    self.telegram.edit(self.chat_id, existing, raw_text(alert))
+                    self.telegram.edit(self.chat_id, existing, raw_text(alert, reason))
                     self.edits += 1
                     outcome = "failopen_edited"
             except Exception as exc:  # Telegram down too: the WAL still keeps the alert
@@ -123,7 +127,7 @@ class FailOpen:
             with self._lock:
                 entry["message_id"] = sent_id
             record = {k: alert.get(k) for k in _WAL_FIELDS}
-            record.update({"message_id": sent_id, "chat_id": self.chat_id, "stage": stage,
+            record.update({"message_id": sent_id, "chat_id": self.chat_id, "stage": stage, "reason": reason,
                            "logged_at": format_time(self.clock.now())})
             self._append(record)
             outcomes.append(outcome)

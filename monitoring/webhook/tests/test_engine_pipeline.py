@@ -21,7 +21,7 @@ import store  # noqa: E402
 from clock import SimulatedClock, format_time, parse_time  # noqa: E402
 from failopen import FailOpen, read_wal  # noqa: E402
 from notifier import (  # noqa: E402
-    Notifier, RateLimitedTelegram, TelegramRetryAfter, TokenBucket,
+    LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
 )
 from reconciler import Reconciler  # noqa: E402
 from sentinel_client import SentinelClient  # noqa: E402
@@ -56,15 +56,19 @@ def alert(name, fingerprint, starts, status="firing", severity="warning", ends=N
 class FakeTelegram:
     """Records every call with the simulated time; can answer 429 first."""
 
-    def __init__(self, clock, fail_429=()):
+    def __init__(self, clock, fail_429=(), fail_errors=0):
         self.clock = clock
         self.calls = []
         self._next = 100
         self._fail = list(fail_429)
+        self.fail_errors = fail_errors  # next N calls raise TelegramError (bot blocked, network...)
 
     def _maybe_429(self):
         if self._fail:
             raise TelegramRetryAfter(self._fail.pop(0))
+        if self.fail_errors:
+            self.fail_errors -= 1
+            raise TelegramError("sendMessage: 403 Forbidden: bot was kicked from the group chat")
 
     def send(self, chat_id, text, reply_to=None):
         self._maybe_429()
@@ -381,6 +385,100 @@ class FailOpenTests(unittest.TestCase):
         self.assertIn("gốc: ups-a", edited[card])
         other = ({m[1] for m in raw} - {card}).pop()
         self.assertIn(f"gộp vào sự cố #{incidents[0]['id']}", edited[other])
+
+
+class TelegramIsNotTheDatabaseTests(unittest.TestCase):
+    """ENG-03: Telegram problems never trigger Fail-Open; one incident, one message."""
+
+    def test_local_card_from_log_only_mode_is_resent_without_fail_open(self):
+        clock = SimulatedClock(at(30))
+        before = Rig(self, telegram=LogOnlyTelegram(), clock=clock)
+        before.send(alert("ServiceHttpDown", "fp-nginx", at(30), host="dc01-srv01"))
+        incident = before.incidents()[0]
+        self.assertEqual(before.notification(incident["id"])[0], "local-1")
+
+        # Restart with a bot token: the local card never reached Telegram.
+        clock.advance(60)
+        after = Rig(self, db=before.db, clock=clock)
+        outcomes, code = after.send(alert("ServiceHttpDown", "fp-nginx", at(30), host="dc01-srv01"))
+        self.assertEqual((outcomes, code), (["repeat"], 200))
+        after.engine.tick()
+        sends = after.tg.of("send")
+        self.assertEqual(len(sends), 1, "exactly one new card")
+        self.assertFalse(sends[0][2].startswith("[FAIL-OPEN]"))
+        self.assertEqual(after.notification(incident["id"])[0], sends[0][1], "notifications row overwritten")
+        self.assertEqual(sum(after.metrics.failopen.values()), 0)
+        self.assertFalse(after.wal.exists())
+
+    def test_message_id_that_is_not_a_number_is_a_telegram_error(self):
+        from notifier import TelegramClient
+        client = TelegramClient("123:abc", opener=lambda *_a, **_k: self.fail("must not call the API"))
+        with self.assertRaises(TelegramError):
+            client.edit(CHAT, "local-1", "x")
+        with self.assertRaises(TelegramError):
+            client.send(CHAT, "x", reply_to="local-1")
+
+    def test_telegram_error_on_first_card_is_retried_by_tick_not_fail_open(self):
+        rig = Rig(self)
+        rig.tg.fail_errors = 1
+        outcomes, code = rig.send(alert("ServiceHttpDown", "fp-nginx", at(30), host="dc01-srv01"))
+        self.assertEqual((outcomes, code), (["new"], 200))
+        self.assertEqual(rig.tg.calls, [], "no [FAIL-OPEN] message")
+        self.assertEqual(sum(rig.metrics.failopen.values()), 0)
+        self.assertEqual(rig.metrics.telegram_errors, 1)
+        self.assertIn("moni_engine_telegram_errors_total 1", rig.metrics.render())
+        self.assertFalse(rig.wal.exists())
+
+        rig.clock.advance(5)
+        rig.engine.tick()
+        sends = rig.tg.of("send")
+        self.assertEqual(len(sends), 1)
+        self.assertIn("gốc: dc01-srv01", sends[0][2])
+        self.assertEqual(rig.notification(rig.incidents()[0]["id"])[0], sends[0][1])
+
+    def test_replay_comes_before_refresh_so_one_incident_keeps_its_two_raw_messages(self):
+        rig = Rig(self)
+        # Episodes are stored, but reading notifications fails: Fail-Open after Ingest.
+        with mock.patch.object(store, "get_notification", side_effect=db_down):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+            rig.clock.advance(5)
+            rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a"))
+        raw = rig.tg.of("send")
+        self.assertEqual(len(raw), 2)
+        self.assertTrue(all(m[2].startswith("[FAIL-OPEN]") for m in raw))
+        self.assertEqual(rig.metrics.failopen["notifier"], 2)
+
+        rig.clock.advance(60)
+        rig.engine.tick()  # the database answers again
+        self.assertEqual(len(rig.tg.of("send")), 2, "no sendMessage after recovery: 2 messages, not 3")
+        incident = rig.incidents()[0]
+        self.assertEqual(len(rig.incidents()), 1)
+        first, second = raw[0][1], raw[1][1]
+        self.assertEqual(rig.notification(incident["id"])[0], first, "the first [FAIL-OPEN] became the card")
+        edits = {}
+        for _, message_id, text, _, _ in rig.tg.of("edit"):
+            edits.setdefault(message_id, []).append(text)
+        self.assertIn("gốc: ups-a", edits[first][0])
+        self.assertEqual(edits[second], [f"↪ Đã gộp vào sự cố #{incident['id']} (ups-a)."])
+        self.assertFalse(rig.wal.exists())
+
+    def test_tick_keeps_the_wal_and_sends_nothing_while_replay_fails(self):
+        rig = Rig(self)
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+            rig.clock.advance(5)
+            rig.engine.tick()
+        self.assertTrue(rig.wal.exists())
+        self.assertEqual(len(rig.tg.calls), 1)
+
+    def test_non_database_fail_open_says_why(self):
+        rig = Rig(self)
+        with mock.patch.object(rig.engine, "_correlate", side_effect=RuntimeError("bug")):
+            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("lỗi xử lý ở bước correlator (RuntimeError)", text)
+        self.assertNotIn("chưa ghi được CSDL", text)
+        self.assertEqual(rig.metrics.db_errors, 0)
 
 
 class ReconcilerTests(unittest.TestCase):
