@@ -49,6 +49,32 @@ python3 scripts/render_targets.py --env-file .env
 CTN-01 cần danh sách `expected_containers` trong `inventory.yml`; chế độ
 `.env` tương thích ngược không có khai báo container kỳ vọng.
 
+### 2.1. Khai báo service thành đỉnh trong `topology:` (Correlation Engine)
+
+Nếu `inventory.yml` có khối `topology:`, script còn ghi `.runtime/dag.json` (kèm `dag_version`) cho Engine. Engine gán mỗi cảnh báo vào **một** đỉnh DAG. Nó đọc lần lượt các nhãn `node` → `service` → `container_label_com_docker_compose_service` → `host` và dừng ở nhãn đầu tiên có giá trị là `id` hoặc `aliases` của một đỉnh.
+
+Vì thế **mỗi service phải là một đỉnh riêng**, phụ thuộc vào máy chạy nó:
+
+```yaml
+topology:
+  nodes:
+    - id: workload-vm2          # máy: HostDown (chỉ có nhãn host) quy về đây
+      kind: vm
+    - id: moni-nginx            # trùng nhãn service của http_probes
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [nginx]          # tên service Compose mà ContainerDown mang
+    - id: podinfo
+      kind: service
+      depends_on: [moni-nginx]  # /app/api/info đi qua moni-nginx
+```
+
+- `id` của đỉnh service phải trùng nhãn `service` của cảnh báo (`http_probes[].service`, `service: podinfo`...). Nếu tên service Compose (`expected_containers[].service`) khác `id` thì khai báo tên đó trong `aliases`. Một alias không được trùng `id` hoặc alias của đỉnh khác.
+- `depends_on` theo đường đi thật của request. Ví dụ `podinfo` được probe qua nginx nên phụ thuộc `moni-nginx`. Nhờ đó tắt nginx sẽ cho **gốc `moni-nginx`**, còn `podinfo` nằm trong `IMPACTED`. Còn khi máy chết (`HostDown`), gốc là `workload-vm2` và mọi service trên máy đều nằm trong `IMPACTED`.
+- Không khai báo đỉnh service thì cảnh báo service rơi xuống nhãn `host`, và Engine báo nhầm gốc là cả máy.
+
+Sau khi sửa `topology:`, chạy lại `render_targets.py` rồi recreate webhook để Engine đọc `dag.json` mới (`dag_version` mới được lưu vào `dag_snapshots`).
+
 ---
 
 ## 3. Khởi chạy `VM2` — Workload

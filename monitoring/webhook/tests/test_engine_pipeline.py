@@ -481,6 +481,74 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         self.assertEqual(rig.metrics.db_errors, 0)
 
 
+def vm2_topology():
+    """workload-vm2 and its services, as in inventory.example.yml."""
+    return dagmod.load_topology({"nodes": [
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "moni-nginx", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["nginx"]},
+        {"id": "podinfo", "kind": "service", "depends_on": ["moni-nginx"]},
+        {"id": "node-exporter", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+    ]})
+
+
+def http_down(service, fingerprint, starts):
+    return alert("ServiceHttpDown", fingerprint, starts, severity="critical",
+                 host="workload-vm2", service=service, job="http")
+
+
+class ServiceNodeTests(unittest.TestCase):
+    """COR-03: a service alert is rooted at the service, not at its machine."""
+
+    def test_nginx_down_is_rooted_at_moni_nginx_with_podinfo_impacted(self):
+        rig = Rig(self, dag=vm2_topology())
+        container = alert("ContainerDown", "fp-ctr", at(20), host="workload-vm2",
+                          container_label_com_docker_compose_project="moni-workload",
+                          container_label_com_docker_compose_service="nginx")
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)),
+                 container)
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "moni-nginx")
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["podinfo"])
+        roles = sorted(role for _, role in rig.links(incidents[0]["id"]))
+        self.assertEqual(roles, ["root", "root", "symptom"], "HTTP + container alerts of nginx are the root")
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("gốc: moni-nginx", text)
+        self.assertIn("IMPACTED: podinfo", text)
+
+    def test_host_down_is_rooted_at_the_vm_with_its_services_impacted(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)))
+        rig.clock.advance(20)
+        rig.send(alert("HostDown", "fp-host", at(10), severity="critical", host="workload-vm2", job="icmp"))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1, "the service incident is re-rooted, not duplicated")
+        self.assertEqual(incidents[0]["root_cause"], "workload-vm2")
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"],
+                         ["cadvisor", "moni-nginx", "node-exporter", "podinfo"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_service_label_wins_over_host_only_when_it_is_a_node(self):
+        engine = Rig(self, dag=vm2_topology()).engine
+        self.assertEqual(engine.node_of({"host": "workload-vm2", "service": "podinfo"}), "podinfo")
+        self.assertEqual(engine.node_of({"host": "workload-vm2", "service": "unknown-svc"}), "workload-vm2")
+        self.assertEqual(engine.node_of({"host": "workload-vm2",
+                                         "container_label_com_docker_compose_service": "nginx"}), "moni-nginx")
+        self.assertEqual(engine.node_of({"node": "cadvisor", "service": "podinfo"}), "cadvisor")
+        self.assertIsNone(engine.node_of({"host": "other-vm"}))
+
+    def test_aliases_are_validated_and_keep_old_dag_versions(self):
+        with self.assertRaisesRegex(dagmod.DagError, "already a node id"):
+            dagmod.load_topology({"nodes": [{"id": "a", "aliases": ["b"]}, {"id": "b"}]})
+        with self.assertRaisesRegex(dagmod.DagError, "already an alias of a"):
+            dagmod.load_topology({"nodes": [{"id": "a", "aliases": ["x"]}, {"id": "b", "aliases": ["x"]}]})
+        plain = dagmod.load_topology({"nodes": [{"id": "a"}]})
+        self.assertNotIn("aliases", plain.canonical()["nodes"][0])
+        dag = vm2_topology()
+        self.assertEqual(dagmod.load_json(dag.to_json()).resolve("nginx"), "moni-nginx")
+
+
 class ReconcilerTests(unittest.TestCase):
     def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)
