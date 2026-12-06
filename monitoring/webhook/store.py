@@ -68,8 +68,8 @@ def init_db(target: str) -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQLITE.read_text(encoding="utf-8"))
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            conn.execute("PRAGMA user_version = 1")
+        if version < 2:  # 2 = incident tables of ADR-05.6 (created above if missing)
+            conn.execute("PRAGMA user_version = 2")
     finally:
         conn.close()
     with _INIT_LOCK:
@@ -244,3 +244,161 @@ def record_alerts(conn, group_key, alerts, received_at=None):
         raise
     conn.execute("COMMIT")
     return outcomes
+
+
+# ---------------------------------------------------------------------------
+# Correlation Engine tables (ADR-05.6): dag_snapshots, incidents,
+# incident_episodes (many-to-many), notifications. SQL is written once with
+# "?" placeholders; "?j" marks a JSON parameter (JSONB on PostgreSQL).
+
+_INCIDENT_FIELDS = {
+    "status", "severity", "root_locked_at", "impact_locked_at",
+    "stabilized_by_timeout", "flapping", "blast_radius_json", "resolved_at",
+}
+
+
+def _sql(conn, sql: str) -> str:
+    if _is_pg_conn(conn):
+        return sql.replace("?j", "%s::jsonb").replace("?", "%s")
+    return sql.replace("?j", "?")
+
+
+def _run(conn, sql, params=(), fetch=None):
+    """Run one statement in its own transaction. fetch: None, 'one' or 'all'."""
+    sql = _sql(conn, sql)
+    if _is_pg_conn(conn):
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                result = cur.fetchone() if fetch == "one" else cur.fetchall() if fetch == "all" else None
+            conn.commit()
+            return result
+        except Exception:
+            conn.rollback()
+            raise
+    cur = conn.execute(sql, params)
+    if fetch == "one":
+        return cur.fetchone()
+    if fetch == "all":
+        return cur.fetchall()
+    return cur
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def save_dag_snapshot(conn, dag_json: dict, created_at=None) -> str:
+    """Store a compiled DAG once per dag_version; returns the version."""
+    version = dag_json["dag_version"]
+    _run(conn,
+         "INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES (?, ?j, ?)"
+         " ON CONFLICT (dag_version) DO NOTHING",
+         (version, _json(dag_json), created_at or utc_now()))
+    return version
+
+
+def open_incident(conn, root_cause, dag_version, t0, created_at=None, severity=None) -> int:
+    """The open incident of a root, created if there is none yet."""
+    row = _run(conn,
+               "SELECT id FROM incidents WHERE root_cause = ? AND status = 'open'"
+               " ORDER BY id DESC LIMIT 1",
+               (root_cause,), fetch="one")
+    if row is not None:
+        return row[0]
+    now = created_at or utc_now()
+    params = (root_cause, dag_version, severity, t0, now, now)
+    insert = ("INSERT INTO incidents (root_cause, dag_version, severity, t0, created_at, updated_at)"
+              " VALUES (?, ?, ?, ?, ?, ?)")
+    if _is_pg_conn(conn):
+        return _run(conn, insert + " RETURNING id", params, fetch="one")[0]
+    return _run(conn, insert, params).lastrowid
+
+
+def update_incident(conn, incident_id, updated_at=None, **fields) -> None:
+    unknown = set(fields) - _INCIDENT_FIELDS
+    if unknown:
+        raise ValueError(f"unknown incident field(s): {sorted(unknown)}")
+    if not fields:
+        return
+    names = sorted(fields)
+    values = []
+    sets = []
+    for name in names:
+        value = fields[name]
+        if name == "blast_radius_json":
+            sets.append(f"{name} = ?j")
+            value = value if isinstance(value, str) else _json(value)
+        else:
+            sets.append(f"{name} = ?")
+            if isinstance(value, bool):
+                value = int(value)
+        values.append(value)
+    sets.append("updated_at = ?")
+    values.append(updated_at or utc_now())
+    _run(conn, f"UPDATE incidents SET {', '.join(sets)} WHERE id = ?", (*values, incident_id))
+
+
+def resolve_incident(conn, incident_id, resolved_at=None) -> None:
+    when = resolved_at or utc_now()
+    update_incident(conn, incident_id, updated_at=when, status="resolved", resolved_at=when)
+
+
+def get_incident(conn, incident_id) -> dict | None:
+    row = _run(conn,
+               "SELECT id, root_cause, dag_version, status, severity, t0, root_locked_at,"
+               " impact_locked_at, stabilized_by_timeout, flapping, blast_radius_json, resolved_at"
+               " FROM incidents WHERE id = ?",
+               (incident_id,), fetch="one")
+    if row is None:
+        return None
+    keys = ("id", "root_cause", "dag_version", "status", "severity", "t0", "root_locked_at",
+            "impact_locked_at", "stabilized_by_timeout", "flapping", "blast_radius", "resolved_at")
+    record = dict(zip(keys, row))
+    if isinstance(record["blast_radius"], str):
+        record["blast_radius"] = json.loads(record["blast_radius"])
+    record["stabilized_by_timeout"] = bool(record["stabilized_by_timeout"])
+    record["flapping"] = bool(record["flapping"])
+    return record
+
+
+def link_episode(conn, incident_id, episode_id, role, linked_at=None) -> None:
+    """Attach an episode to an incident. A 'root' link is never downgraded."""
+    if role not in ("root", "symptom"):
+        raise ValueError("role must be 'root' or 'symptom'")
+    _run(conn,
+         "INSERT INTO incident_episodes (incident_id, episode_id, role, linked_at) VALUES (?, ?, ?, ?)"
+         " ON CONFLICT (incident_id, episode_id) DO UPDATE SET role ="
+         " CASE WHEN excluded.role = 'root' THEN 'root' ELSE incident_episodes.role END",
+         (incident_id, episode_id, role, linked_at or utc_now()))
+
+
+def episodes_of_incident(conn, incident_id) -> list[tuple[int, str]]:
+    rows = _run(conn,
+                "SELECT episode_id, role FROM incident_episodes WHERE incident_id = ? ORDER BY episode_id",
+                (incident_id,), fetch="all")
+    return [(int(r[0]), r[1]) for r in rows]
+
+
+def incidents_of_episode(conn, episode_id) -> list[int]:
+    rows = _run(conn,
+                "SELECT incident_id FROM incident_episodes WHERE episode_id = ? ORDER BY incident_id",
+                (episode_id,), fetch="all")
+    return [int(r[0]) for r in rows]
+
+
+def get_notification(conn, incident_id, channel) -> tuple[str, str] | None:
+    """(message_id, last_sent_hash) of the card already sent for an incident."""
+    row = _run(conn,
+               "SELECT message_id, last_sent_hash FROM notifications WHERE incident_id = ? AND channel = ?",
+               (incident_id, channel), fetch="one")
+    return (row[0], row[1]) if row else None
+
+
+def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updated_at=None) -> None:
+    _run(conn,
+         "INSERT INTO notifications (incident_id, channel, message_id, last_sent_hash, updated_at)"
+         " VALUES (?, ?, ?, ?, ?)"
+         " ON CONFLICT (incident_id, channel) DO UPDATE SET message_id = excluded.message_id,"
+         " last_sent_hash = excluded.last_sent_hash, updated_at = excluded.updated_at",
+         (incident_id, channel, str(message_id), sent_hash, updated_at or utc_now()))
