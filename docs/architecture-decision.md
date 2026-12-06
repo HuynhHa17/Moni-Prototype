@@ -1,7 +1,8 @@
 # Quyết định kiến trúc
 
-Cập nhật ngày 12/11/2026 theo mô tả điều chỉnh của nhóm. Quyết định thiết kế
-không đồng nghĩa đã triển khai trên VM; xem docs/validation.md.
+Cập nhật ngày 06/12/2026 (thêm ADR-05). Quyết định thiết kế không đồng nghĩa
+đã triển khai trên VM; bằng chứng chạy thật nằm ở docs/acceptance-tests.md và
+các file docs/*-e2e-check.md.
 
 ## ADR-01 — Hai VM cá nhân, ba VM tích hợp ở M3
 

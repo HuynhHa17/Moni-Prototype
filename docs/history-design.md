@@ -3,8 +3,11 @@
 Cập nhật ngày 13/11/2026. Tài liệu này chốt cách Webhook lịch sử (HIS-03→HIS-05)
 nhận biết **một lần phát sinh cảnh báo** (episode) từ notification của
 Alertmanager. Đây là thiết kế dựa trên payload đo thật trên lab cá nhân hai
-VM; Webhook/SQLite chưa được triển khai. Bổ sung cho ADR-02 trong
-`docs/architecture-decision.md`.
+VM. Bổ sung cho ADR-02 trong `docs/architecture-decision.md`.
+
+> Hiện trạng: Webhook đã triển khai, kho chính là PostgreSQL 16 (ADR-04.2);
+> schema SQLite ở mục 8 chỉ còn dùng cho unit test cục bộ. Các bảng sự cố mới
+> (`incidents`, `incident_episodes`, ...) theo ADR-05.6.
 
 ## 1. Cách thu payload
 
