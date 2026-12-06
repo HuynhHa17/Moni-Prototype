@@ -1,115 +1,117 @@
-# Kế hoạch triển khai điều chỉnh 12/11/2026
+# Kế Hoạch Triển Khai Nâng Cấp Hệ Thống `Moni-Prototype` (Bản Chốt Thực Thi)
 
-Bản điều chỉnh được người dùng yêu cầu áp dụng vào repository và GitHub.
-Lab cá nhân vẫn hai VM; VM3 chỉ thêm cho lab tích hợp ở M3. Không publish
-Webhook, lịch sử qua CLI/CSV. Giữ 16 issue cũ đã đóng; 64 issue đang mở được
-xếp mốc và bổ sung 24 issue. Tạo/sửa task không phải bằng chứng hoàn thành.
+Kế hoạch này hiện thực hóa **Bản đặc tả đóng băng v12** (`docs/correlation-design-v12.md`), tối ưu hóa đường găng để **2 thành viên có thể làm song song tối đa**:
+- **Đường găng (`Critical Path`):** `Giai đoạn 0` $\to$ `PR 1` $\to$ `PR 2a` $\to$ `PR 2b` $\to$ `PR 5` (**~9 – 10 ngày**). `PR 5` chấm điểm bằng Mock Sentinel nên chỉ cần định dạng `GET /status` từ `PR 4 (phần 1)`, không chờ phần nối Cloud E2E.
+- **Tổng khối lượng ước tính:** **~13 – 15 ngày công** (trong đó `PR 3` chạy song song được với `PR 2b`, và phần dịch vụ độc lập `sentinel/app.py` của `PR 4` làm được ngay sau `Giai đoạn 0`).
 
-## Các mốc
+---
 
-| Mốc | Hạn (Asia/Saigon) | Đầu ra |
-| --- | --- | --- |
-| M0 | 2026-11-15 | Cấu hình theo lab; job/host chung; sơ đồ/REQ; đo đối chiếu và minh chứng lượt thử rule. |
-| M1 | 2026-11-25 | CPU, disk, service down qua Alertmanager → Webhook → SQLite, firing/resolved và minh chứng. |
-| M2 | 2026-12-03 | podinfo, cAdvisor, cảnh báo tầng service/container và bốn dashboard. |
-| M3 | 2026-12-10 | VM3 tích hợp, quan sát VM1, HostDown/inhibition kiểm thử, dự báo disk và kết luận baseline. |
-| M4 | 2026-12-24 | Dựng lại độc lập, tài liệu/runbook, quyền/cổng, chốt phiên bản và giới hạn. |
+## Tổng Quan Khối Lượng & Đồ Thị Phụ Thuộc Giữa Các PR
 
-Ngày là kế hoạch nhóm theo mô tả, chưa phải lịch nghiệm thu mentor/UTH.
-NAB-01 tùy chọn gắn M4, OPT-01 tùy chọn chưa gán hạn. Không tự phân assignee.
+| Chặng | Nội dung chính | Ước lượng | Phụ thuộc thật sự |
+| :--- | :--- | :---: | :--- |
+| **Giai đoạn 0** | Merge `HST-01` (`PR #168`), đưa đặc tả `v12` vào `docs/correlation-design-v12.md` & `ADR-05` | `0.5 buổi` | — |
+| **PR 1** | Lõi đồ thị `dag.py` + `correlator.py` (`evaluate`, `attribute`) + 3 property tests *(song song: đồng đội viết `verify_ground_truth.py`)* | `1.5 – 2 ngày` | Giai đoạn 0 |
+| **PR 2a** | Nền tảng Engine: `clock.py`, schema DB (`incidents`, `incident_episodes`, ...), `Watermark`, `Flap`, `TTL Forecaster`, `Sentinel Client` (fallback `UNKNOWN`) | `1.5 – 2 ngày` | PR 1 |
+| **PR 2b** | Đầu ra & Chịu lỗi: `Notifier` (`editMessageText` + `429`), `Fail-Open WAL`, `Reconciler`, relay `Watchdog stage=engine`, `alertmanager.yml` & PromQL rules | `2 ngày` | PR 2a |
+| **PR 3** | Giả lập Data Center (`dc-sim` nói `SNMP` + `Redfish HTTP` thật) & bảng sự cố trên Grafana *(chạy song song với PR 2b)* | `2 ngày` | `dc-sim`: PR 1<br>Grafana: PR 2a |
+| **PR 4** | Dịch vụ `sentinel/app.py` trên VM `Azure B1s` + nối URL thật & `Azure Monitor Exporter` | `1.5 – 2 ngày` | `sentinel/app.py`: Giai đoạn 0<br>Nối E2E: PR 2b |
+| **PR 5** | Khung phát lại tất định (`replay_eval.py`, `Mock Sink 429`, `Mock Deps`) & đo 6 KPI + 4 nhánh Ablation | `2 – 3 ngày` | PR 2b, PR 3, PR 4 (phần 1) |
 
-## Thứ tự và phụ thuộc
+```mermaid
+flowchart LR
+    P0["Giai đoạn 0"] --> P1["PR 1: DAG & Correlator"]
+    P1 --> P2A["PR 2a: Schema & State"]
+    P2A --> P2B["PR 2b: Notifier, WAL & Rules"]
+    P1 --> P3["PR 3: DC Sim & Grafana"]
+    P2A --> P3
+    P0 --> P4A["PR 4 (phần 1): sentinel/app.py"]
+    P4A --> P4B["PR 4 (phần 2): Nối Cloud E2E"]
+    P2B --> P4B
+    P2B --> P5["PR 5: Replay & 6 KPI"]
+    P3 --> P5
+    P4A --> P5
+```
 
-Trong M1–M2, tổ chức rule theo `monitoring/prometheus/rules/host.yml`,
-`service.yml`, `container.yml`, `collection.yml`; test tương ứng ở
-`monitoring/prometheus/tests/`. M0 giữ `availability.yml` và test hiện có.
-Khi chuyển rule cũ phải bỏ bản lặp, kiểm tra promtool và cập nhật runbook.
-Blackbox thêm module riêng cho podinfo nếu điều kiện body khác Nginx;
-không chỉ nới regex để mất khả năng phát hiện backend lỗi.
+---
 
-1. M0 ưu tiên STD-01/REF-01: .env → file_sd, cập nhật config/rule/dashboard
-   cùng lúc; đo baseline sơ bộ từ đây. DES-02/03 vẽ hai phạm vi lab,
-   REQ-00 lập bảng yêu cầu, MNT-01 ghi phản hồi vận hành của mentor.
-2. M1 có ba luồng: ALT-05/06/07/09; DES-05/HIS-01 rồi HIS-02–08;
-   CPU-01–04/DSK-01–05/DSH-05/06. DES-04 và TST-01 chuẩn bị xuyên suốt.
-   Hội tụ ở HIS-09 rồi TST-02/03/04; không nghiệm thu chỉ vì container Up.
-3. M2 thêm app/container; dùng metric phiên bản thật, baseline sơ bộ và
-   ngưỡng provisional. BSL-01 ở M3 không phải phụ thuộc chặn ngược M1/M2.
-4. M3 dựng VM3 trước HostDown; TST-16 thử HostDown trước khi dùng kết quả
-   để chốt inhibition. Mỗi inhibit rule thử thêm lỗi độc lập host khác.
-   BSL-01 chốt ngưỡng, FCT-01/TST-17 đánh giá ngoại suy disk.
-5. M4 thử người nhận triển khai lại; phần nào chưa chạy ghi NOT_RUN.
-   DOC-02 bao phủ cả cảnh báo mới; sơ đồ Use Case/sequence/ERD theo trạng thái cuối.
+## Giai Đoạn 0 — Dọn Sạch Nhánh Nền & Đóng Băng Tài Liệu (`0.5 buổi`)
 
-M1 gồm **30 issue cũ trong 10 ngày**. Nếu không đủ ba luồng, đề xuất dời
-M1 tới 30/11 và thu gọn M2; chưa tự đổi deadline này. Giữ TST-02–04.
+1. Kiểm tra nhanh trên `VM1` và **merge PR #168 (`feat/hst-01-host-down`)** vào `main`.
+2. Đưa bản đặc tả thiết kế đóng băng `v12` vào `docs/correlation-design-v12.md` và thêm mục tóm tắt `ADR-05` vào `docs/architecture-decision.md` (ghi rõ luôn bảng nối nhiều–nhiều `incident_episodes` để hai tài liệu khớp khít).
 
-## Thu gọn khi trễ
+---
 
-Thứ tự xem xét hoãn theo mô tả: NAB-01 → OPS-01/02 → SVC-03/CTN-02 → VM3.
-Hoãn một mục phải cập nhật các mục phụ thuộc: không nhận đạt TST-14/15
-khi rule chưa có; VM3/HostDown/inhibition/TST-16 cần điều chỉnh cùng nhau.
-Nếu hoãn backup/restore, HND-02 chỉ kiểm chứng phần lõi và công khai giới hạn.
-Dự báo và KPI chỉ giữ nếu có đủ dữ liệu; không cắt minh chứng ba kịch bản.
+## PR 1 — Lõi Đồ Thị Phụ Thuộc & Thuật Toán Nhân Quả (`1.5 – 2 ngày`)
 
-## Issue cũ đang mở
+- **Files tạo mới / cập nhật:**
+  - `monitoring/webhook/dag.py` *(mới)*: Đỉnh, cổng vận hành (`ALL`, `ANY`, `K_OF_N(k)`), cạnh vận hành (`propagation_delay`, `ttl_query`) tách khỏi cạnh quan sát (`vpn-tunnel -> target`), thuật toán **Kahn** bắt chu trình và sinh mã `dag_version = sha256(canonical_dag)[:12]`.
+  - `monitoring/webhook/correlator.py` *(mới)*: Hàm `evaluate(dag, obs)` (Bước A–B–C, $\text{TTL}(v) = t_{(j)}$, $d(v) \ge 1$ cho `DEGRADED`, bảng hợp nhất 9 dòng, `topology_mismatch`) và `attribute(dag, obs)` (`but-for` đặt $\text{obs}_{-r}(r) := \text{UP}$, $\text{obs}_{-r}(v) := \text{NONE}$ với $v \notin R$, loại $v = r$, kèm quy tắc thừa nguyên nhân).
+  - `inventory.example.yml` & `scripts/render_targets.py`: Đọc khối `topology:` (tương thích ngược nếu chưa có), kiểm tra chu trình và xuất `.runtime/dag.json`.
+  - `monitoring/webhook/tests/test_correlator.py` *(mới)* & `tests/test_render_targets.py`:
+    - Unit test kịch bản `ups-b-down+ups-a-battery+vpn-split` và test từ chối chu trình.
+    - **3 Property Tests** trên đồ thị ngẫu nhiên cố định seed: *(1) tính đơn điệu khi đặt $\text{obs}(v) = \text{NONE}$ cho mọi $v \notin R$* (tránh trường hợp $\text{obs}(v) = \text{UP}$ kích hoạt `topology_mismatch` trả `HEALTHY`), *(2) $v \ne r$*, *(3) phủ kín mọi cặp lỗi không phải gốc*.
+- **Song song cho đồng đội:** Viết độc lập `scripts/verify_ground_truth.py` từ Mục 5 của `docs/correlation-design-v12.md` và chạy đối chiếu chéo với `test_correlator.py`.
 
-| Mốc | Task |
-| --- | --- |
-| M0 | [STD-01 #68](https://github.com/HuynhHa17/Moni-Prototype/issues/68), [DES-02 #81](https://github.com/HuynhHa17/Moni-Prototype/issues/81), [DES-03 #82](https://github.com/HuynhHa17/Moni-Prototype/issues/82), [WKL-05 #9](https://github.com/HuynhHa17/Moni-Prototype/issues/9), [ALT-04 #32](https://github.com/HuynhHa17/Moni-Prototype/issues/32) |
-| M1 | [ALT-05 #33](https://github.com/HuynhHa17/Moni-Prototype/issues/33), [ALT-06 #34](https://github.com/HuynhHa17/Moni-Prototype/issues/34), [ALT-07 #35](https://github.com/HuynhHa17/Moni-Prototype/issues/35), [ALT-09 #37](https://github.com/HuynhHa17/Moni-Prototype/issues/37), [HIS-01 #39](https://github.com/HuynhHa17/Moni-Prototype/issues/39), [HIS-02 #40](https://github.com/HuynhHa17/Moni-Prototype/issues/40), [HIS-03 #41](https://github.com/HuynhHa17/Moni-Prototype/issues/41), [HIS-04 #42](https://github.com/HuynhHa17/Moni-Prototype/issues/42), [HIS-05 #43](https://github.com/HuynhHa17/Moni-Prototype/issues/43), [HIS-06 #44](https://github.com/HuynhHa17/Moni-Prototype/issues/44), [HIS-07 #45](https://github.com/HuynhHa17/Moni-Prototype/issues/45), [HIS-08 #46](https://github.com/HuynhHa17/Moni-Prototype/issues/46), [HIS-09 #47](https://github.com/HuynhHa17/Moni-Prototype/issues/47), [DES-04 #83](https://github.com/HuynhHa17/Moni-Prototype/issues/83), [DES-05 #84](https://github.com/HuynhHa17/Moni-Prototype/issues/84), [CPU-01 #48](https://github.com/HuynhHa17/Moni-Prototype/issues/48), [CPU-02 #49](https://github.com/HuynhHa17/Moni-Prototype/issues/49), [CPU-03 #50](https://github.com/HuynhHa17/Moni-Prototype/issues/50), [CPU-04 #51](https://github.com/HuynhHa17/Moni-Prototype/issues/51), [DSK-01 #52](https://github.com/HuynhHa17/Moni-Prototype/issues/52), [DSK-02 #53](https://github.com/HuynhHa17/Moni-Prototype/issues/53), [DSK-03 #54](https://github.com/HuynhHa17/Moni-Prototype/issues/54), [DSK-04 #55](https://github.com/HuynhHa17/Moni-Prototype/issues/55), [DSK-05 #56](https://github.com/HuynhHa17/Moni-Prototype/issues/56), [TST-01 #57](https://github.com/HuynhHa17/Moni-Prototype/issues/57), [TST-02 #58](https://github.com/HuynhHa17/Moni-Prototype/issues/58), [TST-03 #59](https://github.com/HuynhHa17/Moni-Prototype/issues/59), [TST-04 #60](https://github.com/HuynhHa17/Moni-Prototype/issues/60), [DSH-05 #24](https://github.com/HuynhHa17/Moni-Prototype/issues/24), [DSH-06 #25](https://github.com/HuynhHa17/Moni-Prototype/issues/25) |
-| M2 | [WKL-06 #10](https://github.com/HuynhHa17/Moni-Prototype/issues/10), [WKL-07 #11](https://github.com/HuynhHa17/Moni-Prototype/issues/11), [COL-07 #18](https://github.com/HuynhHa17/Moni-Prototype/issues/18), [COL-08 #19](https://github.com/HuynhHa17/Moni-Prototype/issues/19), [DSH-04 #23](https://github.com/HuynhHa17/Moni-Prototype/issues/23), [DSH-07 #26](https://github.com/HuynhHa17/Moni-Prototype/issues/26), [DSH-08 #27](https://github.com/HuynhHa17/Moni-Prototype/issues/27), [DSH-09 #28](https://github.com/HuynhHa17/Moni-Prototype/issues/28), [ALT-08 #36](https://github.com/HuynhHa17/Moni-Prototype/issues/36), [ALT-10 #38](https://github.com/HuynhHa17/Moni-Prototype/issues/38), [TST-05 #61](https://github.com/HuynhHa17/Moni-Prototype/issues/61), [TST-06 #62](https://github.com/HuynhHa17/Moni-Prototype/issues/62), [TST-07 #63](https://github.com/HuynhHa17/Moni-Prototype/issues/63) |
-| M3 | [TST-08 #64](https://github.com/HuynhHa17/Moni-Prototype/issues/64), [TST-09 #65](https://github.com/HuynhHa17/Moni-Prototype/issues/65), [TST-10 #66](https://github.com/HuynhHa17/Moni-Prototype/issues/66), [TST-11 #67](https://github.com/HuynhHa17/Moni-Prototype/issues/67) |
-| M4 | [STD-02 #69](https://github.com/HuynhHa17/Moni-Prototype/issues/69), [SEC-01 #70](https://github.com/HuynhHa17/Moni-Prototype/issues/70), [DOC-01 #71](https://github.com/HuynhHa17/Moni-Prototype/issues/71), [DOC-02 #72](https://github.com/HuynhHa17/Moni-Prototype/issues/72), [DOC-03 #73](https://github.com/HuynhHa17/Moni-Prototype/issues/73), [OPS-01 #74](https://github.com/HuynhHa17/Moni-Prototype/issues/74), [OPS-02 #75](https://github.com/HuynhHa17/Moni-Prototype/issues/75), [HND-01 #76](https://github.com/HuynhHa17/Moni-Prototype/issues/76), [HND-02 #77](https://github.com/HuynhHa17/Moni-Prototype/issues/77), [HND-03 #78](https://github.com/HuynhHa17/Moni-Prototype/issues/78), [DES-01 #80](https://github.com/HuynhHa17/Moni-Prototype/issues/80) |
-| Tùy chọn | [OPT-01 #79](https://github.com/HuynhHa17/Moni-Prototype/issues/79) |
+---
 
-## 24 issue bổ sung
+## PR 2a — Nền Tảng Trạng Thái Engine: Clock, Schema, Watermark & Flap (`1.5 – 2 ngày`)
 
-| Mã | Việc | Mốc | Phụ thuộc/ liên quan |
-| --- | --- | --- | --- |
-| [REF-01 #85](https://github.com/HuynhHa17/Moni-Prototype/issues/85) | Dùng job chung và nhãn host cho config, rule và dashboard | M0 | STD-01 |
-| [REF-02 #86](https://github.com/HuynhHa17/Moni-Prototype/issues/86) | Chuẩn hóa UTF-8, LF và dọn placeholder thừa | M0 | — |
-| [REQ-00 #87](https://github.com/HuynhHa17/Moni-Prototype/issues/87) | Lập bảng yêu cầu và liên kết với issue | M0 | — |
-| [MNT-01 #88](https://github.com/HuynhHa17/Moni-Prototype/issues/88) | Hỏi mentor bốn vấn đề vận hành và ghi câu trả lời | M0 | — |
-| [SVC-01 #89](https://github.com/HuynhHa17/Moni-Prototype/issues/89) | Thêm podinfo phía sau Nginx trên workload | M2 | WKL-01, REF-01 |
-| [SVC-02 #90](https://github.com/HuynhHa17/Moni-Prototype/issues/90) | Probe endpoint ứng dụng qua Nginx và scrape podinfo | M2 | SVC-01, COL-06 |
-| [SVC-03 #91](https://github.com/HuynhHa17/Moni-Prototype/issues/91) | Thêm rule ServiceHighErrorRate | M2 | SVC-02 |
-| [CTN-01 #92](https://github.com/HuynhHa17/Moni-Prototype/issues/92) | Thêm rule ContainerDown theo container kỳ vọng | M2 | WKL-07, COL-07, REF-01 |
-| [CTN-02 #93](https://github.com/HuynhHa17/Moni-Prototype/issues/93) | Rule ContainerHighMemory và container thử giới hạn RAM | M2 | WKL-07, COL-07 |
-| [DSH-10 #94](https://github.com/HuynhHa17/Moni-Prototype/issues/94) | Dashboard Service: lưu lượng, lỗi, độ trễ và độ bão hòa | M2 | SVC-02, SVC-03, DSH-09 |
-| [DSH-11 #95](https://github.com/HuynhHa17/Moni-Prototype/issues/95) | Dashboard Tổng quan và liên kết điều tra | M2 | DSH-09, DSH-10, ALT-10 |
-| [TST-12 #96](https://github.com/HuynhHa17/Moni-Prototype/issues/96) | Dừng một container và xác minh ContainerDown | M2 | CTN-01, HIS-09 |
-| [TST-13 #97](https://github.com/HuynhHa17/Moni-Prototype/issues/97) | Gây lỗi ứng dụng khi container vẫn chạy | M2 | SVC-02, HIS-09 |
-| [TST-14 #98](https://github.com/HuynhHa17/Moni-Prototype/issues/98) | Gây lỗi một phần và kiểm tra tỷ lệ lỗi dịch vụ | M2 | SVC-03, DSH-10, HIS-09 |
-| [TST-15 #99](https://github.com/HuynhHa17/Moni-Prototype/issues/99) | Vượt ngưỡng RAM container có giới hạn và khôi phục | M2 | CTN-02, HIS-09 |
-| [VM3-01 #100](https://github.com/HuynhHa17/Moni-Prototype/issues/100) | Dựng VM3 workload cho lab tích hợp bằng Compose chung | M3 | REF-01, SVC-02, COL-07 |
-| [MON-01 #101](https://github.com/HuynhHa17/Moni-Prototype/issues/101) | Giám sát VM1 và ghi giới hạn khi monitoring dừng | M3 | REF-01, ALT-05, HIS-08 |
-| [HST-01 #102](https://github.com/HuynhHa17/Moni-Prototype/issues/102) | Định nghĩa HostDown bằng tín hiệu độc lập có kiểm chứng | M3 | VM3-01, ALT-10 |
-| [INH-01 #103](https://github.com/HuynhHa17/Moni-Prototype/issues/103) | Ức chế theo tầng với từng quy tắc được kiểm thử | M3 | HST-01, CTN-01, ALT-07, TST-16 |
-| [FCT-01 #104](https://github.com/HuynhHa17/Moni-Prototype/issues/104) | Dự báo filesystem gần đầy bằng predict_linear | M3 | DSK-03, BSL-01 |
-| [BSL-01 #105](https://github.com/HuynhHa17/Moni-Prototype/issues/105) | Đo baseline và chốt ngưỡng với mentor/UTH | M3 | WKL-05, TST-01, MNT-01 |
-| [TST-16 #106](https://github.com/HuynhHa17/Moni-Prototype/issues/106) | Tắt một workload VM và kiểm tra cảnh báo theo host | M3 | VM3-01, HST-01, HIS-09 |
-| [TST-17 #107](https://github.com/HuynhHa17/Moni-Prototype/issues/107) | Ghi đầy từ từ filesystem thử để đánh giá dự báo | M3 | FCT-01, DSK-05, HIS-09 |
-| [NAB-01 #108](https://github.com/HuynhHa17/Moni-Prototype/issues/108) | Phân tích NAB ngoại tuyến nếu mentor xác nhận | M4 (tùy chọn) | MNT-01, HND-03 |
+- **Files tạo mới / cập nhật:**
+  - `monitoring/webhook/clock.py` *(mới)*: `RealClock` và `SimulatedClock`.
+  - `monitoring/webhook/schema.sql`, `monitoring/webhook/schema_pg.sql` & `monitoring/webhook/store.py`:
+    - Giữ nguyên `episodes` và `events`; thêm 4 bảng: `dag_snapshots`, `incidents`, **`incident_episodes(incident_id, episode_id, role)`** (bảng nối nhiều–nhiều phục vụ đa sự cố) và `notifications` (`updated_at TIMESTAMPTZ`).
+  - `monitoring/webhook/sentinel_client.py` *(mới)*: Gọi `GET /status` của `Sentinel`; khi chưa cấu hình hoặc không gọi được thì trả về **`UNKNOWN`** để không bị chặn bởi PR 4.
+  - `monitoring/webhook/ttl_forecaster.py` *(mới)*: Hỏi `Prometheus HTTP API`; khi lỗi kết nối/API thì hạ cấp êm sang `TTL = ?` (không Fail-Open).
+  - `monitoring/webhook/watermark.py` & `monitoring/webhook/flap.py` *(mới)*: Watermark cục bộ $W(I, t)$ trên $\mathcal{S}(I)$ (2 mốc chốt, trần `stabilized_by_timeout = true` tối đa `10m`) và `Flap Dampener` ($\ge 3$ lần đảo trong `10m`).
+  - `monitoring/webhook/tests/test_watermark_flap.py` *(mới)*.
 
-## Kiểm chứng và báo cáo tiến độ
+---
 
-Mỗi task giữ trạng thái Open tới khi có sản phẩm và minh chứng theo tiêu chí.
-PR code không đóng tự động task vận hành/sơ đồ/chuyển giao. Đối chiếu
-[yêu cầu](requirements.md) và [kết quả kiểm tra](validation.md). Lưu commit,
-lab, lệnh, giá trị trước/trong/sau và timestamp thực tế; không dựng lại lịch sử.
-Dashboard Host ở M0 mới là nền; Container/Service/Tổng quan thuộc M2.
+## PR 2b — Notifier, Fail-Open WAL, Reconciler, Relay Watchdog & Cấu Hình Cảnh Báo (`2 ngày`)
 
-## Cập nhật lộ trình 7 tuần (28/11/2026 – 15/01/2027, theo ADR-04)
+- **Files tạo mới / cập nhật:**
+  - `monitoring/webhook/notifier.py` *(mới)*:
+    - Gửi ngay (`0s`) + sửa tại chỗ qua `editMessageText` (`last_sent_hash`), `Token Bucket` theo `chat_id` (`1 tin/s`, `20 tin/phút`), gộp sửa `3–5s` và tôn trọng `429 retry_after`.
+    - Đường thoát khẩn **`Fail-Open`** không chạm PostgreSQL: lọc trùng trong RAM + ghi `failopen.wal` kèm `message_id`.
+    - **Quy tắc sống còn khi sập PostgreSQL:** Hai thao tác **(a) chuyển tiếp `Watchdog stage=engine` lên `Sentinel`** và **(b) cập nhật biến `engine_last_processed_timestamp_seconds`** hoàn toàn không chạm DB và **bắt buộc tiếp tục chạy bình thường ngay cả trong chế độ `Fail-Open`**. Heartbeat trên đường `public` gửi kèm `Authorization: Bearer` đọc từ file token (cùng token với `sentinel_token` của Alertmanager) (để `Sentinel` không khớp nhầm dòng 4 báo giả "Engine chết", lúc đó chỉ riêng `EngineFailOpen` báo lỗi DB là chính xác).
+  - `monitoring/webhook/reconciler.py` *(mới)* & `monitoring/webhook/app.py`:
+    - Khởi động: đọc `failopen.wal` nâng cấp tin `[FAIL-OPEN]` bằng `editMessageText`, gọi `GET /api/v2/alerts` bù cảnh báo lỡ và kiểm tra chéo `up` trên Prometheus trước khi đóng cảnh báo cũ.
+    - Mở rộng `/metrics` xuất `engine_last_processed_timestamp_seconds` và `moni_engine_failopen_total`.
+  - `monitoring/alertmanager/alertmanager.yml` & `.github/workflows/ci.yml`:
+    - Cấu hình Pure-Transport (`group_by: ['...']`, `group_wait: 0s`, `repeat_interval: 5m`), 2 route `Watchdog` tường minh và route đi vòng `EngineDown|EngineLagging|EngineFailOpen -> telegram-direct`.
+    - Khai báo đủ 3 receivers: `engine` (`send_resolved: true`), `sentinel` (`credentials_file`), và **`telegram-direct` dùng `bot_token_file: /etc/alertmanager/telegram_bot_token`** (không lộ token trong Git). Trong `.github/workflows/ci.yml`, thêm bước tạo sẵn file token giả (`telegram_bot_token` và `sentinel_token`) vào thư mục tạm mount vào container trước khi chạy `amtool check-config`.
+  - `monitoring/prometheus/rules/observability.yml` & `host.yml`:
+    - Đối chiếu thực tế `monitoring/prometheus/prometheus.yml` hiện đang đặt **`job_name: webhook`**: giữ nguyên nhãn `job="webhook"` (đồng thời tách `webhook` khỏi `ExporterDown` cũ vốn gửi ngược vào chính `webhook` đang chết!) để viết 3 rule đi thẳng đường vòng `telegram-direct`:
+      1. **`EngineDown`:** `up{job="webhook"} == 0 or absent(up{job="webhook"})` *(bắt được cả trường hợp mất hẳn target khỏi scrape config)*.
+      2. **`EngineLagging`:** `(time() - engine_last_processed_timestamp_seconds) > 300 and up{job="webhook"} == 1`.
+      3. **`EngineFailOpen`:** `increase(moni_engine_failopen_total[5m]) > 0`.
+    - Triển khai **Hysteresis 2 ngưỡng** bằng mẫu tự tham chiếu `ALERTS{alertname="...", alertstate="firing"}` kèm test `promtool`.
+  - `monitoring/webhook/tests/test_engine_pipeline.py` *(mới)*.
 
-Ưu tiên hoàn thành trọn vẹn **Pha A (2 VM lõi)** trước, sau đó mở rộng sang **Pha B (`VM Cloud` + `DC giả lập`)**:
+---
 
-| Mốc | Giai đoạn | Hạn chốt | Đầu ra chính |
-| --- | --- | --- | --- |
-| M2a | Tuần 1 (28/11 – 04/12) | 2026-12-04 | ADR-04, `inventory.yml`, vá nợ nền PromQL/Dashboard, PostgreSQL 16 + Webhook `/metrics`, tự giám sát VM1, CI |
-| M2b | Tuần 2 (05/12 – 11/12) | 2026-12-11 | `podinfo` + tải nền, SLO Burn Rate, cảnh báo Container, 4 Dashboard cốt lõi |
-| M3a | Tuần 3 (12/12 – 18/12) | 2026-12-18 | `disktest.sh drip/burst`, Dự báo Disk 4-guard, `HostDown` |
-| M3b | Tuần 4 (19/12 – 25/12) | 2026-12-25 | Alertmanager Telegram + Inhibition + Watchdog, Dashboard Lịch sử PostgreSQL |
-| M4a | Tuần 5 (26/12 – 01/01) | 2027-01-01 | Pha B: `VM Cloud` (VPN + Heartbeat ngoài miền lỗi) & `DC giả lập` (SNMP + Redfish) |
-| M4b | Tuần 6 (02/01 – 08/01) | 2027-01-08 | Feature Freeze, Fault Harness JSONL, Positive/Negative KPI, chốt BSL-01 |
-| M5 | Tuần 7 (09/01 – 15/01) | 2027-01-15 | SEC-01, Backup/Restore `pg_dump`, dựng lại sạch HND-02, Runbook & Production Roadmap |
+## PR 3 — Giả Lập Data Center Giao Thức Thật (`SNMP` + `Redfish`) & Grafana (`2 ngày`)
+
+*(Làm song song được với PR 2b ngay khi xong PR 1 & PR 2a)*
+- **Files tạo mới / cập nhật:**
+  - `dc-sim/` *(mới)*: Trả lời **SNMP UDP thật** (`UPS-MIB` qua `prom/snmp-exporter`) và **DMTF Redfish HTTP thật** (qua Redfish Exporter, `scrape_interval: 30s–60s`) kèm CLI gạt lỗi mất 1 nguồn `2N`, xả pin đếm ngược, sập nguồn và chèn độ trễ phản hồi.
+  - `monitoring/compose.yaml`, `monitoring/prometheus/prometheus.yml` & `monitoring/prometheus/rules/dc.yml`.
+  - Cập nhật Grafana dashboard đọc trực tiếp bảng `incidents` và `incident_episodes` từ PostgreSQL 16.
+
+---
+
+## PR 4 — Trạm Canh Độc Lập `Azure Sentinel` & Miền Cloud (`1.5 – 2 ngày`)
+
+*(Phần dịch vụ `sentinel/app.py` khởi công được ngay sau Giai đoạn 0)*
+- **Files tạo mới / cập nhật:**
+  - `sentinel/app.py`, `sentinel/compose.yaml` & `sentinel/tests/test_sentinel.py` *(mới)*: Nhận heartbeat `2 chặng × 2 đường` (ngưỡng `180s`), probe `VM2` qua Tailscale, mở `GET /status` có Bearer token trên đường `public`, chạy bảng quyết định tuần tự 9 dòng và bắn đồng thời `Telegram` + `Discord Webhook`.
+  - Sau khi xong PR 2b: nối URL thật vào `sentinel_client.py` và cấu hình `Azure Monitor Exporter` trên `VM1` lấy `CPU Credits` & `VmAvailabilityMetric`.
+
+---
+
+## PR 5 — Khung Phát Lại Tất Định & Chấm Điểm 6 KPI (`2 – 3 ngày`)
+
+- **Files tạo mới / cập nhật:**
+  - `evaluation/mock_sink.py`, `evaluation/mock_deps.py` & `evaluation/compile_baseline.py` *(mới)*.
+  - `scripts/replay_eval.py` & `evaluation/scenarios/*.jsonl` *(mới)*: Kiểm chứng đáp án bằng `verify_ground_truth.py`, dời mốc giờ `now_t0 + offset`, gửi lặp `endsAt = now + 2m` mỗi `15–30s`, chèn nhiễu chung `seed`, `kill/restart` ở mốc `crash_engine_at`, ghi lại **CPU và RAM** máy chạy test và xuất bảng **6 KPI** qua `Baseline`, `Proposed` và **4 nhánh Ablation** ($\ge 3$ seeds).
