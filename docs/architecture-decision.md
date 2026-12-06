@@ -82,3 +82,49 @@ mở rộng lên hạ tầng doanh nghiệp, nhóm chốt 6 quyết định bổ
    báo cạn kiệt (`predict_linear` 4-guard).
 6. **ADR-04.6 — Kiểm chứng CI tự động:** Mọi commit/PR chạy tự động `unittest`,
    `docker compose config -q`, `promtool check/test rules` và `amtool check-config`.
+
+## ADR-05 — DAG Compiler, Correlation Engine và Azure Sentinel (06/12/2026)
+
+Đặc tả đầy đủ, đóng băng ở bản v12: `docs/correlation-design-v12.md`. Kế hoạch
+triển khai gồm Giai đoạn 0 và các PR 1, 2a, 2b, 3, 4, 5. ADR này ghi các quyết
+định chính để đối chiếu nhanh.
+
+1. **ADR-05.1 — Ba thành phần do nhóm tự phát triển:** `render_targets.py` biên
+   dịch khối `topology:` trong `inventory.yml` thành DAG (kiểm tra chu trình bằng
+   Kahn, `dag_version = sha256(canonical_dag)[:12]`); `webhook` nâng cấp thành
+   Correlation & Blast Radius Engine; `Azure Sentinel` chạy trên 1 VM `B1s`, ngoài
+   miền lỗi của phòng lab.
+2. **ADR-05.2 — Alertmanager chỉ vận chuyển:** `group_by: ['...']`,
+   `group_wait: 0s`, không dùng `inhibit_rules`. Engine gom sự cố, tính vùng ảnh
+   hưởng và gửi Telegram (gửi ngay, sau đó sửa tin bằng `editMessageText`).
+   Thay phần ức chế tĩnh của ADR-03 (INH-01) và ADR-04.3. `inhibit_rules` chỉ còn
+   trong nhánh Baseline khi đánh giá, sinh tự động từ cùng `dag_version`.
+3. **ADR-05.3 — Vùng ảnh hưởng 4 mức trên logic 3 giá trị:** `IMPACTED`,
+   `DEGRADED`, `AT_RISK(TTL)`, `UNKNOWN`. Tách cạnh vận hành (cổng `ALL`, `ANY`,
+   `K_OF_N`) khỏi cạnh quan sát (`vpn-tunnel`). Quy thuộc nhiều gốc bằng phép thử
+   `but-for`. Giữ nguyên tắc ADR-02: mất dữ liệu không suy ra đã khỏe.
+4. **ADR-05.4 — Watermark theo nhánh sự cố:** chỉ chờ độ trễ của các nguồn trên
+   nhánh liên quan (Prometheus 30s, SNMP/Redfish 90s, Azure Monitor 300s), trần
+   chờ 10 phút kèm cờ `stabilized_by_timeout`.
+5. **ADR-05.5 — Tự giám sát ngoài miền lỗi:** Watchdog gửi 2 chặng (`am`,
+   `engine`) × 2 đường (`tailscale`, `public`) lên Sentinel, cộng probe VM2 qua
+   VPN; bảng suy luận 9 dòng. Thay dịch vụ nhận heartbeat đơn kênh của ADR-04.3.
+   Rule `EngineDown`, `EngineLagging`, `EngineFailOpen` đi thẳng
+   `telegram-direct`. Khi PostgreSQL lỗi, Engine chuyển sang Fail-Open (ghi
+   `failopen.wal` kèm `message_id`) nhưng vẫn relay Watchdog và cập nhật
+   `engine_last_processed_timestamp_seconds`.
+6. **ADR-05.6 — Lược đồ lịch sử mở rộng:** giữ nguyên `episodes`/`events`
+   (ADR-04.2); thêm `dag_snapshots`, `incidents`, `notifications` và bảng nối
+   nhiều–nhiều `incident_episodes(incident_id, episode_id, role)` để một
+   episode thuộc được nhiều sự cố đồng thời. Bảng `incident_episodes` chưa có
+   trong đặc tả v12; ADR này là nguồn chốt.
+
+Các điểm bổ sung khi triển khai, chưa có trong đặc tả v12:
+
+- `alertmanager.yml` mẫu trong đặc tả route tới `telegram-direct` nhưng chưa
+  khai báo receiver này; khi triển khai phải khai báo với `bot_token_file`
+  (CI dùng file token giả) để `amtool check-config` hợp lệ.
+- Rule `EngineFailOpen` dựa trên `moni_engine_failopen_total`; `EngineDown` thêm
+  `absent(...)` và dùng đúng tên job đang có trong `prometheus.yml`.
+- Nhịp tim `stage=engine` trên đường `public` phải gửi kèm Bearer token như
+  Alertmanager, nếu không Sentinel sẽ luôn thấy `engine-public` mất nhịp.
