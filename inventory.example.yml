@@ -63,3 +63,37 @@ hosts:
   #   profiles: [redfish]
   #   redfish_port: 8000
 
+
+# Dependency topology for the Correlation Engine (spec v12, section 5.1;
+# docs/correlation-design-v12.md). Optional: without this block render_targets.py
+# behaves exactly as before. With it, the DAG is checked for cycles and written
+# to .runtime/dag.json with its dag_version.
+#
+#   gate: ALL (default) | ANY | K_OF_N (needs k)
+#   depends_on: operational parents (power, host, ...), counted by the gate
+#   observed_via: observation parents (vpn-tunnel); never counted by the gate
+#   propagation_delay: seconds added to a parent's battery TTL on the way down
+topology:
+  nodes:
+    - id: ups-a
+      kind: ups
+      ttl_query: 'ups_battery_runtime_seconds{ups="ups-a"}'
+    - id: ups-b
+      kind: ups
+      ttl_query: 'ups_battery_runtime_seconds{ups="ups-b"}'
+    - id: pdu-a
+      kind: pdu
+      depends_on: [ups-a]
+    - id: pdu-b
+      kind: pdu
+      depends_on: [ups-b]
+    - id: dc01-srv01
+      kind: server
+      gate: K_OF_N
+      k: 1
+      depends_on: [pdu-a, pdu-b]
+    - id: vpn-tunnel
+      kind: tunnel
+    - id: cloud-workload
+      kind: cloud-vm
+      observed_via: [vpn-tunnel]

@@ -6,6 +6,7 @@ No network access or deployment is performed. Uses only Python's standard librar
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import ipaddress
 import json
 import os
@@ -20,6 +21,29 @@ INVENTORY_KEYS = {
     "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
 VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "icmp", "snmp", "redfish"}
+DAG_MODULE = ROOT / "monitoring/webhook/dag.py"
+
+
+def _load_dag_module():
+    spec = importlib.util.spec_from_file_location("moni_dag", DAG_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations via sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def build_dag_from_inventory(inventory: dict) -> dict | None:
+    """Compile the optional ``topology:`` block into the DAG JSON (spec v12, 5.1).
+
+    Returns None when the inventory declares no topology, so older
+    inventories keep rendering exactly as before. Raises ValueError on a
+    malformed topology or a cycle.
+    """
+    topology = inventory.get("topology")
+    if topology in (None, {}, ""):
+        return None
+    dag = _load_dag_module().load_topology(topology)
+    return dag.to_json()
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -451,20 +475,30 @@ def main() -> int:
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env",
                         help="path to .env (legacy fallback when --inventory-file is omitted)")
     parser.add_argument("--output-dir", type=Path, default=ROOT / ".runtime/prometheus/targets")
+    parser.add_argument("--dag-output", type=Path, default=ROOT / ".runtime/dag.json",
+                        help="where to write the compiled topology (only when inventory has topology:)")
     args = parser.parse_args()
+    dag = None
     try:
         if args.inventory_file is not None:
-            targets = build_targets_from_inventory(read_inventory(args.inventory_file))
+            inventory = read_inventory(args.inventory_file)
+            targets = build_targets_from_inventory(inventory)
+            dag = build_dag_from_inventory(inventory)
         else:
             targets = build_targets(read_env(args.env_file))
         args.output_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(args.output_dir, 0o755)
         for name, entries in targets.items():
             write_atomic(args.output_dir / name, json.dumps(entries, ensure_ascii=False, indent=2) + "\n")
+        if dag is not None:
+            args.dag_output.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(args.dag_output, json.dumps(dag, ensure_ascii=False, indent=2) + "\n")
     except (OSError, ValueError) as exc:
         print(f"Render failed: {exc}", file=sys.stderr)
         return 1
     print(f"Rendered {len(targets['node.json'])} node target(s) to {args.output_dir}")
+    if dag is not None:
+        print(f"Compiled topology dag_version={dag['dag_version']} ({len(dag['nodes'])} nodes) to {args.dag_output}")
     return 0
 
 
