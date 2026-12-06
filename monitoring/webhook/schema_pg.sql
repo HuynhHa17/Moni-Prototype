@@ -32,3 +32,47 @@ CREATE INDEX IF NOT EXISTS idx_events_episode   ON events (episode_id);
 CREATE INDEX IF NOT EXISTS idx_episodes_status  ON episodes (status);
 CREATE INDEX IF NOT EXISTS idx_episodes_host    ON episodes (host, starts_at);
 
+
+-- Correlation Engine (ADR-05.6, spec v12 section 3). Episodes/events above stay unchanged.
+CREATE TABLE IF NOT EXISTS dag_snapshots (
+    dag_version TEXT        PRIMARY KEY,
+    dag_json    JSONB       NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id                    BIGSERIAL   PRIMARY KEY,
+    root_cause            TEXT        NOT NULL,
+    dag_version           TEXT        NOT NULL REFERENCES dag_snapshots (dag_version),
+    status                TEXT        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    severity              TEXT,
+    t0                    TIMESTAMPTZ NOT NULL,
+    root_locked_at        TIMESTAMPTZ,
+    impact_locked_at      TIMESTAMPTZ,
+    stabilized_by_timeout INTEGER     NOT NULL DEFAULT 0 CHECK (stabilized_by_timeout IN (0, 1)),
+    flapping              INTEGER     NOT NULL DEFAULT 0 CHECK (flapping IN (0, 1)),
+    blast_radius_json     JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    resolved_at           TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL,
+    updated_at            TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incident_episodes (
+    incident_id BIGINT      NOT NULL REFERENCES incidents (id),
+    episode_id  BIGINT      NOT NULL REFERENCES episodes (id),
+    role        TEXT        NOT NULL CHECK (role IN ('root', 'symptom')),
+    linked_at   TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (incident_id, episode_id)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    incident_id    BIGINT      NOT NULL REFERENCES incidents (id),
+    channel        TEXT        NOT NULL,
+    message_id     TEXT        NOT NULL,
+    last_sent_hash TEXT        NOT NULL,
+    updated_at     TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (incident_id, channel)
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_open        ON incidents (status, root_cause);
+CREATE INDEX IF NOT EXISTS idx_incident_episodes_ep  ON incident_episodes (episode_id);

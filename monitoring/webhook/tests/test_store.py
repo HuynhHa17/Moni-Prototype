@@ -84,5 +84,96 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(labels["service"], "moni-nginx")
 
 
+class IncidentStoreTest(unittest.TestCase):
+    """ADR-05.6 tables: dag_snapshots, incidents, incident_episodes, notifications."""
+
+    DAG = {"dag_version": "8ec2c5d7c5d5", "order": ["ups-a"], "nodes": [{"id": "ups-a"}]}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = str(pathlib.Path(self.tmp.name) / "test.db")
+        self.conn = store.connect(self.path)
+        gk, alerts = alerts_of("firing.json")
+        store.record_alerts(self.conn, gk, alerts, "2026-11-13T11:17:30.000Z")
+        self.episode_id = self.conn.execute("SELECT id FROM episodes").fetchone()[0]
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_dag_snapshot_is_stored_once(self):
+        self.assertEqual(store.save_dag_snapshot(self.conn, self.DAG, "2026-12-10T09:00:00.000Z"), "8ec2c5d7c5d5")
+        store.save_dag_snapshot(self.conn, self.DAG, "2026-12-10T09:05:00.000Z")
+        rows = self.conn.execute("SELECT dag_version, dag_json, created_at FROM dag_snapshots").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(json.loads(rows[0][1]), self.DAG)
+        self.assertEqual(rows[0][2], "2026-12-10T09:00:00.000Z")
+
+    def test_incident_needs_a_known_dag_version(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.open_incident(self.conn, "ups-a", "000000000000", "2026-12-10T09:00:00.000Z")
+
+    def test_one_open_incident_per_root_and_update(self):
+        store.save_dag_snapshot(self.conn, self.DAG)
+        first = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        again = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:30.000Z")
+        self.assertEqual(first, again)
+        store.update_incident(self.conn, first, root_locked_at="2026-12-10T09:01:30.000Z",
+                              stabilized_by_timeout=True,
+                              blast_radius_json={"at_risk": ["pdu-a"]})
+        incident = store.get_incident(self.conn, first)
+        self.assertEqual(incident["root_locked_at"], "2026-12-10T09:01:30.000Z")
+        self.assertTrue(incident["stabilized_by_timeout"])
+        self.assertEqual(incident["blast_radius"], {"at_risk": ["pdu-a"]})
+        with self.assertRaises(ValueError):
+            store.update_incident(self.conn, first, root_cause="other")
+        store.resolve_incident(self.conn, first, "2026-12-10T09:30:00.000Z")
+        self.assertEqual(store.get_incident(self.conn, first)["status"], "resolved")
+        newer = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T10:00:00.000Z")
+        self.assertNotEqual(newer, first)
+
+    def test_one_episode_belongs_to_several_incidents(self):
+        store.save_dag_snapshot(self.conn, self.DAG)
+        a = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        b = store.open_incident(self.conn, "ups-b", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        store.link_episode(self.conn, a, self.episode_id, "symptom")
+        store.link_episode(self.conn, b, self.episode_id, "symptom")
+        store.link_episode(self.conn, a, self.episode_id, "root")
+        store.link_episode(self.conn, a, self.episode_id, "symptom")  # never downgrades root
+        self.assertEqual(store.incidents_of_episode(self.conn, self.episode_id), [a, b])
+        self.assertEqual(store.episodes_of_incident(self.conn, a), [(self.episode_id, "root")])
+        self.assertEqual(store.episodes_of_incident(self.conn, b), [(self.episode_id, "symptom")])
+
+    def test_notification_keeps_message_id_and_hash(self):
+        store.save_dag_snapshot(self.conn, self.DAG)
+        incident = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        self.assertIsNone(store.get_notification(self.conn, incident, "telegram"))
+        store.upsert_notification(self.conn, incident, "telegram", 4711, "hash-1")
+        store.upsert_notification(self.conn, incident, "telegram", 4711, "hash-2")
+        self.assertEqual(store.get_notification(self.conn, incident, "telegram"), ("4711", "hash-2"))
+
+    def test_existing_history_database_gains_the_new_tables(self):
+        self.conn.close()
+        legacy = str(pathlib.Path(self.tmp.name) / "legacy.db")
+        raw = sqlite3.connect(legacy)
+        old_schema = store.SCHEMA_SQLITE.read_text(encoding="utf-8").split("-- Correlation Engine")[0]
+        raw.executescript(old_schema)
+        raw.execute("PRAGMA user_version = 1")
+        raw.close()
+        store.init_db(legacy)
+        self.conn = sqlite3.connect(legacy)
+        tables = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertTrue({"episodes", "events", "dag_snapshots", "incidents",
+                         "incident_episodes", "notifications"} <= tables)
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 2)
+
+    def test_postgres_schema_declares_the_same_tables(self):
+        for path in (store.SCHEMA_SQLITE, store.SCHEMA_PG):
+            text = path.read_text(encoding="utf-8")
+            for table in ("dag_snapshots", "incidents", "incident_episodes", "notifications"):
+                self.assertIn(f"CREATE TABLE IF NOT EXISTS {table} (", text, f"{path.name}: {table}")
+        self.assertIn("PRIMARY KEY (incident_id, channel)", store.SCHEMA_PG.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

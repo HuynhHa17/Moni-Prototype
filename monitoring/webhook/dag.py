@@ -44,6 +44,7 @@ class Node:
     gate: str = "ALL"
     k: int | None = None
     ttl_query: str = ""
+    source: str = ""
 
     def quorum(self, n: int) -> int:
         """q(v): how many of the n operational parents must still serve."""
@@ -110,6 +111,8 @@ class Dag:
                 entry["k"] = node.k
             if node.ttl_query:
                 entry["ttl_query"] = node.ttl_query
+            if node.source:
+                entry["source"] = node.source
             entry["depends_on"] = [
                 {"id": e.parent, "propagation_delay": _number(e.propagation_delay)}
                 for e in sorted(self._parents[nid], key=lambda e: e.parent)
@@ -193,6 +196,7 @@ def load_topology(topology: dict) -> Dag:
 
     Each entry of ``topology.nodes`` has an ``id``, optional ``kind``,
     ``gate`` (ALL by default), ``k`` (K_OF_N only), ``ttl_query``,
+    ``source`` (telemetry source for the watermark: prometheus, oob, azure),
     ``propagation_delay`` (default for its in-edges), ``depends_on``
     (parent ids, or mappings ``{id, propagation_delay}``) and
     ``observed_via`` (observation parents such as ``vpn-tunnel``).
@@ -229,7 +233,10 @@ def load_topology(topology: dict) -> Dag:
             gate=gate,
             k=k,
             ttl_query=str(raw.get("ttl_query", "")),
+            source=str(raw.get("source", "")),
         )
+        if nodes[nid].source and not _ID_RE.fullmatch(nodes[nid].source):
+            raise DagError(f"{where}.source must be a label such as prometheus, oob or azure")
         default_delay = _delay(raw.get("propagation_delay", 0), f"{where}.propagation_delay")
         pending.append((
             nid,
