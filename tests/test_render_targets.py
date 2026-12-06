@@ -286,6 +286,13 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
         self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')
         self.assertLess(dag["order"].index("pdu-a"), dag["order"].index("dc01-srv01"))
+        # COR-03: services of workload-vm2 are nodes of their own.
+        self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["workload-vm2"])
+        self.assertEqual(nodes["moni-nginx"]["aliases"], ["nginx"])
+        self.assertEqual([p["id"] for p in nodes["podinfo"]["depends_on"]], ["moni-nginx"])
+        for exporter in ("node-exporter", "cadvisor"):
+            self.assertEqual([p["id"] for p in nodes[exporter]["depends_on"]], ["workload-vm2"])
+        self.assertLess(dag["order"].index("moni-nginx"), dag["order"].index("podinfo"))
 
     def test_inventory_without_topology_writes_no_dag(self):
         inventory = {"hosts": [{"host": "workload-vm2", "address": "192.0.2.21"}]}
