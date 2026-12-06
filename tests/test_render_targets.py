@@ -255,5 +255,68 @@ hosts:
         self.assertIn(("icmp", "ipv6-vm"), jobs)
 
 
+class TopologyRenderingTests(unittest.TestCase):
+    """The optional topology: block compiles to .runtime/dag.json (spec v12, 5.1)."""
+
+    def example_inventory(self, directory: Path) -> Path:
+        text = (ROOT / "inventory.example.yml").read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
+        path = directory / "inventory.yml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def run_cli(self, inventory: Path, directory: Path):
+        command = [sys.executable, str(ROOT / "scripts/render_targets.py"),
+                   "--inventory-file", str(inventory),
+                   "--output-dir", str(directory / "targets"),
+                   "--dag-output", str(directory / "dag.json")]
+        return subprocess.run(command, capture_output=True, text=True)
+
+    def test_example_inventory_compiles_the_reference_topology(self):
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            result = self.run_cli(self.example_inventory(directory), directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            dag = json.loads((directory / "dag.json").read_text(encoding="utf-8"))
+        self.assertRegex(dag["dag_version"], r"^[0-9a-f]{12}$")
+        nodes = {node["id"]: node for node in dag["nodes"]}
+        self.assertEqual(nodes["dc01-srv01"]["gate"], "K_OF_N")
+        self.assertEqual(nodes["dc01-srv01"]["k"], 1)
+        self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["pdu-a", "pdu-b"])
+        self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
+        self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
+        self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')
+        self.assertLess(dag["order"].index("pdu-a"), dag["order"].index("dc01-srv01"))
+
+    def test_inventory_without_topology_writes_no_dag(self):
+        inventory = {"hosts": [{"host": "workload-vm2", "address": "192.0.2.21"}]}
+        self.assertIsNone(render.build_dag_from_inventory(inventory))
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            path = directory / "inventory.json"
+            path.write_text(json.dumps(inventory), encoding="utf-8")
+            result = self.run_cli(path, directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((directory / "dag.json").exists())
+
+    def test_cyclic_topology_fails_the_render(self):
+        inventory = {
+            "hosts": [{"host": "workload-vm2", "address": "192.0.2.21"}],
+            "topology": {"nodes": [
+                {"id": "a", "depends_on": ["b"]},
+                {"id": "b", "depends_on": ["a"]},
+            ]},
+        }
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            render.build_dag_from_inventory(inventory)
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            path = directory / "inventory.json"
+            path.write_text(json.dumps(inventory), encoding="utf-8")
+            result = self.run_cli(path, directory)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cycle", result.stderr)
+            self.assertFalse((directory / "dag.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
