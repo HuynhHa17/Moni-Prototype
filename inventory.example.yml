@@ -97,3 +97,24 @@ topology:
     - id: cloud-workload
       kind: cloud-vm
       observed_via: [vpn-tunnel]
+
+    # Phase A: workload-vm2 and its services. Every service is a node of its
+    # own, so a service alert (label service=...) is rooted at the service and
+    # only a machine alert (HostDown, label host only) is rooted at the VM.
+    # aliases: other names alerts carry for the same node, here the Compose
+    # service name used by ContainerDown.
+    - id: workload-vm2
+      kind: vm
+    - id: moni-nginx
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [nginx]
+    - id: podinfo
+      kind: service
+      depends_on: [moni-nginx]      # /app/api/info is probed through moni-nginx
+    - id: node-exporter
+      kind: exporter
+      depends_on: [workload-vm2]
+    - id: cadvisor
+      kind: exporter
+      depends_on: [workload-vm2]

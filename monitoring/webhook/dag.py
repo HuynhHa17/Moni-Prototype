@@ -45,6 +45,7 @@ class Node:
     k: int | None = None
     ttl_query: str = ""
     source: str = ""
+    aliases: tuple[str, ...] = ()   # other names alerts use for this node (e.g. a Compose service)
 
     def quorum(self, n: int) -> int:
         """q(v): how many of the n operational parents must still serve."""
@@ -74,10 +75,18 @@ class Dag:
         self._observers: dict[str, list[str]] = {nid: [] for nid in self.nodes}
         for source, target in self.observations:
             self._observers[target].append(source)
+        self._names: dict[str, str] = {nid: nid for nid in self.nodes}
+        for nid, node in self.nodes.items():
+            for alias in node.aliases:
+                self._names.setdefault(alias, nid)
         if not self.order:
             self.order = topological_order(self.nodes, self.edges, self.observations)
         if not self.version:
             self.version = dag_version(self.canonical())
+
+    def resolve(self, name) -> str | None:
+        """Node id for an id or an alias; None when the name is not in the DAG."""
+        return self._names.get(name) if isinstance(name, str) else None
 
     def parents(self, node_id: str) -> list[Edge]:
         """Operational in-edges of a node (observation edges excluded)."""
@@ -113,6 +122,8 @@ class Dag:
                 entry["ttl_query"] = node.ttl_query
             if node.source:
                 entry["source"] = node.source
+            if node.aliases:
+                entry["aliases"] = sorted(node.aliases)
             entry["depends_on"] = [
                 {"id": e.parent, "propagation_delay": _number(e.propagation_delay)}
                 for e in sorted(self._parents[nid], key=lambda e: e.parent)
@@ -197,6 +208,8 @@ def load_topology(topology: dict) -> Dag:
     Each entry of ``topology.nodes`` has an ``id``, optional ``kind``,
     ``gate`` (ALL by default), ``k`` (K_OF_N only), ``ttl_query``,
     ``source`` (telemetry source for the watermark: prometheus, oob, azure),
+    ``aliases`` (other names alerts use for the node, such as the Compose
+    service ``nginx`` of the node ``moni-nginx``),
     ``propagation_delay`` (default for its in-edges), ``depends_on``
     (parent ids, or mappings ``{id, propagation_delay}``) and
     ``observed_via`` (observation parents such as ``vpn-tunnel``).
@@ -234,6 +247,8 @@ def load_topology(topology: dict) -> Dag:
             k=k,
             ttl_query=str(raw.get("ttl_query", "")),
             source=str(raw.get("source", "")),
+            aliases=tuple(_check_id(a, f"{where}.aliases[{a_idx}]")
+                          for a_idx, a in enumerate(_as_list(raw.get("aliases"), f"{where}.aliases"))),
         )
         if nodes[nid].source and not _ID_RE.fullmatch(nodes[nid].source):
             raise DagError(f"{where}.source must be a label such as prometheus, oob or azure")
@@ -280,6 +295,15 @@ def load_topology(topology: dict) -> Dag:
             raise DagError(f"{nid}: K_OF_N needs operational parents")
         if node.gate == "K_OF_N" and not 1 <= int(node.k) <= n:
             raise DagError(f"{nid}.k must be between 1 and {n}")
+
+    owner: dict[str, str] = {}
+    for nid, node in nodes.items():
+        for alias in node.aliases:
+            if alias in nodes:
+                raise DagError(f"{nid}.aliases: {alias} is already a node id")
+            if alias in owner:
+                raise DagError(f"{nid}.aliases: {alias} is already an alias of {owner[alias]}")
+            owner[alias] = nid
 
     return Dag(nodes=nodes, edges=edges, observations=observations)
 

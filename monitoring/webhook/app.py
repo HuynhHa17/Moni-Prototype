@@ -210,7 +210,9 @@ def parse_payload(body):
 
 WATCHDOG = "Watchdog"
 STATE_LABEL = "moni_state"   # down (default) | buffering | unknown
-NODE_LABELS = ("node", "host")
+# Alert label -> DAG node, most specific first: a service alert lands on the
+# service node, not on its machine. A value only matches a node id or alias.
+NODE_LABELS = ("node", "service", "container_label_com_docker_compose_service", "host")
 SEVERITY_ORDER = ("info", "warning", "critical")
 _FAILOPEN_STAGES = ("ingest", "correlator", "flap", "notifier")
 
@@ -371,9 +373,9 @@ class Engine:
 
     def node_of(self, labels: dict) -> str | None:
         for name in NODE_LABELS:
-            value = labels.get(name)
-            if value and value in self.dag.nodes:
-                return value
+            node = self.dag.resolve(labels.get(name))
+            if node is not None:
+                return node
         return None
 
     def _source(self, node: str | None) -> str:
