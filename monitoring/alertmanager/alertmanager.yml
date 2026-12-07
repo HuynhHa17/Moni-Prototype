@@ -59,8 +59,9 @@ receivers:
   #           credentials_file: /etc/alertmanager/sentinel_token
   - name: sentinel
 
-  # Replace chat_id with TELEGRAM_CHAT_ID of .env (Alertmanager cannot read it
-  # from the environment). Must be the same chat as the Engine's cards.
+  # chat_id stays this placeholder in Git: compose.yaml replaces it at start
+  # with TELEGRAM_CHAT_ID of .env (the same chat as the Engine's cards).
+  # Do not edit it by hand on VM1.
   - name: telegram-direct
     telegram_configs:
       - bot_token_file: /etc/alertmanager/telegram_bot_token
