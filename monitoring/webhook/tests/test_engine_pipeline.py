@@ -845,6 +845,19 @@ class AnomalyTests(unittest.TestCase):
         rig.send(alert("HostDown", "fp-x", at(0), severity="critical", host="other-vm", moni_state="down"))
         self.assertEqual([i["root_cause"] for i in rig.incidents()], ["alert:fp-x"])
 
+    def test_resolved_card_keeps_its_alert_list(self):
+        """Lab 07/12, incidents #21 and #22: the RESOLVED edit lost the "Cảnh báo:" line."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(high_cpu("fp-cpu", at(0)))
+        rig.clock.advance(300)
+        rig.send(alert("HostHighCpu", "fp-cpu", at(0), status="resolved", ends=at(280),
+                       host="workload-vm2", job="node", moni_state="anomaly"))
+        rig.clock.advance(5)
+        rig.engine.tick()
+        final = rig.tg.of("edit")[-1][2]
+        self.assertIn("[RESOLVED]", final)
+        self.assertIn("Cảnh báo: HostHighCpu@workload-vm2", final)
+
     def test_missing_state_label_still_means_down(self):
         """Backward compatible: rules without moni_state keep their outage meaning
         (tests/test_alert_rules.py makes every real rule declare one)."""
@@ -859,6 +872,47 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(rig.engine._obs, {"node-exporter": app.UNKNOWN})
         self.assertEqual([i["root_cause"] for i in rig.incidents()], ["node-exporter"])
         self.assertEqual(rig.incidents()[0]["blast_radius"]["impacted"], [])
+
+
+
+def dc_vm2_topology():
+    """workload-vm2 powered by the DC branch (SNMP/Redfish) before DC-01 is deployed."""
+    return dagmod.load_topology({"nodes": [
+        {"id": "ups-a", "kind": "ups"},
+        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
+        {"id": "dc01-srv01", "kind": "server", "depends_on": ["pdu-a"]},
+        {"id": "workload-vm2", "kind": "vm", "depends_on": ["dc01-srv01"]},
+        {"id": "node-exporter", "kind": "exporter", "depends_on": ["workload-vm2"]},
+    ]})
+
+
+class ActiveSourceTests(unittest.TestCase):
+    """ENG-05 (lab 07/12, incident #22): never wait for a source nothing scrapes."""
+
+    def run_exporter_down(self, active):
+        rig = Rig(self, dag=dc_vm2_topology())
+        rig.engine.active_sources = active
+        rig.send(alert("Watchdog", "wd", at(0), severity="none"))
+        rig.send(alert("ExporterDown", "fp-exp", at(30), host="workload-vm2", job="node",
+                       node="node-exporter", moni_state="unknown"))
+        for _ in range(10):
+            rig.clock.advance(5)
+            rig.engine.tick()
+        return rig.incidents()[0]
+
+    def test_undeployed_oob_source_is_not_waited_for(self):
+        incident = self.run_exporter_down({"prometheus"})
+        self.assertIsNotNone(incident["root_locked_at"], "locks within the 30 s Prometheus lag")
+        self.assertFalse(incident["stabilized_by_timeout"])
+
+    def test_deployed_but_silent_oob_source_is_still_waited_for(self):
+        incident = self.run_exporter_down({"prometheus", "oob"})
+        self.assertIsNone(incident["root_locked_at"], "spec 3.2: a silent source holds the lock until T_max")
+
+    def test_engine_sources_from_environment(self):
+        with mock.patch.dict("os.environ", {"ENGINE_SOURCES": "prometheus, oob, bogus"}, clear=False):
+            engine = app.Engine.from_env(str(pathlib.Path(tempfile.mkdtemp()) / "h.db"))
+        self.assertEqual(engine.active_sources, {"prometheus", "oob"})
 
 
 if __name__ == "__main__":

@@ -330,7 +330,8 @@ def _alert_name(ep: dict) -> str:
 class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None, failopen=None,
                  sentinel=None, forecaster=None, flap=None, watermarks=None,
-                 metrics=None, async_heartbeat=True, recovery_grace=RECOVERY_GRACE):
+                 metrics=None, async_heartbeat=True, recovery_grace=RECOVERY_GRACE,
+                 active_sources=None):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
@@ -348,6 +349,13 @@ class Engine:
         self.metrics = metrics or METRICS
         self.async_heartbeat = async_heartbeat
         self.recovery_grace = float(recovery_grace)
+        # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
+        # topology that nothing scrapes yet (oob before DC-01, azure before
+        # CLD-03) never reports, so a watermark waiting for it could only end
+        # by timeout. It is left out of S(I) until it is deployed.
+        # None (tests, library use) keeps every source of the spec.
+        self.active_sources = (set(DEFAULT_LAGS) if active_sources is None
+                               else set(active_sources) | {PROMETHEUS})
         self.reconciler = None
 
         self._lock = threading.RLock()
@@ -396,8 +404,14 @@ class Engine:
             token_file=os.environ.get("SENTINEL_TOKEN_FILE") or None,
         )
         prometheus = os.environ.get("PROMETHEUS_URL", "")
+        active = {s.strip() for s in os.environ.get("ENGINE_SOURCES", PROMETHEUS).split(",") if s.strip()}
+        unknown = active - set(DEFAULT_LAGS)
+        if unknown:
+            log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
+        log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier, failopen=failopen,
-                     sentinel=sentinel, forecaster=TtlForecaster(prometheus), metrics=metrics)
+                     sentinel=sentinel, forecaster=TtlForecaster(prometheus), metrics=metrics,
+                     active_sources=active & set(DEFAULT_LAGS))
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
                                        prometheus_url=prometheus)
@@ -851,6 +865,7 @@ class Engine:
                 root_node=root if root in self.dag.nodes else None, t0=inc["t0"],
                 status="resolved", severity=inc["severity"] or "warning",
                 blast_radius=inc["blast_radius"] or {},
+                alerts=sorted({_alert_name(ep) for ep in store.linked_episodes(conn, inc["id"])}),
                 root_locked=inc["root_locked_at"] is not None,
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
@@ -956,6 +971,8 @@ class Engine:
             root = inc["root_cause"]
             if root in self.dag.nodes:
                 clock = IncidentClock.for_root(self.dag, root, t0, self.watermarks)
+                clock.sources = (clock.sources & self.active_sources) or {PROMETHEUS}
+                clock._timeout = min(MAX_TIMEOUT, 2 * max(self.watermarks.lag(s) for s in clock.sources))
             else:
                 lag = self.watermarks.lag(PROMETHEUS)
                 clock = IncidentClock(t0=t0, sources={PROMETHEUS}, _timeout=min(MAX_TIMEOUT, 2 * lag))

@@ -445,6 +445,16 @@ def firing_episodes(conn) -> list[dict]:
     return out
 
 
+def linked_episodes(conn, incident_id) -> list[dict]:
+    """Name fields of every episode linked to an incident, for its card."""
+    rows = _run(conn,
+                "SELECT e.alertname, e.host, e.service FROM incident_episodes ie"
+                " JOIN episodes e ON e.id = ie.episode_id WHERE ie.incident_id = ?"
+                " ORDER BY e.starts_at, e.id",
+                (incident_id,), fetch="all")
+    return [{"alertname": r[0], "host": r[1], "service": r[2]} for r in rows]
+
+
 def open_incidents(conn) -> list[dict]:
     rows = _run(conn, "SELECT id FROM incidents WHERE status = 'open' ORDER BY id", fetch="all")
     return [get_incident(conn, int(r[0])) for r in rows]

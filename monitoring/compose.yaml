@@ -97,10 +97,17 @@ services:
     cpus: "0.25"
     ports:
       - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    # TELEGRAM_CHAT_ID comes from .env: Alertmanager 0.28 cannot read chat_id from
+    # the environment or a file, so the placeholder chat_id of the committed
+    # alertmanager.yml is replaced at start into /tmp (no hand edit on VM1, no
+    # git stash before each pull). Without TELEGRAM_CHAT_ID the placeholder stays.
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
-      - --storage.path=/alertmanager
-      - --cluster.listen-address=
+      - >-
+        sed 's/chat_id: -1000000000000$$/chat_id: ${TELEGRAM_CHAT_ID:--1000000000000}/'
+        /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml &&
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml
+        --storage.path=/alertmanager --cluster.listen-address=
     volumes:
       # alertmanager.yml plus the gitignored secret files telegram_bot_token
       # and sentinel_token (see docs/setup.md).
@@ -128,6 +135,8 @@ services:
       SENTINEL_URL: ${SENTINEL_URL:-}
       SENTINEL_TAILSCALE_URL: ${SENTINEL_TAILSCALE_URL:-}
       SENTINEL_TOKEN_FILE: ${SENTINEL_TOKEN_FILE:-}
+      # Telemetry sources the watermark waits for: add oob with DC-01, azure with CLD-03.
+      ENGINE_SOURCES: ${ENGINE_SOURCES:-prometheus}
     volumes:
       - webhook-data:/data
       - type: bind
