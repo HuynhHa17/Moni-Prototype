@@ -1,12 +1,71 @@
+# Alertmanager as pure transport (spec v12, sections 2 and 4): no grouping,
+# no delay, no inhibition. The Correlation Engine does all the grouping.
+#
+# Secrets are read from files next to this one, mounted at /etc/alertmanager
+# (gitignored, never committed):
+#   telegram_bot_token  Telegram bot token for the bypass route
+#   sentinel_token      Bearer token of Azure Sentinel
 route:
-  receiver: history-webhook
-  group_by: ['alertname', 'host', 'environment']
-  group_wait: 30s
-  group_interval: 2m
-  repeat_interval: 15m
+  receiver: engine
+  group_by: ['...']          # one notification per alert: the Engine groups
+  group_wait: 0s
+  group_interval: 30s
+  repeat_interval: 5m        # resend every 5 minutes so the Engine can resync
+  routes:
+    # Two explicit Watchdog routes: without "continue" on the first one,
+    # Alertmanager stops after Sentinel and the Engine never sees Watchdog.
+    - matchers:
+        - alertname="Watchdog"
+      receiver: sentinel
+      group_wait: 0s
+      repeat_interval: 1m
+      continue: true
+    - matchers:
+        - alertname="Watchdog"
+      receiver: engine
+      group_wait: 0s
+      repeat_interval: 1m
+    # Bypass: alerts about the Engine itself must not depend on the Engine.
+    - matchers:
+        - alertname=~"EngineDown|EngineLagging|EngineFailOpen"
+      receiver: telegram-direct
+      group_wait: 0s
+      repeat_interval: 5m
 
 receivers:
-  - name: history-webhook
+  - name: engine
     webhook_configs:
       - url: http://webhook:8080/alerts
         send_resolved: true
+
+  # Heartbeat stage=am on both paths. Replace the two hosts with the Tailscale
+  # IP and the public DNS name of the Sentinel VM (PR 4).
+  - name: sentinel
+    webhook_configs:
+      - url: http://sentinel-tailscale.invalid:9095/heartbeat?path=tailscale&stage=am
+        send_resolved: false
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/sentinel_token
+      - url: https://sentinel-public.invalid/heartbeat?path=public&stage=am
+        send_resolved: false
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/sentinel_token
+
+  # Replace chat_id with TELEGRAM_CHAT_ID of .env (Alertmanager cannot read it
+  # from the environment). Must be the same chat as the Engine's cards.
+  - name: telegram-direct
+    telegram_configs:
+      - bot_token_file: /etc/alertmanager/telegram_bot_token
+        chat_id: -1000000000000
+        parse_mode: ''
+        send_resolved: true
+        message: |-
+          {{ range .Alerts }}[{{ .Status | toUpper }}] {{ .Labels.alertname }} ({{ .Labels.severity }})
+          {{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          Xử lý: {{ .Annotations.action }}
+          {{ end }}

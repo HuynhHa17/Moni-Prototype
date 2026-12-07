@@ -102,7 +102,9 @@ services:
       - --storage.path=/alertmanager
       - --cluster.listen-address=
     volumes:
-      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # alertmanager.yml plus the gitignored secret files telegram_bot_token
+      # and sentinel_token (see docs/setup.md).
+      - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
 
   webhook:

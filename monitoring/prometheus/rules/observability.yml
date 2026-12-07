@@ -2,7 +2,7 @@ groups:
   - name: monitoring_coverage
     rules:
       - alert: ExporterDown
-        expr: up{job=~"node|cadvisor|podinfo|blackbox-exporter|webhook"} == 0
+        expr: up{job=~"node|cadvisor|podinfo|blackbox-exporter"} == 0
         for: 1m
         labels:
           severity: warning
@@ -86,3 +86,54 @@ groups:
           action: "Kiểm tra số lượng series (TSDB Status), các label có cardinality cao hoặc tăng dung lượng trần nếu đĩa VM1 còn đủ."
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheustsdbnearcap"
+
+  # Self-monitoring of the Correlation Engine (spec v12, sections 2 and 3.2).
+  # Alertmanager routes these three straight to Telegram (telegram-direct),
+  # so they still reach on-call when the Engine itself is broken.
+  - name: engine_self_health
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Watchdog: nhịp tim của chuỗi Prometheus → Alertmanager → Engine/Sentinel"
+          description: "Cảnh báo này luôn firing có chủ đích. Alertmanager gửi nó mỗi phút tới Sentinel (stage=am) và Engine; Engine chuyển tiếp lên Sentinel (stage=engine) và cập nhật engine_last_processed_timestamp_seconds. Mất nhịp này mới là sự cố."
+          action: "Không cần xử lý khi nhận được. Nếu Sentinel báo mất nhịp, kiểm tra Prometheus, Alertmanager và route Watchdog trong alertmanager.yml."
+          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#watchdog"
+
+      - alert: EngineDown
+        expr: up{job="webhook"} == 0 or absent(up{job="webhook"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Correlation Engine (webhook) không được Prometheus thu thập"
+          description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
+          action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
+          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#enginedown"
+
+      - alert: EngineLagging
+        expr: (time() - engine_last_processed_timestamp_seconds) > 300 and up{job="webhook"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Correlation Engine còn sống nhưng không xử lý Watchdog quá 5 phút"
+          description: "Tiến trình webhook vẫn trả /metrics nhưng đã {{ $value | printf \"%.0f\" }} giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
+          action: "Xem logs webhook trên VM1; kiểm tra route Watchdog thứ hai (receiver engine) trong alertmanager.yml và AlertmanagerNotificationFailed. Nếu Engine treo, khởi động lại webhook."
+          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#enginelagging"
+
+      - alert: EngineFailOpen
+        expr: increase(moni_engine_failopen_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Engine chuyển sang Fail-Open ở bước {{ $labels.stage }}"
+          description: "{{ if eq $labels.stage \"ingest\" }}Engine không ghi được PostgreSQL — kiểm tra container postgres.{{ else if eq $labels.stage \"correlator\" }}Engine lỗi ở bước tương quan (đọc/ghi incidents trong PostgreSQL hoặc lỗi xử lý) — xem log webhook.{{ else if eq $labels.stage \"flap\" }}Engine không cập nhật được cờ flapping trong PostgreSQL — kiểm tra container postgres.{{ else if eq $labels.stage \"notifier\" }}Engine không lưu được thẻ Telegram vào bảng notifications của PostgreSQL — kiểm tra container postgres.{{ else }}Engine chuyển Fail-Open ở bước {{ $labels.stage }}.{{ end }} Cảnh báo vẫn tới Telegram dưới dạng tin thô [FAIL-OPEN] và được ghi vào failopen.wal."
+          action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps postgres webhook và logs --tail=100 webhook. Khi PostgreSQL hoạt động lại, Engine tự phát lại failopen.wal và sửa tin [FAIL-OPEN] thành thẻ sự cố."
+          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#enginefailopen"

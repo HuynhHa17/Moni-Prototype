@@ -9,6 +9,8 @@ venv/
 .env.*
 !.env.example
 inventory.yml
+monitoring/alertmanager/telegram_bot_token
+monitoring/alertmanager/sentinel_token
 
 # Runtime data
 *.db

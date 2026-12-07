@@ -81,7 +81,7 @@ flowchart LR
   - `monitoring/alertmanager/alertmanager.yml` & `.github/workflows/ci.yml`:
     - Cấu hình Pure-Transport (`group_by: ['...']`, `group_wait: 0s`, `repeat_interval: 5m`), 2 route `Watchdog` tường minh và route đi vòng `EngineDown|EngineLagging|EngineFailOpen -> telegram-direct`.
     - Khai báo đủ 3 receivers: `engine` (`send_resolved: true`), `sentinel` (`credentials_file`), và **`telegram-direct` dùng `bot_token_file: /etc/alertmanager/telegram_bot_token`** (không lộ token trong Git). Trong `.github/workflows/ci.yml`, thêm bước tạo sẵn file token giả (`telegram_bot_token` và `sentinel_token`) vào thư mục tạm mount vào container trước khi chạy `amtool check-config`.
-  - `monitoring/prometheus/rules/observability.yml` & `host.yml`:
+  - `monitoring/prometheus/rules/observability.yml` & `resources.yml`:
     - Đối chiếu thực tế `monitoring/prometheus/prometheus.yml` hiện đang đặt **`job_name: webhook`**: giữ nguyên nhãn `job="webhook"` (đồng thời tách `webhook` khỏi `ExporterDown` cũ vốn gửi ngược vào chính `webhook` đang chết!) để viết 3 rule đi thẳng đường vòng `telegram-direct`:
       1. **`EngineDown`:** `up{job="webhook"} == 0 or absent(up{job="webhook"})` *(bắt được cả trường hợp mất hẳn target khỏi scrape config)*.
       2. **`EngineLagging`:** `(time() - engine_last_processed_timestamp_seconds) > 300 and up{job="webhook"} == 1`.

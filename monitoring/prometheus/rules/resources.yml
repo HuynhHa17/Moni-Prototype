@@ -23,12 +23,28 @@ groups:
 
   - name: host_resources
     rules:
+      # Hysteresis (spec v12, section 4, layer 1): turns on above 85 %, and
+      # once firing stays on until CPU drops below 75 %, so a load hovering
+      # around 85 % does not open and close the alert over and over. The
+      # second branch only matches while this very alert is firing.
       - alert: HostHighCpu
         expr: |
           (
-            100 * (1 - avg by(job, instance, host, environment) (
-              rate(node_cpu_seconds_total{job="node", mode="idle"}[2m])
-            )) > 85
+            (
+              100 * (1 - avg by(job, instance, host, environment) (
+                rate(node_cpu_seconds_total{job="node", mode="idle"}[2m])
+              )) > 85
+            )
+            or
+            (
+              (
+                100 * (1 - avg by(job, instance, host, environment) (
+                  rate(node_cpu_seconds_total{job="node", mode="idle"}[2m])
+                )) > 75
+              )
+              and on(job, instance, host)
+              ALERTS{alertname="HostHighCpu", alertstate="firing"}
+            )
           )
           and on(job, instance, host) (up{job="node"} == 1)
         for: 3m
@@ -36,7 +52,7 @@ groups:
           severity: warning
         annotations:
           summary: "CPU trên {{ $labels.host }} vượt 85%"
-          description: "CPU dùng {{ $value | printf \"%.0f\" }}% (trung bình 2 phút), trên 85% liên tục ít nhất 3 phút. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
+          description: "CPU dùng {{ $value | printf \"%.0f\" }}% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
           action: "Trên {{ $labels.host }} chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
           dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#hosthighcpu"

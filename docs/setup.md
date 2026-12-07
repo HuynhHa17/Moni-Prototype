@@ -106,6 +106,42 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build
 sudo docker compose --env-file .env -f monitoring/compose.yaml ps
 ```
 
+### 4.1. Secret của Alertmanager (đường đi vòng và Sentinel)
+
+Alertmanager đọc token từ file trong thư mục `monitoring/alertmanager/`, được
+mount vào `/etc/alertmanager`. Hai file này đã nằm trong `.gitignore`, **không
+commit**:
+
+```bash
+# Token bot Telegram (cùng bot với TELEGRAM_BOT_TOKEN trong .env)
+install -m 600 /dev/null monitoring/alertmanager/telegram_bot_token
+nano monitoring/alertmanager/telegram_bot_token      # dán token, một dòng
+# Bearer token của Azure Sentinel (PR 4); tạm để chuỗi bất kỳ nếu chưa có Sentinel
+install -m 600 /dev/null monitoring/alertmanager/sentinel_token
+nano monitoring/alertmanager/sentinel_token
+# Container alertmanager chạy user nobody: cho phép nó đọc
+sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmanager/sentinel_token
+```
+
+Sửa thêm 2 chỗ trong `monitoring/alertmanager/alertmanager.yml` vì Alertmanager
+không đọc được biến môi trường:
+
+- `telegram-direct` → `chat_id`: thay `-1000000000000` bằng `TELEGRAM_CHAT_ID`
+  trong `.env`, để `EngineDown`, `EngineLagging` và `EngineFailOpen` vào cùng
+  nhóm với thẻ sự cố của Engine.
+- `sentinel` → hai URL `*.invalid`: thay bằng IP Tailscale và tên DNS public
+  của máy Sentinel khi có PR 4. Trước đó các route khác vẫn chạy bình thường,
+  nhưng heartbeat gửi lỗi mỗi phút nên `AlertmanagerNotificationFailed`
+  (`integration="webhook"`) sẽ firing cho tới khi có Sentinel thật.
+
+Sau khi sửa, kiểm tra rồi nạp lại:
+
+```bash
+sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
+  amtool check-config /etc/alertmanager/alertmanager.yml
+sudo docker compose --env-file .env -f monitoring/compose.yaml restart alertmanager
+```
+
 ---
 
 ## 5. Quy trình nâng cấp `VM1` từ bản cũ (M0/M1) lên M2a

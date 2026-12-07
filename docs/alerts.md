@@ -11,17 +11,26 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 | ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 15m | host, service, instance |
 | ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
 | ContainerHighMemory | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
-| HostHighCpu | warning | CPU host > 85% (trung bình 2 phút) | 3m | host, instance |
+| HostHighCpu | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
 | HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
-| ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter\|webhook"} == 0` | 1m | job, instance, host |
+| ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
 | ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
 | TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
 | PrometheusRuleEvaluationFailures | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
 | AlertmanagerNotificationFailed | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
 | PrometheusTSDBNearCap | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
+| Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
+| EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
+| EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
+| EngineFailOpen | critical | `increase(moni_engine_failopen_total[5m]) > 0` | – | stage |
+
+Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
+`inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi Sentinel
+(`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpen` đi
+vòng thẳng Telegram (`telegram-direct`) để không phụ thuộc chính Engine.
 
 ## Cách đọc một cảnh báo
 
@@ -111,11 +120,13 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 ## HostHighCpu
 
 - **Quan sát:** CPU toàn host trên 85% liên tục 3 phút; giá trị nằm trong
-  `description`.
+  `description`. Rule dùng Hysteresis 2 ngưỡng: đã firing thì vẫn giữ khi CPU
+  dao động 75–85%, nên tải lơ lửng quanh 85% không bật/tắt liên tục.
 - **Kiểm tra đầu tiên:** `top` hoặc `ps -eo pid,comm,%cpu --sort=-%cpu | head`
   trên host; đối chiếu panel HTTP cùng khoảng thời gian.
 - **Không kết luận:** dịch vụ lỗi hoặc chậm nếu probe HTTP vẫn đạt.
-- **Hết cảnh báo:** khi trung bình 2 phút xuống dưới 85% với `up = 1`.
+- **Hết cảnh báo:** khi trung bình 2 phút xuống dưới **75%** (không phải 85%),
+  hoặc khi mất `up = 1`.
 
 ## FilesystemAlmostFull
 
@@ -131,6 +142,8 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 
 - **Quan sát:** Prometheus không scrape được exporter (`up = 0`) liên tục
   1 phút. Số liệu của target ngừng cập nhật; trạng thái là chưa xác định.
+  Job `webhook` không nằm ở đây: cảnh báo về nó gửi qua chính webhook sẽ không
+  tới nơi, nên Engine có `EngineDown` đi vòng riêng.
 - **Kiểm tra đầu tiên:** container exporter còn chạy không, cổng trong nhãn
   `instance`, đường mạng từ VM1; panel "Thu thập" trên dashboard Host.
 - **Không kết luận:** host đã tắt (cần HostDown, HST-01) hoặc dịch vụ vẫn ổn.
@@ -214,3 +227,54 @@ Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-0
 - **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `podinfo` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
 - **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
 - **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
+
+## Watchdog
+
+- **Quan sát:** luôn firing có chủ đích (`vector(1)`). Alertmanager gửi mỗi
+  phút tới Sentinel (`stage=am`, 2 đường `tailscale` và `public`) và tới
+  Engine; Engine chuyển tiếp lên Sentinel (`stage=engine`) và đẩy
+  `engine_last_processed_timestamp_seconds`.
+- **Kiểm tra đầu tiên:** không cần xử lý khi thấy nó. Sự cố là khi **mất** nhịp:
+  Sentinel báo theo bảng 9 dòng, còn phía VM1 có `EngineLagging`.
+- **Không kết luận:** hệ thống khỏe chỉ vì Watchdog đang firing.
+- **Hết cảnh báo:** không bao giờ; nếu nó tắt thì Prometheus hoặc rule đã hỏng.
+
+## EngineDown
+
+- **Quan sát:** Prometheus không scrape được webhook (`up{job="webhook"} == 0`)
+  hoặc target biến mất (`absent`), liên tục 1 phút. Đi thẳng Telegram qua
+  `telegram-direct`.
+- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps webhook`
+  và `logs --tail=100 webhook` trên VM1; `/health` của webhook; scrape job
+  `webhook` trong `prometheus.yml`.
+- **Không kết luận:** không có sự cố hạ tầng nào khác; trong lúc Engine chết
+  thì cảnh báo không được tương quan và không có thẻ mới. Khi Engine khởi động
+  lại, Reconciler tự gọi `GET /api/v2/alerts` để bù cảnh báo bỏ lỡ.
+- **Hết cảnh báo:** khi scrape webhook thành công trở lại.
+
+## EngineLagging
+
+- **Quan sát:** webhook vẫn trả `/metrics` (`up == 1`) nhưng hơn 5 phút không
+  có Watchdog nào đi qua Engine; `description` ghi số giây.
+- **Kiểm tra đầu tiên:** log webhook (Engine treo?); route Watchdog thứ hai
+  (receiver `engine`) trong `alertmanager.yml`; `AlertmanagerNotificationFailed`.
+- **Không kết luận:** Engine đã chết (đó là EngineDown) hay Alertmanager hỏng
+  hẳn; cần xem cả hai phía.
+- **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
+
+## EngineFailOpen
+
+- **Quan sát:** trong 5 phút gần nhất Engine phải chạy đường thoát khẩn
+  Fail-Open (không chạm PostgreSQL). Nhãn `stage` cho biết bước lỗi:
+  - `ingest`: Engine không ghi được PostgreSQL — kiểm tra container `postgres`;
+  - `correlator`: lỗi khi đọc/ghi `incidents` hoặc lỗi xử lý — xem log webhook;
+  - `flap`: không cập nhật được cờ `flapping` trong PostgreSQL;
+  - `notifier`: không lưu được thẻ Telegram vào bảng `notifications`.
+- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps postgres webhook`,
+  log webhook (dòng `chuyển sang Fail-Open: <lý do>`), dung lượng đĩa của volume
+  PostgreSQL.
+- **Không kết luận:** cảnh báo bị mất: Fail-Open vẫn gửi tin thô `[FAIL-OPEN]`
+  ra Telegram và ghi `failopen.wal`. Lỗi Telegram không gây Fail-Open.
+- **Hết cảnh báo:** sau 5 phút không còn lượt Fail-Open mới. Khi PostgreSQL
+  sống lại, Engine phát lại `failopen.wal` và sửa chính tin `[FAIL-OPEN]` thành
+  thẻ sự cố (không gửi tin mới).

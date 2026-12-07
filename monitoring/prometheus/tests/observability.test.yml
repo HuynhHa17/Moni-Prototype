@@ -167,3 +167,120 @@ tests:
               action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
               dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
+
+  # Engine self-monitoring (spec v12): webhook left ExporterDown for EngineDown.
+  - name: Watchdog always fires and a stopped webhook is EngineDown, not ExporterDown
+    interval: 15s
+    input_series:
+      - series: 'up{job="webhook",instance="webhook:8080",host="monitoring-vm1"}'
+        values: '1x4 0x12'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="Watchdog",alertstate="firing"}'
+        eval_time: 1m
+        exp_samples:
+          - labels: 'ALERTS{alertname="Watchdog",alertstate="firing",severity="none"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ExporterDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: EngineDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: EngineDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: webhook
+              instance: webhook:8080
+              host: monitoring-vm1
+            exp_annotations:
+              summary: "Correlation Engine (webhook) không được Prometheus thu thập"
+              description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
+              action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
+              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginedown"
+
+  - name: Webhook missing from service discovery is EngineDown through absent()
+    interval: 15s
+    input_series:
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EngineDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: webhook
+            exp_annotations:
+              summary: "Correlation Engine (webhook) không được Prometheus thu thập"
+              description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
+              action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
+              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginedown"
+
+  - name: Engine alive but no Watchdog for over 5 minutes is EngineLagging
+    interval: 15s
+    input_series:
+      # Stuck: the last Watchdog went through at t = 0.
+      - series: 'engine_last_processed_timestamp_seconds{job="webhook",instance="webhook:8080"}'
+        values: '0x40'
+      - series: 'up{job="webhook",instance="webhook:8080"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: EngineLagging
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: EngineLagging
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: webhook
+              instance: webhook:8080
+            exp_annotations:
+              summary: "Correlation Engine còn sống nhưng không xử lý Watchdog quá 5 phút"
+              description: "Tiến trình webhook vẫn trả /metrics nhưng đã 480 giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
+              action: "Xem logs webhook trên VM1; kiểm tra route Watchdog thứ hai (receiver engine) trong alertmanager.yml và AlertmanagerNotificationFailed. Nếu Engine treo, khởi động lại webhook."
+              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginelagging"
+
+  - name: Watchdog flowing every minute keeps EngineLagging quiet
+    interval: 1m
+    input_series:
+      - series: 'engine_last_processed_timestamp_seconds{job="webhook",instance="webhook:8080"}'
+        values: '0+60x20'
+      - series: 'up{job="webhook",instance="webhook:8080"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: EngineLagging
+        exp_alerts: []
+
+  - name: EngineFailOpen names the failing stage
+    interval: 15s
+    input_series:
+      - series: 'moni_engine_failopen_total{job="webhook",instance="webhook:8080",stage="ingest"}'
+        values: '0x4 1x20'
+      - series: 'moni_engine_failopen_total{job="webhook",instance="webhook:8080",stage="notifier"}'
+        values: '0x24'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: EngineFailOpen
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: EngineFailOpen
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: webhook
+              instance: webhook:8080
+              stage: ingest
+            exp_annotations:
+              summary: "Engine chuyển sang Fail-Open ở bước ingest"
+              description: "Engine không ghi được PostgreSQL — kiểm tra container postgres. Cảnh báo vẫn tới Telegram dưới dạng tin thô [FAIL-OPEN] và được ghi vào failopen.wal."
+              action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps postgres webhook và logs --tail=100 webhook. Khi PostgreSQL hoạt động lại, Engine tự phát lại failopen.wal và sửa tin [FAIL-OPEN] thành thẻ sự cố."
+              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginefailopen"
