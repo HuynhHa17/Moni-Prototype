@@ -30,10 +30,67 @@ tests:
               environment: lab
             exp_annotations:
               summary: "CPU trên alpha vượt 85%"
-              description: "CPU dùng 95% (trung bình 2 phút), trên 85% liên tục ít nhất 3 phút. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
+              description: "CPU dùng 95% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
               action: "Trên alpha chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
               dashboard: "/d/moni-vm2/?var-host=alpha"
               runbook: "docs/alerts.md#hosthighcpu"
+
+  # Hysteresis: 95 % (6 min) -> 80 % (6 min) -> 70 %. A single 85 % threshold
+  # would resolve at 80 %; with hysteresis it stays firing until < 75 %.
+  - name: High CPU stays firing between 75 and 85 percent and clears below 75
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+0.75x24 21+3x24 97.5+4.5x60'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x110'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 5m
+        exp_samples:
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+            value: 1
+      - expr: 'node:cpu_usage_ratio:rate2m'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+            value: 0.8
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+            value: 1
+      - expr: 'ALERTS{alertname="HostHighCpu"}'
+        eval_time: 16m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostHighCpu
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: alpha:9100
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "CPU trên alpha vượt 85%"
+              description: "CPU dùng 80% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
+              action: "Trên alpha chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
+              dashboard: "/d/moni-vm2/?var-host=alpha"
+              runbook: "docs/alerts.md#hosthighcpu"
+
+  - name: Hovering between 75 and 85 percent never turns the alert on
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+3x80'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x80'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu"}'
+        eval_time: 15m
+        exp_samples: []
 
   - name: Short CPU spike does not fire
     interval: 15s

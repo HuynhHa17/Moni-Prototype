@@ -47,10 +47,29 @@ jobs:
             -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
             prom/prometheus:v3.5.0 \
             -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
+      - name: Create placeholder secret files for Alertmanager
+        run: |
+          # Real tokens live only on VM1 (gitignored); CI needs the files to exist.
+          printf '000000000:ci-placeholder-telegram-token\n' > monitoring/alertmanager/telegram_bot_token
+          printf 'ci-placeholder-sentinel-token\n' > monitoring/alertmanager/sentinel_token
       - name: Validate Alertmanager config with amtool
         run: |
           docker run --rm --entrypoint amtool \
             -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
             prom/alertmanager:v0.28.1 \
             check-config /etc/alertmanager/alertmanager.yml
+      - name: Verify Alertmanager routing (Watchdog on both routes, Engine bypass)
+        run: |
+          route() {
+            docker run --rm --entrypoint amtool \
+              -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+              prom/alertmanager:v0.28.1 \
+              config routes test --config.file=/etc/alertmanager/alertmanager.yml \
+              --verify.receivers="$1" "${@:2}"
+          }
+          route sentinel,engine alertname=Watchdog
+          route telegram-direct alertname=EngineDown
+          route telegram-direct alertname=EngineLagging
+          route telegram-direct alertname=EngineFailOpen stage=ingest
+          route engine alertname=ServiceHttpDown host=workload-vm2
 
