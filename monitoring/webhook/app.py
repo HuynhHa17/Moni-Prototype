@@ -865,6 +865,7 @@ class Engine:
                 root_node=root if root in self.dag.nodes else None, t0=inc["t0"],
                 status="resolved", severity=inc["severity"] or "warning",
                 blast_radius=inc["blast_radius"] or {},
+                alerts=sorted({_alert_name(ep) for ep in store.linked_episodes(conn, inc["id"])}),
                 root_locked=inc["root_locked_at"] is not None,
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],

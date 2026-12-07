@@ -845,6 +845,19 @@ class AnomalyTests(unittest.TestCase):
         rig.send(alert("HostDown", "fp-x", at(0), severity="critical", host="other-vm", moni_state="down"))
         self.assertEqual([i["root_cause"] for i in rig.incidents()], ["alert:fp-x"])
 
+    def test_resolved_card_keeps_its_alert_list(self):
+        """Lab 07/12, incidents #21 and #22: the RESOLVED edit lost the "Cảnh báo:" line."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(high_cpu("fp-cpu", at(0)))
+        rig.clock.advance(300)
+        rig.send(alert("HostHighCpu", "fp-cpu", at(0), status="resolved", ends=at(280),
+                       host="workload-vm2", job="node", moni_state="anomaly"))
+        rig.clock.advance(5)
+        rig.engine.tick()
+        final = rig.tg.of("edit")[-1][2]
+        self.assertIn("[RESOLVED]", final)
+        self.assertIn("Cảnh báo: HostHighCpu@workload-vm2", final)
+
     def test_missing_state_label_still_means_down(self):
         """Backward compatible: rules without moni_state keep their outage meaning
         (tests/test_alert_rules.py makes every real rule declare one)."""
