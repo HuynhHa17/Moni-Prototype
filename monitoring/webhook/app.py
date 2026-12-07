@@ -226,6 +226,13 @@ STATE_LABEL = "moni_state"   # down (default) | buffering | unknown
 NODE_LABELS = ("node", "service", "container_label_com_docker_compose_service", "host")
 SEVERITY_ORDER = ("info", "warning", "critical")
 _FAILOPEN_STAGES = ("ingest", "correlator", "flap", "notifier")
+# Alerts about the Engine itself: Alertmanager sends them straight to Telegram
+# (telegram-direct). They never become incident cards.
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpen"})
+# Recovery stagger: when a root recovers, its former symptoms may still fire
+# until Prometheus' next scrape/evaluation. They get this long before they may
+# open an incident of their own (no 4-second ghost cards).
+RECOVERY_GRACE = 30.0
 
 
 @dataclass
@@ -312,7 +319,7 @@ def _alert_name(ep: dict) -> str:
 class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None, failopen=None,
                  sentinel=None, forecaster=None, flap=None, watermarks=None,
-                 metrics=None, async_heartbeat=True):
+                 metrics=None, async_heartbeat=True, recovery_grace=RECOVERY_GRACE):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
@@ -329,6 +336,7 @@ class Engine:
         self.watermarks = watermarks or Watermarks(lags)
         self.metrics = metrics or METRICS
         self.async_heartbeat = async_heartbeat
+        self.recovery_grace = float(recovery_grace)
         self.reconciler = None
 
         self._lock = threading.RLock()
@@ -338,6 +346,7 @@ class Engine:
         self._card_of_key: dict[tuple, str] = {}     # (fingerprint, starts_at) -> message_id
         self._last_incident_of_root: dict[str, int] = {}
         self._merged_messages: set[str] = set()      # Fail-Open messages already turned into "↪"
+        self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
         self._dag_saved = False
         self._obs: dict = {}
         self.failopen_active = False
@@ -418,6 +427,8 @@ class Engine:
             if alert["alertname"] == WATCHDOG:
                 outcomes[index] = "watchdog"
                 watchdogs.append(alert)
+            elif alert["alertname"] in BYPASS_ALERTS:
+                outcomes[index] = "bypass"  # telegram-direct's job, not an incident
             else:
                 work.append((index, alert))
         if watchdogs:
@@ -644,7 +655,9 @@ class Engine:
     def _correlate(self, conn, now):
         self._ensure_dag(conn)
         stamp = format_time(now)
-        episodes = store.firing_episodes(conn)
+        # Engine* episodes stored before the bypass filter existed are not incidents:
+        # leaving them out lets their stale cards resolve.
+        episodes = [ep for ep in store.firing_episodes(conn) if ep["alertname"] not in BYPASS_ALERTS]
         by_node: dict[str, list] = {}
         standalone = []
         for ep in episodes:
@@ -665,6 +678,16 @@ class Engine:
         views: dict[int, IncidentView] = {}
         created: set[int] = set()
         claimed: set[int] = set()
+
+        # Recovery stagger. Done before the roots are opened: in this very round
+        # a recovered root's symptoms already look like roots of their own.
+        self._grace = {ep_id: until for ep_id, until in self._grace.items() if until > now}
+        for inc in open_incs.values():
+            if inc["root_cause"] in obs and obs[inc["root_cause"]] != UP:
+                continue  # root still abnormal
+            for ep_id, role in store.episodes_of_incident(conn, inc["id"]):
+                if role == "symptom":
+                    self._grace.setdefault(ep_id, now + self.recovery_grace)
 
         def build(inc_id, root, node, eps_root, symptoms, radius, t0):
             inc = store.get_incident(conn, inc_id)
@@ -692,6 +715,12 @@ class Engine:
             return view
 
         for root in roots:
+            eps_waiting = by_node.get(root, [])
+            if (root not in by_root and eps_waiting
+                    and all(self._grace.get(ep["id"], 0.0) > now for ep in eps_waiting)):
+                log.info("%s: triệu chứng của gốc vừa khôi phục, chờ ân hạn %.0fs trước khi mở sự cố riêng",
+                         root, max(self._grace[ep["id"]] for ep in eps_waiting) - now)
+                continue
             impact = attribution.incident(root)
             radius = {k: v for k, v in impact.items() if k != "root_cause"}
             affected = {n for n, _ in attribution.impact[root]}
@@ -783,7 +812,7 @@ class Engine:
                 if view.status != "open":
                     continue
                 view.ttl = {n: format_ttl(verdicts[n].ttl) for n in view.blast_radius.get("at_risk", [])}
-                if view.root_node in buffering:
+                if view.root_node in buffering and self.dag.nodes[view.root_node].ttl_query:
                     view.root_ttl = format_ttl(ttl_obs[view.root_node].ttl)
         except Exception as exc:
             log.warning("TTL Forecaster bỏ qua vòng này (TTL = ?): %s", exc)

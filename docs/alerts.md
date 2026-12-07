@@ -32,6 +32,13 @@ Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 (`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpen` đi
 vòng thẳng Telegram (`telegram-direct`) để không phụ thuộc chính Engine.
 
+Nhãn `moni_state` cho Engine biết cảnh báo nói gì về đỉnh trong sơ đồ phụ
+thuộc. Không gắn thì mặc định là `down` (đỉnh sập, con cháu IMPACTED). Năm rule
+ngưỡng tài nguyên (`HostHighCpu`, `HostHighMemory`, `FilesystemAlmostFull`,
+`FilesystemInodesAlmostFull`, `ContainerHighMemory`) gắn `moni_state: buffering`:
+máy vẫn phục vụ nhưng đang chịu áp lực, nên thẻ sự cố liệt kê các dịch vụ phụ
+thuộc ở dòng `AT_RISK` thay vì `IMPACTED`.
+
 ## Cách đọc một cảnh báo
 
 - **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Webhook lưu

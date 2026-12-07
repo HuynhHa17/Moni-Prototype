@@ -549,6 +549,89 @@ class ServiceNodeTests(unittest.TestCase):
         self.assertEqual(dagmod.load_json(dag.to_json()).resolve("nginx"), "moni-nginx")
 
 
+class LabTuningTests(unittest.TestCase):
+    """Findings of the 2-VM lab run: cards #14/#15, #16 and #17."""
+
+    def test_bypass_alerts_never_become_cards(self):
+        rig = Rig(self, dag=vm2_topology())
+        engine_down = alert("EngineFailOpen", "fp-eng", at(0), severity="critical", stage="ingest")
+        outcomes, code = rig.send(engine_down)
+        self.assertEqual((outcomes, code), (["bypass"], 200))
+        self.assertEqual(rig.incidents(), [])
+        self.assertEqual(rig.tg.calls, [])
+
+    def test_catch_up_skips_engine_self_alerts(self):
+        rig = Rig(self, dag=vm2_topology())
+        am = [{"fingerprint": f"fp-{name}", "startsAt": at(0), "annotations": {},
+               "labels": {"alertname": name, "severity": "critical", "job": "webhook"}}
+              for name in ("EngineDown", "EngineLagging", "EngineFailOpen")]
+        am.append({"fingerprint": "fp-nginx", "startsAt": at(10), "annotations": {},
+                   "labels": {"alertname": "ServiceHttpDown", "severity": "critical",
+                              "host": "workload-vm2", "service": "moni-nginx"}})
+        rig.engine.reconciler = Reconciler(
+            rig.engine, app.normalize_alert, alertmanager_url="http://am:9093",
+            opener=lambda *_a, **_k: FakeResponse(json.dumps(am).encode()))
+        caught = rig.engine.reconciler.catch_up()
+        self.assertEqual([a["alertname"] for a in caught], ["ServiceHttpDown"])
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["moni-nginx"])
+
+    def test_engine_alerts_stored_before_the_filter_get_their_cards_resolved(self):
+        rig = Rig(self, dag=vm2_topology())
+        conn = store.connect(rig.db)
+        try:  # what an older Engine stored (cards #14, #15)
+            store.record_alerts(conn, "old", [alert("EngineLagging", "fp-lag", at(0), severity="critical")])
+            version = store.save_dag_snapshot(conn, rig.engine.dag.to_json())
+            stale = store.open_incident(conn, "alert:fp-lag", version, at(0))
+        finally:
+            conn.close()
+        rig.engine.tick()
+        self.assertEqual(rig.incident(stale)["status"], "resolved")
+
+    def test_recovered_root_gives_its_symptoms_a_grace_period(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)))
+        nginx = rig.incidents()[0]
+        rig.clock.advance(120)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        self.assertEqual(rig.incident(nginx["id"])["status"], "resolved")
+        self.assertEqual(len(rig.incidents()), 1, "podinfo waits: Prometheus has not re-scraped it yet")
+        rig.clock.advance(4)  # the next scrape clears podinfo (card #16 was this 4 s ghost)
+        rig.send(http_down("podinfo", "fp-podinfo", at(30)) | {"status": "resolved", "ends_at": at(154)})
+        rig.clock.advance(60)
+        rig.engine.tick()
+        self.assertEqual(len(rig.incidents()), 1)
+        self.assertEqual(len(rig.tg.of("send")), 1, "no ghost card")
+
+    def test_symptom_still_failing_after_the_grace_period_opens_its_own_incident(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)))
+        rig.clock.advance(120)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        rig.clock.advance(20)
+        rig.engine.tick()
+        self.assertEqual(len(rig.incidents()), 1, "still inside the 30 s grace")
+        rig.clock.advance(15)
+        rig.engine.tick()
+        incidents = rig.incidents()
+        self.assertEqual([(i["root_cause"], i["status"]) for i in incidents],
+                         [("moni-nginx", "resolved"), ("podinfo", "open")])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_resource_threshold_is_at_risk_not_impacted(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("HostHighCpu", "fp-cpu", at(0), host="workload-vm2", job="node",
+                       moni_state="buffering"))
+        incident = rig.incidents()[0]
+        self.assertEqual(incident["root_cause"], "workload-vm2")
+        self.assertEqual(incident["blast_radius"]["impacted"], [])
+        self.assertEqual(incident["blast_radius"]["at_risk"],
+                         ["cadvisor", "moni-nginx", "node-exporter", "podinfo"])
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("IMPACTED: —", text)
+        self.assertIn("AT_RISK: cadvisor (TTL = ?), moni-nginx (TTL = ?)", text)
+        self.assertNotIn("chạy dự phòng", text, "no UPS wording for a CPU alert")
+
+
 class ReconcilerTests(unittest.TestCase):
     def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)

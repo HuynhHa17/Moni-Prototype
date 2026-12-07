@@ -24,6 +24,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: buffering
               job: node
               instance: alpha:9100
               host: alpha
@@ -48,7 +49,7 @@ tests:
       - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
         eval_time: 5m
         exp_samples:
-          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="buffering",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
             value: 1
       - expr: 'node:cpu_usage_ratio:rate2m'
         eval_time: 10m
@@ -58,7 +59,7 @@ tests:
       - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
         eval_time: 10m
         exp_samples:
-          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="buffering",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
             value: 1
       - expr: 'ALERTS{alertname="HostHighCpu"}'
         eval_time: 16m
@@ -69,6 +70,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: buffering
               job: node
               instance: alpha:9100
               host: alpha
@@ -174,6 +176,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: buffering
               job: node
               instance: alpha:9100
               host: alpha
@@ -252,6 +255,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: buffering
               job: node
               instance: alpha:9100
               host: alpha
@@ -281,6 +285,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: buffering
               job: node
               instance: alpha:9100
               host: alpha
@@ -314,6 +319,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: buffering
               job: cadvisor
               host: alpha
               environment: lab
