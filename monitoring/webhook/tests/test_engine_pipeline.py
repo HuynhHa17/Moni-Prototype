@@ -860,10 +860,25 @@ class AnomalyTests(unittest.TestCase):
 
     def test_missing_state_label_still_means_down(self):
         """Backward compatible: rules without moni_state keep their outage meaning
-        (tests/test_alert_rules.py makes every real rule declare one)."""
+        (tests/test_alert_rules.py makes every real rule declare one) and emit a WARNING."""
         rig = Rig(self, dag=vm2_topology())
-        rig.send(alert("HostHighCpu", "fp-cpu", at(0), host="workload-vm2", job="node"))
+        with self.assertLogs("webhook", level="WARNING") as logs:
+            rig.send(alert("HostHighCpu", "fp-cpu", at(0), host="workload-vm2", job="node"))
         self.assertEqual(rig.incidents()[0]["root_cause"], "workload-vm2")
+        joined = "\n".join(logs.output)
+        self.assertIn("moni_state", joined)
+        self.assertIn("alertname=HostHighCpu", joined)
+        self.assertIn("fingerprint=fp-cpu", joined)
+
+    def test_invalid_state_label_warns_and_falls_back_to_down(self):
+        rig = Rig(self, dag=vm2_topology())
+        with self.assertLogs("webhook", level="WARNING") as logs:
+            rig.send(alert("CustomAlert", "fp-bad", at(0), host="workload-vm2", moni_state="degraded_weird"))
+        self.assertEqual(rig.incidents()[0]["root_cause"], "workload-vm2")
+        joined = "\n".join(logs.output)
+        self.assertIn("degraded_weird", joined)
+        self.assertIn("alertname=CustomAlert", joined)
+        self.assertIn("fingerprint=fp-bad", joined)
 
     def test_lost_measurement_marks_only_the_exporter_unknown(self):
         rig = Rig(self, dag=vm2_topology())
