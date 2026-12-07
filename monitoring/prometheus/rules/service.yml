@@ -89,6 +89,7 @@ groups:
         for: 2m
         labels:
           severity: critical
+          moni_state: anomaly
         annotations:
           summary: "Dịch vụ {{ $labels.service }} trên {{ $labels.host }} đốt nhanh Error Budget (lỗi 5xx cao)"
           description: "Tỷ lệ phản hồi HTTP 5xx trong 5 phút đạt {{ $value | printf \"%.1f\" }}% (vượt ngưỡng burn rate 14.4x của SLO 99.9% ở cả cửa sổ 5m và 1h, lưu lượng > 0.2 req/s) liên tục ít nhất 2 phút."
@@ -110,6 +111,7 @@ groups:
         for: 15m
         labels:
           severity: warning
+          moni_state: anomaly
         annotations:
           summary: "Dịch vụ {{ $labels.service }} trên {{ $labels.host }} suy giảm tỷ lệ thành công kéo dài (SLO slow burn)"
           description: "Tỷ lệ phản hồi HTTP 5xx trong 30 phút đạt {{ $value | printf \"%.1f\" }}% (vượt ngưỡng burn rate 6x của SLO 99.9% ở cả cửa sổ 30m và 6h, lưu lượng > 0.2 req/s) liên tục ít nhất 15 phút."

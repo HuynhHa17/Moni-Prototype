@@ -62,3 +62,52 @@ class AlertContentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def rule_states():
+    """alertname -> moni_state label (None when the rule declares none)."""
+    states = {}
+    for path in RULES:
+        name = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r"\s*- alert: (\w+)", line)
+            if match:
+                name = match.group(1)
+                states[name] = None
+                continue
+            match = re.match(r"\s+moni_state: (\S+)\s*$", line)
+            if name and match:
+                states[name] = match.group(1)
+    return states
+
+
+class EngineStateLabelTests(unittest.TestCase):
+    """COR-04: every rule tells the Correlation Engine what kind of signal it is.
+
+    down = outage, unknown = measurement lost, buffering = on reserve,
+    anomaly = abnormal but not an outage (never propagated through the DAG).
+    The Engine treats a missing label as down, so a rule that forgets it would
+    report an outage; this test makes forgetting impossible.
+    """
+
+    # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
+    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpen"}
+    OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown"}
+    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
+    ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
+                 "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn"}
+
+    def test_every_correlated_rule_declares_a_valid_state(self):
+        for name, state in rule_states().items():
+            if name in self.EXEMPT:
+                continue
+            with self.subTest(alert=name):
+                self.assertIn(state, {"down", "unknown", "buffering", "anomaly"})
+
+    def test_states_match_the_meaning_of_each_rule(self):
+        states = rule_states()
+        for group, expected in ((self.OUTAGES, "down"), (self.LOST_MEASUREMENT, "unknown"),
+                                (self.ANOMALIES, "anomaly")):
+            for name in group:
+                with self.subTest(alert=name):
+                    self.assertEqual(states.get(name), expected)

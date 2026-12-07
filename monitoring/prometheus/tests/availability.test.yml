@@ -62,6 +62,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              moni_state: down
               job: http
               instance: http://alpha/health
               host: alpha
@@ -97,6 +98,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: down
               host: alpha
               environment: lab
               site: test
@@ -188,6 +190,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              moni_state: down
               job: icmp
               instance: 192.0.2.21
               host: alpha

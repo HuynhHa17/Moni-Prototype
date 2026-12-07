@@ -3,6 +3,18 @@
 Mỗi cảnh báo có `summary`, `description`, `action`, `dashboard` và `runbook`.
 Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-01.
 
+Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc loại nào:
+
+| `moni_state` | Ý nghĩa | Engine xử lý | Cảnh báo |
+|---|---|---|---|
+| `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown |
+| `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
+| `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | rule DC (DC-01) |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, rule tự giám sát Prometheus/Alertmanager |
+
+Rule nào không có nhãn sẽ bị Engine coi là `down`; `tests/test_alert_rules.py`
+bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
+
 | Cảnh báo | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
 |---|---|---|---|---|
 | ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
@@ -32,12 +44,9 @@ Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 (`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpen` đi
 vòng thẳng Telegram (`telegram-direct`) để không phụ thuộc chính Engine.
 
-Nhãn `moni_state` cho Engine biết cảnh báo nói gì về đỉnh trong sơ đồ phụ
-thuộc. Không gắn thì mặc định là `down` (đỉnh sập, con cháu IMPACTED). Năm rule
-ngưỡng tài nguyên (`HostHighCpu`, `HostHighMemory`, `FilesystemAlmostFull`,
-`FilesystemInodesAlmostFull`, `ContainerHighMemory`) gắn `moni_state: buffering`:
-máy vẫn phục vụ nhưng đang chịu áp lực, nên thẻ sự cố liệt kê các dịch vụ phụ
-thuộc ở dòng `AT_RISK` thay vì `IMPACTED`.
+Khi gốc của một sự cố vừa khôi phục, các triệu chứng của nó (kể cả cảnh báo
+`anomaly` đã gộp vào) chờ 30 giây (`RECOVERY_GRACE`) trước khi được mở thẻ
+riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma" vài giây.
 
 ## Cách đọc một cảnh báo
 

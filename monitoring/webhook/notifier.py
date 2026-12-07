@@ -260,6 +260,8 @@ def _names(items) -> str:
 def render_card(card: dict) -> str:
     """Plain text of an incident card (no parse_mode, nothing to escape)."""
     severity = (card.get("severity") or "warning").lower()
+    if card.get("kind") == "anomaly":
+        return _render_anomaly(card, severity)
     if card.get("status") == "resolved":
         head = f"✅ [RESOLVED] Sự cố #{card['incident_id']} — gốc: {card['root_cause']}"
     else:
@@ -290,6 +292,26 @@ def render_card(card: dict) -> str:
     if card.get("stabilized_by_timeout"):
         locks.append("chốt do hết giờ chờ")
     lines.append(" · ".join(locks))
+    lines.append(f"t0 {card.get('t0', '?')} · dag {card.get('dag_version', '?')}")
+    return "\n".join(lines)
+
+
+def _render_anomaly(card: dict, severity: str) -> str:
+    """Card of an anomaly that is not part of any outage: no blast radius."""
+    node = card["root_cause"].split(":", 1)[-1]
+    if card.get("status") == "resolved":
+        head = f"✅ [RESOLVED] Bất thường #{card['incident_id']} — tại: {node}"
+    else:
+        icon = "🟠" if severity == "critical" else "🟡"
+        head = f"{icon} [ANOMALY] Bất thường #{card['incident_id']} — tại: {node}"
+    if card.get("flapping"):
+        head += " [FLAPPING]"
+    lines = [head, "Chưa có thiết bị hay dịch vụ nào sập; không lan truyền theo sơ đồ phụ thuộc."]
+    alerts = card.get("alerts") or []
+    if alerts:
+        shown = alerts[:8]
+        more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
+        lines.append(f"Cảnh báo: {', '.join(shown)}{more}")
     lines.append(f"t0 {card.get('t0', '?')} · dag {card.get('dag_version', '?')}")
     return "\n".join(lines)
 
