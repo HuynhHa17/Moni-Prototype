@@ -370,12 +370,14 @@ class Notifier:
         if cached is not None:
             return self._usable(incident_id, cached)
         try:
-            row = store.get_notification(conn, incident_id, CHANNEL)
+            row = store.get_card_state(conn, incident_id, CHANNEL)
         except Exception as exc:
             raise NotifierStoreError(incident_id, None, exc) from exc
         if row is None:
             return None
-        card = Card(message_id=row[0], sent_hash=row[1])
+        # ENG-04: the severity comes back from the database, so a restart does
+        # not mistake an unchanged critical incident for a rise from warning.
+        card = Card(message_id=row["message_id"], sent_hash=row["sent_hash"], severity=row["severity"])
         with self._lock:
             card = self.cards.setdefault(incident_id, card)
         return self._usable(incident_id, card)
@@ -400,7 +402,8 @@ class Notifier:
     def _persist(self, conn, incident_id, card: Card) -> None:
         try:
             store.upsert_notification(conn, incident_id, CHANNEL, card.message_id,
-                                      card.sent_hash or "", _stamp(self.clock))
+                                      card.sent_hash or "", _stamp(self.clock),
+                                      severity=card.severity)
             card.persisted = True
         except Exception as exc:
             card.persisted = False
@@ -409,7 +412,8 @@ class Notifier:
     # -- publishing ------------------------------------------------------------
 
     def publish(self, conn, incident_id, text: str, severity: str = "warning",
-                adopt: list | None = None, reuse_from=None) -> str:
+                adopt: list | None = None, reuse_from=None, resolved: bool = False,
+                kind: str = "incident") -> str:
         """Bring the incident's card in line with ``text``.
 
         * no card yet: adopt a Fail-Open message (``adopt``), reuse the card of
@@ -449,11 +453,14 @@ class Notifier:
             return "sent"
 
         if SEVERITY_RANK.get(severity, 1) > SEVERITY_RANK.get(card.severity, 1):
-            if severity == "critical":
-                self.telegram.send(self.chat_id, f"‼️ Sự cố #{incident_id} tăng lên CRITICAL",
+            # A closed incident never rings: its card is only being edited to RESOLVED.
+            if severity == "critical" and not resolved:
+                noun = "Bất thường" if kind == "anomaly" else "Sự cố"
+                self.telegram.send(self.chat_id, f"‼️ {noun} #{incident_id} tăng lên CRITICAL",
                                    reply_to=card.message_id)
                 self.replies += 1
             card.severity = severity
+            card.persisted = False  # save the new severity with the next flush
 
         digest = text_hash(text)
         now = self.clock.now()

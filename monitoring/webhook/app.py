@@ -257,6 +257,9 @@ class IncidentView:
     created: bool = False
     relocated_from: str | None = None
     merged_into: int | None = None
+    superseded_by: int | None = None     # ENG-04: its alerts still fire under another incident
+    superseded_root: str = ""
+    episode_ids: list = field(default_factory=list)
     flapping: bool = False
     ttl: dict = field(default_factory=dict)
     root_ttl: str | None = None
@@ -283,6 +286,9 @@ class IncidentView:
         }
 
     def text(self) -> str:
+        if self.superseded_by is not None:
+            return (f"↪ Sự cố #{self.incident_id} ({self.root_cause}) được thay thế bởi sự cố "
+                    f"#{self.superseded_by} (gốc mới: {self.superseded_root}); các cảnh báo vẫn đang firing.")
         if self.merged_into is not None:
             return (f"↪ Sự cố #{self.incident_id} ({self.root_cause}) đã gộp vào sự cố "
                     f"#{self.merged_into}: gốc thật nằm ở tầng dưới.")
@@ -323,8 +329,9 @@ def is_db_error(exc: BaseException) -> bool:
 
 
 def _alert_name(ep: dict) -> str:
-    host = ep.get("host")
-    return f"{ep['alertname']}@{host}" if host else ep["alertname"]
+    """``Alert@service``, else ``Alert@host``: two services on one host stay apart."""
+    where = ep.get("service") or ep.get("host")
+    return f"{ep['alertname']}@{where}" if where else ep["alertname"]
 
 
 class Engine:
@@ -697,6 +704,7 @@ class Engine:
         # Engine* episodes stored before the bypass filter existed are not incidents:
         # leaving them out lets their stale cards resolve.
         episodes = [ep for ep in store.firing_episodes(conn) if ep["alertname"] not in BYPASS_ALERTS]
+        firing_ids = {ep["id"] for ep in episodes}
         by_node: dict[str, list] = {}
         standalone = []
         anomalies: dict[str, list] = {}  # place -> anomaly episodes (never obs)
@@ -770,6 +778,7 @@ class Engine:
                 severity=severity, blast_radius=radius,
                 alerts=sorted({_alert_name(ep) for ep in linked}),
                 keys=[episode_key(ep["fingerprint"], ep["starts_at"]) for ep in linked],
+                episode_ids=[ep["id"] for ep in linked],
                 root_locked=inc["root_locked_at"] is not None,
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
@@ -858,6 +867,14 @@ class Engine:
                 continue
             if still_abnormal and inc["root_locked_at"] is not None:
                 continue  # locked: its root stays, even though it now sits under another root
+            # ENG-04: an incident whose alerts still fire under another incident
+            # (new dag_version, re-rooting) is replaced, not RESOLVED.
+            successor = None
+            if not still_abnormal:
+                live = {eid for eid, _ in store.episodes_of_incident(conn, inc["id"])} & firing_ids
+                successor = next((v for v in views.values()
+                                  if v.incident_id != inc["id"] and v.status == "open"
+                                  and live & set(v.episode_ids)), None)
             store.resolve_incident(conn, inc["id"], stamp)
             self._clocks.pop(inc["id"], None)
             view = IncidentView(
@@ -872,6 +889,8 @@ class Engine:
                 dag_version=inc["dag_version"],
                 stored_flapping=inc["flapping"],
                 merged_into=owner if still_abnormal else None,
+                superseded_by=successor.incident_id if successor else None,
+                superseded_root=successor.root_cause if successor else "",
             )
             views[inc["id"]] = view
         return list(views.values()), created
@@ -935,7 +954,8 @@ class Engine:
                 if view.status == "resolved" and self.notifier.card(conn, view.incident_id) is None:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
-                                      adopt=offered, reuse_from=reuse)
+                                      adopt=offered, reuse_from=reuse,
+                                      resolved=view.status == "resolved", kind=view.kind)
             except TelegramError as exc:
                 # Not a database failure: no Fail-Open. The card is sent by a later round.
                 self.metrics.inc_telegram_error()
@@ -1011,7 +1031,8 @@ class Engine:
                 view.stabilized_by_timeout = lock.stabilized_by_timeout
                 changed.append(view)
             for view in changed:
-                self.notifier.publish(conn, view.incident_id, view.text(), view.severity)
+                self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
+                                      resolved=view.status == "resolved", kind=view.kind)
         except Exception as exc:
             # Alerts are already out: a watermark failure is retried on the next tick.
             log.warning("watermark chưa cập nhật được: %s: %s", type(exc).__name__, exc)

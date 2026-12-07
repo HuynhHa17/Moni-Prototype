@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     channel        TEXT    NOT NULL,
     message_id     TEXT    NOT NULL,
     last_sent_hash TEXT    NOT NULL,
+    severity       TEXT,
     updated_at     TEXT    NOT NULL,
     PRIMARY KEY (incident_id, channel)
 );
