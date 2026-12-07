@@ -7,24 +7,24 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-import store
-from clock import RealClock, format_time, parse_time
-from correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate
-from dag import Dag, load_json as load_dag_json
-from failopen import FailOpen, read_wal
-from flap import FlapDampener
-from metrics import METRICS, _FAILOPEN_STAGES
-from notifier import (
+from core.clock import RealClock, format_time, parse_time
+from core.correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate
+from core.dag import Dag, load_json as load_dag_json
+from core.flap import FlapDampener
+from core.ttl_forecaster import TtlForecaster, format_ttl
+from core.watermark import (
+    AZURE, DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
+)
+from delivery.metrics import METRICS, _FAILOPEN_STAGES
+from delivery.notifier import (
     CHANNEL, LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient,
     TelegramError, is_telegram_id, render_card,
 )
-from payload import normalize_alert
-from reconciler import Reconciler
-from sentinel_client import SentinelClient, SentinelStatus, vpn_tunnel_obs
-from ttl_forecaster import TtlForecaster, format_ttl
-from watermark import (
-    AZURE, DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
-)
+from delivery.payload import normalize_alert
+from delivery.sentinel_client import SentinelClient, SentinelStatus, vpn_tunnel_obs
+from storage import store
+from storage.failopen import FailOpen, read_wal
+from storage.reconciler import Reconciler
 
 log = logging.getLogger("webhook")
 

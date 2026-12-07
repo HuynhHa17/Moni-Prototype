@@ -5,8 +5,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import store  # noqa: E402
 from app import parse_payload  # noqa: E402
+from storage import store  # noqa: E402
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 GK, FIRING = parse_payload((FIXTURES / "firing.json").read_bytes())

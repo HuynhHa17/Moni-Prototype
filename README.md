@@ -61,6 +61,33 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 
 ---
 
+## Cấu trúc thư mục
+
+```text
+Moni-Prototype/
+├── monitoring/                  # [Miền 1 — VM1] Toàn bộ Monitoring Stack
+│   ├── compose.yaml
+│   ├── prometheus/              # Cấu hình scrape, recording/alerting rules & promtool tests
+│   ├── alertmanager/            # Cấu hình Pure-Transport & định tuyến bypass tự giám sát
+│   ├── grafana/                 # Provisioning & Dashboards JSON
+│   ├── blackbox/                # Cấu hình HTTP / ICMP probe
+│   └── webhook/                 # Correlation & Blast Radius Engine (Python)
+│       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics)
+│       ├── engine.py            # Bộ điều phối pipeline tương quan 5 bước
+│       ├── history.py           # CLI truy vấn & xuất CSV lịch sử sự cố
+│       ├── core/                # Thuật toán lõi: dag, correlator, watermark, flap, clock, ttl_forecaster
+│       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store), Fail-Open WAL & Reconciler
+│       ├── delivery/            # Chuẩn hóa payload, metrics, Telegram Notifier & Sentinel client
+│       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
+│       └── tests/               # Bộ unit tests & property tests của Engine
+├── workload/                    # [Miền 2 — VM2 & DC] Workload mẫu (Nginx, Podinfo, cAdvisor, Node Exporter)
+├── scripts/                     # Công cụ biên dịch targets/DAG (render_targets.py) & tạo tải kiểm thử
+├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards
+└── docs/                        # Đặc tả kiến trúc, danh mục cảnh báo, thiết kế (designs/) & kịch bản E2E (e2e/)
+```
+
+---
+
 ## Triển khai nhanh
 
 ### 1. Cấu hình trên `VM1` (Monitoring)

@@ -87,7 +87,7 @@ sudo docker compose --env-file .env -f workload/compose.yaml ps
 
 > **Lưu ý tường lửa (`ufw`) trên `VM2`:** nếu `VM2` bật `ufw`, cần cho phép IP của `VM1` truy cập cổng `8080` (Nginx), `9100` (Node Exporter), `8081` (cAdvisor) và `9797` (metrics `podinfo`, `#90`). Cổng ứng dụng `9898` của `podinfo` không cần mở vì chỉ Nginx gọi tới qua mạng nội bộ Compose.
 >
-> **Container thử giới hạn RAM (`CTN-02`):** mặc định không khởi chạy; khi cần kiểm thử `ContainerHighMemory`, bật riêng bằng `sudo docker compose --env-file .env --profile ctn-test -f workload/compose.yaml up -d memory-test` (chi tiết tại [container-memory-e2e-check.md](container-memory-e2e-check.md), không thêm `memory-test` vào `expected_containers`).
+> **Container thử giới hạn RAM (`CTN-02`):** mặc định không khởi chạy; khi cần kiểm thử `ContainerHighMemory`, bật riêng bằng `sudo docker compose --env-file .env --profile ctn-test -f workload/compose.yaml up -d memory-test` (chi tiết tại [e2e/container-memory-e2e-check.md](e2e/container-memory-e2e-check.md), không thêm `memory-test` vào `expected_containers`).
 
 ---
 
@@ -197,7 +197,7 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
 Trên giao diện Prometheus (`http://<VM1_IP>:9090/targets`), xác nhận các job `prometheus`, `alertmanager`, `webhook`, `blackbox-exporter`, `node` (gồm cả `monitoring-vm1` và `workload-vm2`), `cadvisor` và `http` đều ở trạng thái **`UP`**.
 
 Khi chuyển sang thực hành CTN-01 trên hai VM, chạy các bước nghiệm thu riêng
-trong [container-e2e-check.md](container-e2e-check.md). Dừng/restart container
+trong [e2e/container-e2e-check.md](e2e/container-e2e-check.md). Dừng/restart container
 chỉ trên VM2; kiểm tra rule, alert và lịch sử trên VM1.
 
 ## 7. Chạy bộ kiểm thử tự động trong mã nguồn

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from dag import Dag
+from core.dag import Dag
 
 UP = "UP"
 DOWN = "DOWN"

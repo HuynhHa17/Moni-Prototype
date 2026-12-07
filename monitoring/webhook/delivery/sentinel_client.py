@@ -17,7 +17,7 @@ from pathlib import Path
 import urllib.error
 import urllib.request
 
-from correlator import DOWN, UNKNOWN, UP
+from core.correlator import DOWN, UNKNOWN, UP
 
 log = logging.getLogger("sentinel_client")
 

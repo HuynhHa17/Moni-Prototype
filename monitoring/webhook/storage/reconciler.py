@@ -25,9 +25,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import store
-from clock import format_time, parse_time
-from failopen import read_wal
+from core.clock import format_time, parse_time
+from storage import store
+from storage.failopen import read_wal
 
 log = logging.getLogger("reconciler")
 

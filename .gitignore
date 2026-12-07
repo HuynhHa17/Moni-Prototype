@@ -30,11 +30,9 @@ alertmanager-data/
 
 # Logs and temporary files
 *.log
+*.patch
 tmp/
 temp/
-
-# Evidence generated locally
-evidence/runtime/
 
 # Operating system and editor files
 .DS_Store

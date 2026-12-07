@@ -9,15 +9,15 @@ import unittest
 import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import dag as dagmod  # noqa: E402
-from clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from correlator import DOWN, UNKNOWN, UP  # noqa: E402
-from flap import FlapDampener  # noqa: E402
-from sentinel_client import SentinelClient, vpn_tunnel_obs  # noqa: E402
-from ttl_forecaster import TtlForecaster, format_ttl  # noqa: E402
-from watermark import (  # noqa: E402
+from core import dag as dagmod  # noqa: E402
+from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
+from core.correlator import DOWN, UNKNOWN, UP  # noqa: E402
+from core.flap import FlapDampener  # noqa: E402
+from core.ttl_forecaster import TtlForecaster, format_ttl  # noqa: E402
+from core.watermark import (  # noqa: E402
     AZURE, OOB, PROMETHEUS, IncidentClock, Watermarks, branch_sources, max_propagation,
 )
+from delivery.sentinel_client import SentinelClient, vpn_tunnel_obs  # noqa: E402
 
 T0 = parse_time("2026-12-10T09:00:00Z")
 

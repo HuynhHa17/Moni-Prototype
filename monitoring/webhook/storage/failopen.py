@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import threading
 
-from clock import format_time
+from core.clock import format_time
 
 log = logging.getLogger("failopen")
 

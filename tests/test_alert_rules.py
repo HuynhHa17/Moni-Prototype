@@ -152,7 +152,7 @@ class InventoryTopologyContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.render = _load_module("moni_render_targets", ROOT / "scripts/render_targets.py")
-        cls.dagmod = _load_module("moni_webhook_dag", ROOT / "monitoring/webhook/dag.py")
+        cls.dagmod = _load_module("moni_webhook_dag", ROOT / "monitoring/webhook/core/dag.py")
         cls.inventory = cls.render.read_inventory(ROOT / "inventory.example.yml")
         for host in cls.inventory.get("hosts", []):
             if host.get("address") == "CHANGE_ME":
