@@ -57,6 +57,7 @@ STATE_LABEL = "moni_state"   # down (default) | buffering | unknown | anomaly
 # whose branch covers its node, or else gets an anomaly card of its own.
 ANOMALY = "anomaly"
 ANOMALY_PREFIX = "anomaly:"
+VALID_STATES = frozenset({"down", "buffering", "unknown", ANOMALY})
 # Alert label -> DAG node, most specific first: a service alert lands on the
 # service node, not on its machine. A value only matches a node id or alias.
 NODE_LABELS = ("node", "service", "container_label_com_docker_compose_service", "host")
@@ -468,9 +469,26 @@ class Engine:
 
     # -- 1. Ingest ---------------------------------------------------------------------
 
+    @staticmethod
+    def _check_state_label(alert: dict) -> None:
+        raw = alert["labels"].get(STATE_LABEL)
+        if raw is None or not str(raw).strip():
+            log.warning(
+                "cảnh báo thiếu nhãn %s, mặc định xử lý như down: alertname=%s fingerprint=%s",
+                STATE_LABEL, alert.get("alertname"), alert.get("fingerprint"),
+            )
+            return
+        if str(raw).strip().lower() not in VALID_STATES:
+            log.warning(
+                "cảnh báo có nhãn %s=%r không hợp lệ, mặc định xử lý như down: alertname=%s fingerprint=%s",
+                STATE_LABEL, raw, alert.get("alertname"), alert.get("fingerprint"),
+            )
+
     def _ingest(self, conn, group_key, alerts, now):
         outcomes = store.record_alerts(conn, group_key, alerts, received_at=format_time(now))
-        for alert in alerts:
+        for alert, outcome in zip(alerts, outcomes):
+            if outcome in ("new", "late_firing", "resolved_without_firing"):
+                self._check_state_label(alert)
             self._unknown.discard(alert["fingerprint"])
             stamp = alert["ends_at"] if alert["status"] == "resolved" and alert["ends_at"] else alert["starts_at"]
             try:
