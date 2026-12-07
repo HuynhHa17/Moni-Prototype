@@ -95,7 +95,8 @@ class EngineStateLabelTests(unittest.TestCase):
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown"}
     LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
     ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
-                 "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn"}
+                 "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
+                 "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly"}
 
     def test_every_correlated_rule_declares_a_valid_state(self):
         for name, state in rule_states().items():

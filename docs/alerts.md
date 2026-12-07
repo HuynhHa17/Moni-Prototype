@@ -10,7 +10,7 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 | `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
 | `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | rule DC (DC-01) |
-| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, rule tự giám sát Prometheus/Alertmanager |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
 Rule nào không có nhãn sẽ bị Engine coi là `down`; `tests/test_alert_rules.py`
 bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
@@ -34,6 +34,9 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | PrometheusRuleEvaluationFailures | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
 | AlertmanagerNotificationFailed | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
 | PrometheusTSDBNearCap | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
+| CpuUsageAnomaly | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
+| HttpTrafficAnomaly | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="podinfo"} == 1` | 10m | host, service, instance |
+| HttpLatencyAnomaly | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="podinfo"} == 1` | 10m | host, service, instance |
 | Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
@@ -243,6 +246,37 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `podinfo` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
 - **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
 - **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
+
+## CpuUsageAnomaly
+
+- **Quan sát:** CPU trung bình 5 phút lệch hơn 3 độ lệch chuẩn so với mức nền
+  của chính host trong 6 giờ (kết thúc 10 phút trước), và cao hơn nền ít nhất
+  15 điểm %, liên tục 10 phút. Bắt được thay đổi từ 20% lên 60% dù chưa chạm
+  ngưỡng `HostHighCpu` 85%.
+- **Kiểm tra đầu tiên:** `top` hoặc `ps -eo pid,comm,%cpu --sort=-%cpu | head`;
+  đối chiếu với lần triển khai hoặc tác vụ định kỳ gần nhất.
+- **Không kết luận:** dịch vụ lỗi; Engine xếp vào thẻ "Bất thường"
+  (`moni_state: anomaly`), không lan truyền theo sơ đồ.
+- **Giới hạn:** cần ít nhất 3 giờ dữ liệu nền; tải đổi lâu dài sẽ trở thành
+  nền mới sau vài giờ (khi đó để `HostHighCpu` lo phần ngưỡng tuyệt đối).
+
+## HttpTrafficAnomaly
+
+- **Quan sát:** số request/giây của dịch vụ lệch hơn 3 độ lệch chuẩn so với
+  nền 6 giờ và chênh hơn 50%, liên tục 10 phút. Giá trị âm là sụt lưu lượng,
+  dương là tăng vọt.
+- **Kiểm tra đầu tiên:** nếu sụt, kiểm tra nguồn gửi tải và đường vào nginx;
+  nếu tăng, xem log truy cập nginx tìm client hoặc đường dẫn mới.
+- **Không kết luận:** dịch vụ sập; khi sập thật đã có `ServiceHttpDown`.
+- **Giới hạn:** bỏ qua dịch vụ có nền dưới 0.2 req/s.
+
+## HttpLatencyAnomaly
+
+- **Quan sát:** độ trễ p95 lệch hơn 3 độ lệch chuẩn so với nền 6 giờ, gấp ít
+  nhất 1,5 lần và chậm hơn ít nhất 50 ms, liên tục 10 phút.
+- **Kiểm tra đầu tiên:** CPU/RAM container podinfo và host cùng thời điểm, log
+  podinfo tìm request chậm.
+- **Không kết luận:** dịch vụ lỗi; probe HTTP và tỷ lệ 5xx mới cho biết điều đó.
 
 ## Watchdog
 
