@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     status            TEXT    NOT NULL CHECK (status IN ('firing', 'resolved')),
     ends_at           TEXT,
     missing_firing    INTEGER NOT NULL DEFAULT 0 CHECK (missing_firing IN (0, 1)),
+    forced_unknown    INTEGER NOT NULL DEFAULT 0 CHECK (forced_unknown IN (0, 1)),
     first_received_at TEXT    NOT NULL,
     last_received_at  TEXT    NOT NULL,
     UNIQUE (fingerprint, starts_at)
@@ -65,13 +66,24 @@ CREATE TABLE IF NOT EXISTS incident_episodes (
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
-    incident_id    INTEGER NOT NULL REFERENCES incidents (id),
-    channel        TEXT    NOT NULL,
-    message_id     TEXT    NOT NULL,
-    last_sent_hash TEXT    NOT NULL,
-    severity       TEXT,
-    updated_at     TEXT    NOT NULL,
+    incident_id      INTEGER NOT NULL REFERENCES incidents (id),
+    channel          TEXT    NOT NULL,
+    message_id       TEXT    NOT NULL,
+    last_sent_hash   TEXT    NOT NULL,
+    severity         TEXT,
+    pending_text     TEXT,
+    pending_first    TEXT,
+    pending_due      TEXT,
+    pending_severity TEXT,
+    merged_ids_json  TEXT    NOT NULL DEFAULT '[]',
+    updated_at       TEXT    NOT NULL,
     PRIMARY KEY (incident_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS engine_meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_incidents_open        ON incidents (status, root_cause);

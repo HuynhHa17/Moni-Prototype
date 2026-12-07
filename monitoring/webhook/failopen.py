@@ -57,8 +57,20 @@ class FailOpen:
         self.sent = 0
         self.edits = 0
         self.wal_errors = 0
+        self._load_wal()
 
     # -- WAL ------------------------------------------------------------------
+
+    def _load_wal(self) -> None:
+        """Rebuild deduplication state from an un-replayed failopen.wal after a restart."""
+        for record in read_wal(self.wal_path):
+            fp = record.get("fingerprint")
+            starts = record.get("starts_at")
+            if fp and starts:
+                self._seen[(fp, starts)] = {
+                    "status": record.get("status"),
+                    "message_id": record.get("message_id"),
+                }
 
     def _append(self, record: dict) -> None:
         line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"

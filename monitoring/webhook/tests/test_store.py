@@ -164,8 +164,8 @@ class IncidentStoreTest(unittest.TestCase):
         self.conn = sqlite3.connect(legacy)
         tables = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         self.assertTrue({"episodes", "events", "dag_snapshots", "incidents",
-                         "incident_episodes", "notifications"} <= tables)
-        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 3)
+                         "incident_episodes", "notifications", "engine_meta"} <= tables)
+        self.assertEqual(self.conn.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_postgres_schema_declares_the_same_tables(self):
         for path in (store.SCHEMA_SQLITE, store.SCHEMA_PG):
