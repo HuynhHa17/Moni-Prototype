@@ -640,6 +640,12 @@ class Engine:
     def _is_anomaly(ep: dict) -> bool:
         return str(ep["labels"].get(STATE_LABEL, "")).lower() == ANOMALY
 
+    @staticmethod
+    def _anomaly_place(ep: dict) -> str:
+        """Where an anomaly that maps to no DAG node happened, for its card."""
+        labels = ep["labels"]
+        return labels.get("host") or labels.get("instance") or labels.get("alertname") or "unknown"
+
     def _anomaly_scope(self, root: str, affected: set) -> set:
         """Nodes whose anomalies belong with the incident of ``root``."""
         return {root} | affected | descendants(self.dag, root)
@@ -679,11 +685,13 @@ class Engine:
         episodes = [ep for ep in store.firing_episodes(conn) if ep["alertname"] not in BYPASS_ALERTS]
         by_node: dict[str, list] = {}
         standalone = []
-        anomalies: dict[str, list] = {}  # node -> anomaly episodes (never obs)
+        anomalies: dict[str, list] = {}  # place -> anomaly episodes (never obs)
         for ep in episodes:
             node = self.node_of(ep["labels"])
-            if node and self._is_anomaly(ep):
-                anomalies.setdefault(node, []).append(ep)
+            if self._is_anomaly(ep):
+                # Outside the DAG (monitoring-vm1, Prometheus/Alertmanager self
+                # checks) an anomaly is still an anomaly card, keyed by where it is.
+                anomalies.setdefault(node or self._anomaly_place(ep), []).append(ep)
             else:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
