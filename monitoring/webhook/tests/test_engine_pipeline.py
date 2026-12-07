@@ -826,6 +826,25 @@ class AnomalyTests(unittest.TestCase):
         roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
         self.assertEqual(roots, ["anomaly:workload-vm2", "workload-vm2"])
 
+    def test_anomaly_outside_the_dag_still_gets_an_anomaly_card(self):
+        """Lab 07/12, incident #18: AlertmanagerNotificationFailed on monitoring-vm1
+        (not a DAG node) came out as a red outage card rooted at alert:<fp>."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("AlertmanagerNotificationFailed", "fp-am", at(0), severity="critical",
+                       host="monitoring-vm1", integration="webhook", moni_state="anomaly"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["anomaly:monitoring-vm1"])
+        self.assertEqual(incidents[0]["blast_radius"], {})
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("[ANOMALY] Bất thường", text)
+        self.assertIn("tại: monitoring-vm1", text)
+        self.assertNotIn("alert:", text)
+
+    def test_unmapped_outage_still_uses_the_per_alert_card(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("HostDown", "fp-x", at(0), severity="critical", host="other-vm", moni_state="down"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["alert:fp-x"])
+
     def test_missing_state_label_still_means_down(self):
         """Backward compatible: rules without moni_state keep their outage meaning
         (tests/test_alert_rules.py makes every real rule declare one)."""
