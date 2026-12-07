@@ -439,7 +439,7 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
     def test_replay_comes_before_refresh_so_one_incident_keeps_its_two_raw_messages(self):
         rig = Rig(self)
         # Episodes are stored, but reading notifications fails: Fail-Open after Ingest.
-        with mock.patch.object(store, "get_notification", side_effect=db_down):
+        with mock.patch.object(store, "get_card_state", side_effect=db_down):
             rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
             rig.clock.advance(5)
             rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a"))
@@ -913,6 +913,83 @@ class ActiveSourceTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"ENGINE_SOURCES": "prometheus, oob, bogus"}, clear=False):
             engine = app.Engine.from_env(str(pathlib.Path(tempfile.mkdtemp()) / "h.db"))
         self.assertEqual(engine.active_sources, {"prometheus", "oob"})
+
+
+
+class RestartSeverityTests(unittest.TestCase):
+    """ENG-04 (lab 07/12 17:49): a restart must not invent a CRITICAL rise."""
+
+    def critical_outage(self, rig):
+        rig.send(alert("HostDown", "fp-host", at(0), severity="critical", host="workload-vm2",
+                       job="icmp", moni_state="down"))
+
+    def restart(self, rig):
+        return Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock, dag=vm2_topology())
+
+    def replies(self, rig):
+        return [c for c in rig.tg.of("reply") if "tăng lên CRITICAL" in c[2]]
+
+    def test_open_critical_incident_survives_a_restart_without_a_reply(self):
+        rig = Rig(self, dag=vm2_topology())
+        self.critical_outage(rig)
+        sends = len(rig.tg.of("send"))
+        again = self.restart(rig)
+        again.engine.refresh()
+        again.clock.advance(5)
+        again.engine.tick()
+        self.assertEqual(self.replies(again), [])
+        self.assertEqual(len(again.tg.of("send")), sends, "no new sendMessage either")
+
+    def test_resolved_critical_incident_never_gets_a_reply(self):
+        rig = Rig(self, dag=vm2_topology())
+        self.critical_outage(rig)
+        again = self.restart(rig)
+        again.clock.advance(120)
+        again.send(alert("HostDown", "fp-host", at(0), status="resolved", ends=at(100), severity="critical",
+                         host="workload-vm2", job="icmp", moni_state="down"))
+        again.clock.advance(5)
+        again.engine.tick()
+        self.assertEqual(again.incidents()[0]["status"], "resolved")
+        self.assertEqual(self.replies(again), [])
+
+    def test_real_rise_while_open_rings_exactly_once(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(high_cpu("fp-cpu", at(0)))
+        rig.clock.advance(10)
+        rig.send(alert("ServiceSloFastBurn", "fp-slo", at(10), severity="critical", host="workload-vm2",
+                       moni_state="anomaly"))
+        rig.clock.advance(5)
+        rig.engine.tick()
+        replies = self.replies(rig)
+        self.assertEqual(len(replies), 1)
+        self.assertIn("‼️ Bất thường #", replies[0][2])
+        again = self.restart(rig)
+        again.engine.refresh()
+        self.assertEqual(len(self.replies(again)), 1, "the stored severity is critical now")
+
+    def test_card_lists_both_services(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(0)), http_down("podinfo", "fp-pod", at(5)))
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("ServiceHttpDown@moni-nginx", text)
+        self.assertIn("ServiceHttpDown@podinfo", text)
+
+    def test_new_dag_version_supersedes_instead_of_resolving(self):
+        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm"}]})
+        rig = Rig(self, dag=flat)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(0)))
+        old = rig.incidents()[0]
+        self.assertEqual(old["root_cause"], "workload-vm2")
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock, dag=vm2_topology())
+        again.clock.advance(30)
+        again.engine.refresh()
+        again.clock.advance(5)
+        again.engine.tick()
+        roots = {i["root_cause"]: i for i in again.incidents()}
+        self.assertEqual(roots["moni-nginx"]["status"], "open")
+        last_edit = [c for c in again.tg.of("edit") if c[1] == again.notification(old["id"])[0]][-1][2]
+        self.assertIn(f"được thay thế bởi sự cố #{roots['moni-nginx']['id']} (gốc mới: moni-nginx)", last_edit)
+        self.assertNotIn("RESOLVED", last_edit)
 
 
 if __name__ == "__main__":

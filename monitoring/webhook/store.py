@@ -68,8 +68,11 @@ def init_db(target: str) -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQLITE.read_text(encoding="utf-8"))
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version < 2:  # 2 = incident tables of ADR-05.6 (created above if missing)
-            conn.execute("PRAGMA user_version = 2")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(notifications)")}
+        if "severity" not in columns:  # ENG-04, databases created before it
+            conn.execute("ALTER TABLE notifications ADD COLUMN severity TEXT")
+        if version < 3:  # 2 = incident tables of ADR-05.6, 3 = notifications.severity
+            conn.execute("PRAGMA user_version = 3")
     finally:
         conn.close()
     with _INIT_LOCK:
@@ -397,13 +400,30 @@ def get_notification(conn, incident_id, channel) -> tuple[str, str] | None:
     return (row[0], row[1]) if row else None
 
 
-def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updated_at=None) -> None:
+def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updated_at=None,
+                        severity=None) -> None:
     _run(conn,
-         "INSERT INTO notifications (incident_id, channel, message_id, last_sent_hash, updated_at)"
-         " VALUES (?, ?, ?, ?, ?)"
+         "INSERT INTO notifications (incident_id, channel, message_id, last_sent_hash, updated_at, severity)"
+         " VALUES (?, ?, ?, ?, ?, ?)"
          " ON CONFLICT (incident_id, channel) DO UPDATE SET message_id = excluded.message_id,"
-         " last_sent_hash = excluded.last_sent_hash, updated_at = excluded.updated_at",
-         (incident_id, channel, str(message_id), sent_hash, updated_at or utc_now()))
+         " last_sent_hash = excluded.last_sent_hash, updated_at = excluded.updated_at,"
+         " severity = COALESCE(excluded.severity, notifications.severity)",
+         (incident_id, channel, str(message_id), sent_hash, updated_at or utc_now(), severity))
+
+
+def get_card_state(conn, incident_id, channel) -> dict | None:
+    """What a restarted Notifier needs to resume a card: message, hash, the
+    severity it was last sent at (or the incident's, for rows written before
+    ENG-04) and whether the incident is still open."""
+    row = _run(conn,
+               "SELECT n.message_id, n.last_sent_hash, n.severity, i.severity, i.status"
+               " FROM notifications n JOIN incidents i ON i.id = n.incident_id"
+               " WHERE n.incident_id = ? AND n.channel = ?",
+               (incident_id, channel), fetch="one")
+    if row is None:
+        return None
+    return {"message_id": row[0], "sent_hash": row[1],
+            "severity": (row[2] or row[3] or "warning").lower(), "status": row[4]}
 
 
 # ---------------------------------------------------------------------------

@@ -70,9 +70,14 @@ CREATE TABLE IF NOT EXISTS notifications (
     channel        TEXT        NOT NULL,
     message_id     TEXT        NOT NULL,
     last_sent_hash TEXT        NOT NULL,
+    severity       TEXT,
     updated_at     TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (incident_id, channel)
 );
 
 CREATE INDEX IF NOT EXISTS idx_incidents_open        ON incidents (status, root_cause);
 CREATE INDEX IF NOT EXISTS idx_incident_episodes_ep  ON incident_episodes (episode_id);
+
+-- ENG-04: severity of the card as last sent, kept across restarts. Databases
+-- created before it gain the column here (NULL = fall back to incidents.severity).
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS severity TEXT;
