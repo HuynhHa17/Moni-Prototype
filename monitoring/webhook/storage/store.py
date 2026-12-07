@@ -9,8 +9,8 @@ try:
 except ImportError:  # pragma: no cover - local stdlib-only tests use SQLite
     psycopg = None
 
-SCHEMA_SQLITE = pathlib.Path(__file__).with_name("schema.sql")
-SCHEMA_PG = pathlib.Path(__file__).with_name("schema_pg.sql")
+SCHEMA_SQLITE = pathlib.Path(__file__).resolve().parents[1] / "sql" / "schema.sql"
+SCHEMA_PG = pathlib.Path(__file__).resolve().parents[1] / "sql" / "schema_pg.sql"
 
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_TARGETS: set[str] = set()

@@ -13,7 +13,11 @@ RUN useradd --system --uid 10001 --no-create-home webhook \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py schema.sql schema_pg.sql ./
+COPY *.py ./
+COPY core ./core
+COPY storage ./storage
+COPY delivery ./delivery
+COPY sql ./sql
 
 USER webhook
 EXPOSE 8080

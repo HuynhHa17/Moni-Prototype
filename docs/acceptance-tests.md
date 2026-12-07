@@ -26,7 +26,7 @@ minh luật đúng trên dữ liệu giả, không thay cho lượt nghiệm thu
 | Khôi phục | Trên VM2 start service; metric mới xuất hiện, alert resolve và webhook ghi resolve cùng episode |
 | Ca bổ sung | Restart nhanh không báo nhầm khi tên/ID đổi; dừng riêng cAdvisor thì `ExporterDown` có thể firing nhưng `ContainerDown` không firing |
 | Giới hạn | cAdvisor không phân biệt container bị stop với bị xóa; thời gian cache/freshness phải đo trên phiên bản thực tế |
-| Chi tiết chạy | [docs/container-e2e-check.md](container-e2e-check.md) |
+| Chi tiết chạy | [docs/e2e/container-e2e-check.md](e2e/container-e2e-check.md) |
 
 ### TC-CTN-MEM: RAM container có giới hạn (TST-15)
 
@@ -38,7 +38,7 @@ minh luật đúng trên dữ liệu giả, không thay cho lượt nghiệm thu
 | Khôi phục | Script tự giải phóng hoặc dừng bằng SIGINT; working set giảm, alert resolve, webhook/history cùng episode |
 | Ca bổ sung | Mất scrape cAdvisor không được kết luận là memory bình thường; metric limit zero/unlimited/thiếu không được dùng làm mẫu số |
 | Giới hạn | 70%/2m là provisional M2, hiệu chỉnh ở BSL-01; tuyệt đối không làm cạn RAM host |
-| Chi tiết chạy | [docs/container-memory-e2e-check.md](container-memory-e2e-check.md) |
+| Chi tiết chạy | [docs/e2e/container-memory-e2e-check.md](e2e/container-memory-e2e-check.md) |
 
 ### TC-CPU: CPU cao (TST-03)
 
@@ -88,8 +88,8 @@ Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; lịch sử CLI hiển th�
 | TC-SVC | 23/11/2026 | 87ba02d (VM1), 3e2388c (VM2) | PASS | Mục 4 |
 | TC-CTN | — | — | NOT_RUN | Chưa nghiệm thu end-to-end trên hai VM |
 | TC-CTN-MEM | — | — | NOT_RUN | Chưa nghiệm thu end-to-end trên hai VM |
-| TC-CPU | 21/11/2026 | ef696a4 | PASS | `docs/cpu-e2e-check.md` |
-| TC-DSK | 21/11/2026 | c51cd06 | PASS | `docs/disk-e2e-check.md` |
+| TC-CPU | 21/11/2026 | ef696a4 | PASS | `docs/e2e/cpu-e2e-check.md` |
+| TC-DSK | 21/11/2026 | c51cd06 | PASS | `docs/e2e/disk-e2e-check.md` |
 
 ## 4. Biên bản TC-SVC
 

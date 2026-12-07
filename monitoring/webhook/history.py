@@ -5,7 +5,7 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
-import store
+from storage import store
 
 VN = timezone(timedelta(hours=7), "UTC+7")  # Việt Nam không đổi giờ theo mùa
 

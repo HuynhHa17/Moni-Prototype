@@ -16,16 +16,16 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app  # noqa: E402
-import dag as dagmod  # noqa: E402
-import store  # noqa: E402
-from clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from failopen import FailOpen, read_wal  # noqa: E402
-from notifier import (  # noqa: E402
+from core import dag as dagmod  # noqa: E402
+from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
+from core.ttl_forecaster import TtlForecaster  # noqa: E402
+from delivery.notifier import (  # noqa: E402
     LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
 )
-from reconciler import Reconciler  # noqa: E402
-from sentinel_client import SentinelClient  # noqa: E402
-from ttl_forecaster import TtlForecaster  # noqa: E402
+from delivery.sentinel_client import SentinelClient  # noqa: E402
+from storage import store  # noqa: E402
+from storage.failopen import FailOpen, read_wal  # noqa: E402
+from storage.reconciler import Reconciler  # noqa: E402
 
 T0 = "2026-12-10T09:00:00.000Z"
 CHAT = "-100123"
@@ -411,7 +411,7 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         self.assertFalse(after.wal.exists())
 
     def test_message_id_that_is_not_a_number_is_a_telegram_error(self):
-        from notifier import TelegramClient
+        from delivery.notifier import TelegramClient
         client = TelegramClient("123:abc", opener=lambda *_a, **_k: self.fail("must not call the API"))
         with self.assertRaises(TelegramError):
             client.edit(CHAT, "local-1", "x")

@@ -6,8 +6,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-import dag as dagmod  # noqa: E402
-from correlator import (  # noqa: E402
+from core import dag as dagmod  # noqa: E402
+from core.correlator import (  # noqa: E402
     AT_RISK, DEGRADED, DOWN, HEALTHY, IMPACTED, NONE, UNKNOWN, UP,
     Buffering, attribute, evaluate, find_roots,
 )

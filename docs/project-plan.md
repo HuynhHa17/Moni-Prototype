@@ -45,8 +45,8 @@ flowchart LR
 ## PR 1 — Lõi Đồ Thị Phụ Thuộc & Thuật Toán Nhân Quả (`1.5 – 2 ngày`)
 
 - **Files tạo mới / cập nhật:**
-  - `monitoring/webhook/dag.py` *(mới)*: Đỉnh, cổng vận hành (`ALL`, `ANY`, `K_OF_N(k)`), cạnh vận hành (`propagation_delay`, `ttl_query`) tách khỏi cạnh quan sát (`vpn-tunnel -> target`), thuật toán **Kahn** bắt chu trình và sinh mã `dag_version = sha256(canonical_dag)[:12]`.
-  - `monitoring/webhook/correlator.py` *(mới)*: Hàm `evaluate(dag, obs)` (Bước A–B–C, $\text{TTL}(v) = t_{(j)}$, $d(v) \ge 1$ cho `DEGRADED`, bảng hợp nhất 9 dòng, `topology_mismatch`) và `attribute(dag, obs)` (`but-for` đặt $\text{obs}_{-r}(r) := \text{UP}$, $\text{obs}_{-r}(v) := \text{NONE}$ với $v \notin R$, loại $v = r$, kèm quy tắc thừa nguyên nhân).
+  - `monitoring/webhook/core/dag.py` *(mới)*: Đỉnh, cổng vận hành (`ALL`, `ANY`, `K_OF_N(k)`), cạnh vận hành (`propagation_delay`, `ttl_query`) tách khỏi cạnh quan sát (`vpn-tunnel -> target`), thuật toán **Kahn** bắt chu trình và sinh mã `dag_version = sha256(canonical_dag)[:12]`.
+  - `monitoring/webhook/core/correlator.py` *(mới)*: Hàm `evaluate(dag, obs)` (Bước A–B–C, $\text{TTL}(v) = t_{(j)}$, $d(v) \ge 1$ cho `DEGRADED`, bảng hợp nhất 9 dòng, `topology_mismatch`) và `attribute(dag, obs)` (`but-for` đặt $\text{obs}_{-r}(r) := \text{UP}$, $\text{obs}_{-r}(v) := \text{NONE}$ với $v \notin R$, loại $v = r$, kèm quy tắc thừa nguyên nhân).
   - `inventory.example.yml` & `scripts/render_targets.py`: Đọc khối `topology:` (tương thích ngược nếu chưa có), kiểm tra chu trình và xuất `.runtime/dag.json`.
   - `monitoring/webhook/tests/test_correlator.py` *(mới)* & `tests/test_render_targets.py`:
     - Unit test kịch bản `ups-b-down+ups-a-battery+vpn-split` và test từ chối chu trình.
@@ -58,12 +58,12 @@ flowchart LR
 ## PR 2a — Nền Tảng Trạng Thái Engine: Clock, Schema, Watermark & Flap (`1.5 – 2 ngày`)
 
 - **Files tạo mới / cập nhật:**
-  - `monitoring/webhook/clock.py` *(mới)*: `RealClock` và `SimulatedClock`.
-  - `monitoring/webhook/schema.sql`, `monitoring/webhook/schema_pg.sql` & `monitoring/webhook/store.py`:
+  - `monitoring/webhook/core/clock.py` *(mới)*: `RealClock` và `SimulatedClock`.
+  - `monitoring/webhook/sql/schema.sql`, `monitoring/webhook/sql/schema_pg.sql` & `monitoring/webhook/storage/store.py`:
     - Giữ nguyên `episodes` và `events`; thêm 4 bảng: `dag_snapshots`, `incidents`, **`incident_episodes(incident_id, episode_id, role)`** (bảng nối nhiều–nhiều phục vụ đa sự cố) và `notifications` (`updated_at TIMESTAMPTZ`).
-  - `monitoring/webhook/sentinel_client.py` *(mới)*: Gọi `GET /status` của `Sentinel`; khi chưa cấu hình hoặc không gọi được thì trả về **`UNKNOWN`** để không bị chặn bởi PR 4.
-  - `monitoring/webhook/ttl_forecaster.py` *(mới)*: Hỏi `Prometheus HTTP API`; khi lỗi kết nối/API thì hạ cấp êm sang `TTL = ?` (không Fail-Open).
-  - `monitoring/webhook/watermark.py` & `monitoring/webhook/flap.py` *(mới)*: Watermark cục bộ $W(I, t)$ trên $\mathcal{S}(I)$ (2 mốc chốt, trần `stabilized_by_timeout = true` tối đa `10m`) và `Flap Dampener` ($\ge 3$ lần đảo trong `10m`).
+  - `monitoring/webhook/delivery/sentinel_client.py` *(mới)*: Gọi `GET /status` của `Sentinel`; khi chưa cấu hình hoặc không gọi được thì trả về **`UNKNOWN`** để không bị chặn bởi PR 4.
+  - `monitoring/webhook/core/ttl_forecaster.py` *(mới)*: Hỏi `Prometheus HTTP API`; khi lỗi kết nối/API thì hạ cấp êm sang `TTL = ?` (không Fail-Open).
+  - `monitoring/webhook/core/watermark.py` & `monitoring/webhook/core/flap.py` *(mới)*: Watermark cục bộ $W(I, t)$ trên $\mathcal{S}(I)$ (2 mốc chốt, trần `stabilized_by_timeout = true` tối đa `10m`) và `Flap Dampener` ($\ge 3$ lần đảo trong `10m`).
   - `monitoring/webhook/tests/test_watermark_flap.py` *(mới)*.
 
 ---
@@ -71,11 +71,11 @@ flowchart LR
 ## PR 2b — Notifier, Fail-Open WAL, Reconciler, Relay Watchdog & Cấu Hình Cảnh Báo (`2 ngày`)
 
 - **Files tạo mới / cập nhật:**
-  - `monitoring/webhook/notifier.py` *(mới)*:
+  - `monitoring/webhook/delivery/notifier.py` & `monitoring/webhook/storage/failopen.py` *(mới)*:
     - Gửi ngay (`0s`) + sửa tại chỗ qua `editMessageText` (`last_sent_hash`), `Token Bucket` theo `chat_id` (`1 tin/s`, `20 tin/phút`), gộp sửa `3–5s` và tôn trọng `429 retry_after`.
     - Đường thoát khẩn **`Fail-Open`** không chạm PostgreSQL: lọc trùng trong RAM + ghi `failopen.wal` kèm `message_id`.
     - **Quy tắc sống còn khi sập PostgreSQL:** Hai thao tác **(a) chuyển tiếp `Watchdog stage=engine` lên `Sentinel`** và **(b) cập nhật biến `engine_last_processed_timestamp_seconds`** hoàn toàn không chạm DB và **bắt buộc tiếp tục chạy bình thường ngay cả trong chế độ `Fail-Open`**. Heartbeat trên đường `public` gửi kèm `Authorization: Bearer` đọc từ file token (cùng token với `sentinel_token` của Alertmanager) (để `Sentinel` không khớp nhầm dòng 4 báo giả "Engine chết", lúc đó chỉ riêng `EngineFailOpen` báo lỗi DB là chính xác).
-  - `monitoring/webhook/reconciler.py` *(mới)* & `monitoring/webhook/app.py`:
+  - `monitoring/webhook/storage/reconciler.py`, `monitoring/webhook/engine.py` & `monitoring/webhook/app.py`:
     - Khởi động: đọc `failopen.wal` nâng cấp tin `[FAIL-OPEN]` bằng `editMessageText`, gọi `GET /api/v2/alerts` bù cảnh báo lỡ và kiểm tra chéo `up` trên Prometheus trước khi đóng cảnh báo cũ.
     - Mở rộng `/metrics` xuất `engine_last_processed_timestamp_seconds` và `moni_engine_failopen_total`.
   - `monitoring/alertmanager/alertmanager.yml` & `.github/workflows/ci.yml`:

@@ -21,7 +21,7 @@ INVENTORY_KEYS = {
     "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
 VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "icmp", "snmp", "redfish"}
-DAG_MODULE = ROOT / "monitoring/webhook/dag.py"
+DAG_MODULE = ROOT / "monitoring/webhook/core/dag.py"
 
 
 def _load_dag_module():

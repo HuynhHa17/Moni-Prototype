@@ -28,8 +28,8 @@ import threading
 import urllib.error
 import urllib.request
 
-import store
-from clock import format_time, parse_time
+from core.clock import format_time, parse_time
+from storage import store
 
 log = logging.getLogger("notifier")
 

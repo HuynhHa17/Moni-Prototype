@@ -171,7 +171,7 @@ Thời gian lưu theo UTC như payload; CLI chuyển sang Asia/Saigon khi hiển
 
 ## 8. Schema SQLite (HIS-02)
 
-File `monitoring/webhook/schema.sql`, phiên bản `PRAGMA user_version = 1`.
+File `monitoring/webhook/sql/schema.sql`, phiên bản `PRAGMA user_version = 1`.
 Thời gian lưu dạng chuỗi ISO 8601 UTC giữ nguyên như payload; chuỗi này
 sắp xếp theo thứ tự chữ cũng là thứ tự thời gian.
 
