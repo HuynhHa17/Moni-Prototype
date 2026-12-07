@@ -123,24 +123,33 @@ nano monitoring/alertmanager/sentinel_token
 sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmanager/sentinel_token
 ```
 
-Sửa thêm 2 chỗ trong `monitoring/alertmanager/alertmanager.yml` vì Alertmanager
-không đọc được biến môi trường:
+**Không sửa tay `alertmanager.yml` trên VM1** (OPS-03):
 
-- `telegram-direct` → `chat_id`: thay `-1000000000000` bằng `TELEGRAM_CHAT_ID`
-  trong `.env`, để `EngineDown`, `EngineLagging` và `EngineFailOpen` vào cùng
-  nhóm với thẻ sự cố của Engine.
-- `sentinel` → hai URL `*.invalid`: thay bằng IP Tailscale và tên DNS public
-  của máy Sentinel khi có PR 4. Trước đó các route khác vẫn chạy bình thường,
-  nhưng heartbeat gửi lỗi mỗi phút nên `AlertmanagerNotificationFailed`
-  (`integration="webhook"`) sẽ firing cho tới khi có Sentinel thật.
+- `telegram-direct` → `chat_id`: Git giữ giá trị giữ chỗ `-1000000000000`.
+  Lúc khởi động, `compose.yaml` thay nó bằng `TELEGRAM_CHAT_ID` của `.env` và
+  ghi ra `/tmp/alertmanager.yml` trong container, nên `EngineDown`,
+  `EngineLagging` và `EngineFailOpen` vào cùng nhóm với thẻ sự cố của Engine.
+  Thiếu `TELEGRAM_CHAT_ID` thì giá trị giữ chỗ được giữ nguyên.
+- `sentinel`: chưa có integration nào cho tới CLD-03 (ALT-12), Watchdog tới
+  receiver này bị bỏ qua lặng lẽ. Khuôn hai URL + Bearer nằm sẵn trong comment
+  để CLD-03 điền IP Tailscale và tên DNS public của máy Sentinel.
 
-Sau khi sửa, kiểm tra rồi nạp lại:
+Alertmanager đọc bản trong `/tmp`, nên sau mỗi lần `git pull` đổi
+`alertmanager.yml` hoặc đổi `TELEGRAM_CHAT_ID` phải **restart** (không dùng
+`/-/reload`). Kiểm tra rồi nạp lại:
 
 ```bash
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
   amtool check-config /etc/alertmanager/alertmanager.yml
 sudo docker compose --env-file .env -f monitoring/compose.yaml restart alertmanager
+sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
+  grep chat_id /tmp/alertmanager.yml          # phải ra chat thật
 ```
+
+`ENGINE_SOURCES` trong `.env` (ENG-05) liệt kê các nguồn số liệu đã triển khai
+mà watermark của Engine chờ. Mặc định là `prometheus`; thêm `oob` khi có DC-01
+và `azure` khi có CLD-03, ví dụ `ENGINE_SOURCES=prometheus,oob`, rồi restart
+webhook.
 
 ---
 
