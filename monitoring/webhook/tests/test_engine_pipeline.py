@@ -101,12 +101,12 @@ class Rig:
     """One Engine on a temporary SQLite database with fake outside world."""
 
     def __init__(self, test, dag=None, ttl_opener=None, sentinel=None, db=None, telegram=None,
-                 clock=None):
+                 clock=None, wal=None):
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
         self.dir = pathlib.Path(tmp.name)
         self.db = db or str(self.dir / "history.db")
-        self.wal = self.dir / "failopen.wal"
+        self.wal = pathlib.Path(wal) if wal else (self.dir / "failopen.wal")
         self.clock = clock or SimulatedClock(at(30))
         self.tg = telegram or FakeTelegram(self.clock)
         limited = RateLimitedTelegram(self.tg, self.clock)
@@ -1005,6 +1005,225 @@ class RestartSeverityTests(unittest.TestCase):
         last_edit = [c for c in again.tg.of("edit") if c[1] == again.notification(old["id"])[0]][-1][2]
         self.assertIn(f"được thay thế bởi sự cố #{roots['moni-nginx']['id']} (gốc mới: moni-nginx)", last_edit)
         self.assertNotIn("RESOLVED", last_edit)
+
+
+def _telegram_final_state(tg: FakeTelegram) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """(message_id -> final rendered text, [(reply_to_id, text)]) from FakeTelegram log."""
+    cards: dict[str, str] = {}
+    replies: list[tuple[str, str]] = []
+    for kind, msg_id, text, _ts, reply_to in tg.calls:
+        if kind == "send" and reply_to is not None:
+            replies.append((str(reply_to), text))
+        elif kind == "send":
+            cards[str(msg_id)] = text
+        elif kind == "edit":
+            cards[str(msg_id)] = text
+    return cards, replies
+
+
+class StateReconstructionAndInvarianceTests(unittest.TestCase):
+    """ENG-08 (#192): PostgreSQL + failopen.wal as the single source of truth across restarts."""
+
+    def _restart_rig(self, prev: Rig, dag=None) -> Rig:
+        return Rig(
+            self, db=prev.db, wal=prev.wal, telegram=prev.tg,
+            clock=prev.clock, dag=dag or prev.engine.dag,
+        )
+
+    def test_watermarks_reconstruct_from_event_time_not_received_time(self):
+        """A delayed OOB event received at t=150 with starts_at=t=0 must NOT advance
+        W_oob to 150 - 90 = 60 and lock an incident opened at t=30."""
+        clock = SimulatedClock(at(150))
+        rig = Rig(self, dag=topology(), clock=clock)
+        rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01", moni_state="down"))
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        self.assertIsNone(rig.incidents()[0]["root_locked_at"])
+
+        restarted = self._restart_rig(rig)
+        restarted.clock.advance(5)
+        restarted.engine.tick()
+        self.assertIsNone(
+            restarted.incidents()[0]["root_locked_at"],
+            "W_oob must come from event-time starts_at (t=0), never last_received_at (t=150)",
+        )
+
+    def test_flap_reconstructs_from_incidents_by_root_cause(self):
+        rig = Rig(self, dag=vm2_topology())
+        for idx, start in enumerate((at(0), at(60))):
+            rig.send(http_down("moni-nginx", f"fp-ng-{idx}", start))
+            rig.clock.advance(20)
+            rig.send(http_down("moni-nginx", f"fp-ng-{idx}", start)
+                     | {"status": "resolved", "ends_at": at(60 * idx + 20)})
+            rig.clock.advance(10)
+            rig.engine.tick()
+        sends_before = len(rig.tg.of("send"))
+
+        restarted = self._restart_rig(rig)
+        restarted.send(http_down("moni-nginx", "fp-ng-2", at(120)))
+        incs = restarted.incidents()
+        self.assertEqual(len(incs), 3)
+        self.assertTrue(incs[-1]["flapping"])
+        self.assertEqual(len(restarted.tg.of("send")), sends_before,
+                         "3rd opening after restart reuses the 2nd incident's card")
+        self.assertEqual(restarted.notification(incs[2]["id"])[0],
+                         restarted.notification(incs[1]["id"])[0])
+
+    def test_grace_reconstructs_via_symptom_join_across_restart(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-ng", at(30)), http_down("podinfo", "fp-pod", at(30)))
+        rig.clock.advance(60)
+        rig.send(http_down("moni-nginx", "fp-ng", at(30)) | {"status": "resolved", "ends_at": at(90)})
+
+        # Restart 2 s into the 30 s grace window while podinfo is still firing in DB.
+        rig.clock.advance(2)
+        restarted = self._restart_rig(rig)
+        restarted.engine.tick()
+        self.assertEqual(len(restarted.incidents()), 1, "reconstructed symptom grace suppresses ghost card")
+        restarted.clock.advance(3)
+        restarted.send(http_down("podinfo", "fp-pod", at(30)) | {"status": "resolved", "ends_at": at(95)})
+        restarted.clock.advance(5)
+        restarted.engine.tick()
+        self.assertEqual(len(restarted.incidents()), 1)
+        self.assertEqual(len(restarted.tg.of("send")), 1)
+
+    def test_forced_unknown_and_pending_resolved_edit_survive_restarts(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(0)))
+        rig.engine.mark_unknown(["fp-nginx"])
+
+        r1 = self._restart_rig(rig)
+        r1.engine.refresh()
+        self.assertEqual(r1.engine._obs.get("moni-nginx"), app.UNKNOWN)
+
+        r1.clock.advance(20)
+        r1.send(http_down("moni-nginx", "fp-nginx", at(0)) | {"status": "resolved", "ends_at": at(20)})
+        self.assertNotIn("[RESOLVED]", _telegram_final_state(r1.tg)[0]["101"])
+
+        r2 = self._restart_rig(r1)
+        r2.clock.advance(5)
+        r2.engine.tick()
+        self.assertIn("[RESOLVED]", _telegram_final_state(r2.tg)[0]["101"])
+
+    def _run_scenario(self, restart_after_steps: set[int]):
+        """16-step lab scenario: nginx outage + recovery stagger, Postgres outage + Fail-Open WAL
+        + recovery, 3x flapping card reuse, warning->critical escalation, and dag_version change."""
+        vm2 = vm2_topology()
+        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm"}]})
+        clock = SimulatedClock(at(10))
+        rig = Rig(self, dag=vm2, clock=clock)
+
+        steps = [
+            # 1. Watchdog marks Prometheus alive.
+            lambda r: r.send(alert("Watchdog", "wd", at(0), severity="none")),
+            # 2. nginx + podinfo go down -> 1 correlated incident rooted at moni-nginx.
+            lambda r: (r.clock.advance(20),
+                       r.send(http_down("moni-nginx", "fp-ng1", at(30)),
+                              http_down("podinfo", "fp-pod1", at(30)))),
+            # 3. Watermark locks root & impact, queuing edit.
+            lambda r: (r.clock.advance(35), r.engine.tick()),
+            # 4. Coalesced watermark edit flushes.
+            lambda r: (r.clock.advance(5), r.engine.tick()),
+            # 5. nginx recovers 4s before podinfo (recovery stagger: podinfo gets 30s grace).
+            lambda r: (r.clock.advance(20),
+                       r.send(http_down("moni-nginx", "fp-ng1", at(30))
+                              | {"status": "resolved", "ends_at": at(90)})),
+            # 6. podinfo clears 4s later + tick flushes RESOLVED without opening a ghost card.
+            lambda r: (r.clock.advance(4),
+                       r.send(http_down("podinfo", "fp-pod1", at(30))
+                              | {"status": "resolved", "ends_at": at(94)}),
+                       r.clock.advance(4), r.engine.tick()),
+            # 7. PostgreSQL dies -> Fail-Open sends raw message #1 and writes failopen.wal.
+            lambda r: (r.clock.advance(10),
+                       self._with_db_down(r, lambda: r.send(http_down("moni-nginx", "fp-ng2", at(108))))),
+            # 8. PostgreSQL still dead -> duplicate resend is deduped via WAL; symptom sends raw #2.
+            lambda r: (r.clock.advance(5),
+                       self._with_db_down(r, lambda: (
+                           r.send(http_down("moni-nginx", "fp-ng2", at(108))),
+                           r.send(http_down("podinfo", "fp-pod2", at(110))),
+                       ))),
+            # 9. PostgreSQL recovers -> tick replays WAL, adopts raw #1 and merges raw #2 ("↪").
+            lambda r: (r.clock.advance(10), r.engine.tick()),
+            # 10. Second outage resolves.
+            lambda r: (r.clock.advance(15),
+                       r.send(http_down("moni-nginx", "fp-ng2", at(108))
+                              | {"status": "resolved", "ends_at": at(138)},
+                              http_down("podinfo", "fp-pod2", at(110))
+                              | {"status": "resolved", "ends_at": at(138)})),
+            # 11. Flush RESOLVED edit of 2nd cycle (3 transitions on moni-nginx now recorded).
+            lambda r: (r.clock.advance(5), r.engine.tick()),
+            # 12. 3rd outage within 10m -> [FLAPPING] triggers and reuses incident #2's card.
+            lambda r: (r.clock.advance(15), r.send(http_down("moni-nginx", "fp-ng3", at(158)))),
+            # 13. 3rd outage resolves + flushes.
+            lambda r: (r.clock.advance(15),
+                       r.send(http_down("moni-nginx", "fp-ng3", at(158))
+                              | {"status": "resolved", "ends_at": at(173)}),
+                       r.clock.advance(5), r.engine.tick()),
+            # 14. Switch to flat DAG; warning outage on workload-vm2 opens a warning card.
+            lambda r: (self._set_dag(r, flat), r.clock.advance(15),
+                       r.send(alert("ContainerDown", "fp-ctr", at(193), severity="warning",
+                                    host="workload-vm2",
+                                    container_label_com_docker_compose_service="nginx",
+                                    moni_state="down"))),
+            # 15. Escalate to critical (rings reply once), then upgrade DAG to vm2_topology().
+            lambda r: (r.clock.advance(10),
+                       r.send(http_down("moni-nginx", "fp-ng4", at(203))),
+                       self._set_dag(r, vm2), r.clock.advance(5), r.engine.refresh()),
+            # 16. Final flush of superseded & active cards.
+            lambda r: (r.clock.advance(6), r.engine.tick()),
+        ]
+
+        for idx, step_fn in enumerate(steps, start=1):
+            step_fn(rig)
+            if idx in restart_after_steps:
+                rig = self._restart_rig(rig)
+
+        incidents_summary = [
+            (
+                inc["id"], inc["root_cause"], inc["dag_version"], inc["status"],
+                inc["severity"], inc["t0"], inc["root_locked_at"], inc["impact_locked_at"],
+                inc["stabilized_by_timeout"], inc["flapping"], inc["blast_radius"],
+                inc["resolved_at"],
+            )
+            for inc in rig.incidents()
+        ]
+        cards, replies = _telegram_final_state(rig.tg)
+        send_count = len(rig.tg.of("send"))
+        reply_count = len(rig.tg.of("reply"))
+        return len(steps), incidents_summary, cards, replies, send_count, reply_count
+
+    @staticmethod
+    def _with_db_down(rig: Rig, fn):
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            return fn()
+
+    @staticmethod
+    def _set_dag(rig: Rig, dag):
+        rig.engine.dag = dag
+        rig.engine._dag_saved = False
+
+    def test_restart_after_any_step_k_produces_identical_incidents_and_telegram_state(self):
+        n_steps, base_inc, base_cards, base_replies, base_sends, base_reply_cnt = self._run_scenario(set())
+        self.assertGreaterEqual(n_steps, 15)
+        self.assertTrue(any(inc[9] for inc in base_inc), "scenario must exercise [FLAPPING]")
+        self.assertGreaterEqual(base_reply_cnt, 1, "scenario must exercise CRITICAL escalation reply")
+
+        for k in range(1, n_steps + 1):
+            with self.subTest(restart_after_step=k):
+                _, inc, cards, replies, sends, reply_cnt = self._run_scenario({k})
+                self.assertEqual(inc, base_inc, f"incidents diverged when restarted after step {k}")
+                self.assertEqual(set(cards), set(base_cards), f"message set diverged after step {k}")
+                self.assertEqual(cards, base_cards, f"final card texts diverged after step {k}")
+                self.assertEqual(replies, base_replies, f"CRITICAL replies diverged after step {k}")
+                self.assertEqual(sends, base_sends, f"sendMessage count diverged after step {k}")
+                self.assertEqual(reply_cnt, base_reply_cnt, f"reply count diverged after step {k}")
+
+        with self.subTest(restart_after_step="ALL"):
+            _, inc, cards, replies, sends, reply_cnt = self._run_scenario(set(range(1, n_steps + 1)))
+            self.assertEqual(inc, base_inc)
+            self.assertEqual(cards, base_cards)
+            self.assertEqual(replies, base_replies)
+            self.assertEqual(sends, base_sends)
+            self.assertEqual(reply_cnt, base_reply_cnt)
 
 
 if __name__ == "__main__":

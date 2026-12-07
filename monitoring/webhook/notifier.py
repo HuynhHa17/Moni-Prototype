@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 
 import store
-from clock import format_time
+from clock import format_time, parse_time
 
 log = logging.getLogger("notifier")
 
@@ -399,6 +399,28 @@ class Notifier:
         card = self.cards.get(incident_id)
         return card.message_id if card else None
 
+    def restore(self, rows: list[dict]) -> None:
+        """Hydrate cards and pending coalesced edits from ``notifications``."""
+        real = getattr(self.telegram, "real", True)
+        with self._lock:
+            for row in rows:
+                msg_id = row["message_id"]
+                if not is_telegram_id(msg_id) and real:
+                    continue
+                inc_id = row["incident_id"]
+                self.cards[inc_id] = Card(
+                    message_id=msg_id,
+                    sent_hash=row["sent_hash"],
+                    severity=row["severity"],
+                )
+                if row.get("pending_text") is not None and row.get("pending_first") and row.get("pending_due"):
+                    self.pending[inc_id] = PendingEdit(
+                        text=row["pending_text"],
+                        first=parse_time(row["pending_first"]),
+                        due=parse_time(row["pending_due"]),
+                        severity=row.get("pending_severity") or row["severity"],
+                    )
+
     def _persist(self, conn, incident_id, card: Card) -> None:
         try:
             store.upsert_notification(conn, incident_id, CHANNEL, card.message_id,
@@ -408,6 +430,28 @@ class Notifier:
         except Exception as exc:
             card.persisted = False
             raise NotifierStoreError(incident_id, card.message_id, exc) from exc
+
+    def _persist_pending(self, conn, incident_id, card: Card, pending: PendingEdit) -> None:
+        if conn is None:
+            return
+        try:
+            store.set_pending_notification(
+                conn, incident_id, CHANNEL, card.severity,
+                pending.text, format_time(pending.first), format_time(pending.due),
+                pending.severity, _stamp(self.clock),
+            )
+            card.persisted = True
+        except Exception as exc:
+            card.persisted = False
+            raise NotifierStoreError(incident_id, card.message_id, exc) from exc
+
+    def _clear_pending(self, conn, incident_id) -> None:
+        if conn is None:
+            return
+        try:
+            store.clear_pending_notification(conn, incident_id, CHANNEL, _stamp(self.clock))
+        except Exception as exc:
+            raise NotifierStoreError(incident_id, self.message_of(incident_id), exc) from exc
 
     # -- publishing ------------------------------------------------------------
 
@@ -435,12 +479,13 @@ class Notifier:
                     self.cards[incident_id] = card
                 self._persist(conn, incident_id, card)
                 return "adopted"
-            if reuse_from is not None and self.message_of(reuse_from) and (
-                    is_telegram_id(self.message_of(reuse_from)) or not getattr(self.telegram, "real", True)):
-                card = Card(message_id=self.message_of(reuse_from), sent_hash=None, severity=severity)
+            reuse_card = self.card(conn, reuse_from) if reuse_from is not None else None
+            if reuse_card is not None and (is_telegram_id(reuse_card.message_id) or not real):
+                card = Card(message_id=reuse_card.message_id, sent_hash=None, severity=severity)
                 with self._lock:
                     self.cards[incident_id] = card
                     self.pending.pop(reuse_from, None)
+                self._clear_pending(conn, reuse_from)
                 self._edit_now(card, text)
                 self._persist(conn, incident_id, card)
                 return "reused"
@@ -452,6 +497,7 @@ class Notifier:
             self._persist(conn, incident_id, card)
             return "sent"
 
+        severity_changed = False
         if SEVERITY_RANK.get(severity, 1) > SEVERITY_RANK.get(card.severity, 1):
             # A closed incident never rings: its card is only being edited to RESOLVED.
             if severity == "critical" and not resolved:
@@ -460,21 +506,25 @@ class Notifier:
                                    reply_to=card.message_id)
                 self.replies += 1
             card.severity = severity
-            card.persisted = False  # save the new severity with the next flush
+            severity_changed = True
 
         digest = text_hash(text)
         now = self.clock.now()
         with self._lock:
             if digest == card.sent_hash:
-                self.pending.pop(incident_id, None)
+                had_pending = self.pending.pop(incident_id, None) is not None
+                if had_pending or severity_changed:
+                    self._persist(conn, incident_id, card)
                 return "unchanged"
             pending = self.pending.get(incident_id)
             if pending is None:
-                self.pending[incident_id] = PendingEdit(text, now, now + self.quiet, severity)
+                pending = PendingEdit(text, now, now + self.quiet, severity)
+                self.pending[incident_id] = pending
             else:
                 pending.text = text
                 pending.severity = severity
                 pending.due = min(now + self.quiet, pending.first + self.max_wait)
+        self._persist_pending(conn, incident_id, card, pending)
         return "queued"
 
     def _edit_now(self, card: Card, text: str) -> None:

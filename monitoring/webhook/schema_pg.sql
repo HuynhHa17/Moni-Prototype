@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     status            TEXT        NOT NULL CHECK (status IN ('firing', 'resolved')),
     ends_at           TIMESTAMPTZ,
     missing_firing    INTEGER     NOT NULL DEFAULT 0 CHECK (missing_firing IN (0, 1)),
+    forced_unknown    INTEGER     NOT NULL DEFAULT 0 CHECK (forced_unknown IN (0, 1)),
     first_received_at TIMESTAMPTZ NOT NULL,
     last_received_at  TIMESTAMPTZ NOT NULL,
     UNIQUE (fingerprint, starts_at)
@@ -66,18 +67,34 @@ CREATE TABLE IF NOT EXISTS incident_episodes (
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
-    incident_id    BIGINT      NOT NULL REFERENCES incidents (id),
-    channel        TEXT        NOT NULL,
-    message_id     TEXT        NOT NULL,
-    last_sent_hash TEXT        NOT NULL,
-    severity       TEXT,
-    updated_at     TIMESTAMPTZ NOT NULL,
+    incident_id      BIGINT      NOT NULL REFERENCES incidents (id),
+    channel          TEXT        NOT NULL,
+    message_id       TEXT        NOT NULL,
+    last_sent_hash   TEXT        NOT NULL,
+    severity         TEXT,
+    pending_text     TEXT,
+    pending_first    TIMESTAMPTZ,
+    pending_due      TIMESTAMPTZ,
+    pending_severity TEXT,
+    merged_ids_json  JSONB       NOT NULL DEFAULT '[]'::jsonb,
+    updated_at       TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (incident_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS engine_meta (
+    key        TEXT        PRIMARY KEY,
+    value      TEXT        NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_incidents_open        ON incidents (status, root_cause);
 CREATE INDEX IF NOT EXISTS idx_incident_episodes_ep  ON incident_episodes (episode_id);
 
--- ENG-04: severity of the card as last sent, kept across restarts. Databases
--- created before it gain the column here (NULL = fall back to incidents.severity).
+-- ENG-04 & ENG-08: online migrations for databases created on earlier versions.
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS severity TEXT;
+ALTER TABLE episodes ADD COLUMN IF NOT EXISTS forced_unknown INTEGER NOT NULL DEFAULT 0 CHECK (forced_unknown IN (0, 1));
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_text TEXT;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_first TIMESTAMPTZ;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_due TIMESTAMPTZ;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_severity TEXT;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS merged_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb;

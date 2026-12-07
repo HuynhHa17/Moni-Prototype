@@ -15,8 +15,8 @@ from failopen import FailOpen, read_wal
 from flap import FlapDampener
 from metrics import METRICS, _FAILOPEN_STAGES
 from notifier import (
-    LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient, TelegramError,
-    is_telegram_id, render_card,
+    CHANNEL, LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient,
+    TelegramError, is_telegram_id, render_card,
 )
 from payload import normalize_alert
 from reconciler import Reconciler
@@ -204,8 +204,11 @@ class Engine:
         self._merged_messages: set[str] = set()      # Fail-Open messages already turned into "↪"
         self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
         self._dag_saved = False
+        self._hydrated = False
+        self._last_watchdog_at: float | None = None
         self._obs: dict = {}
         self.failopen_active = False
+        self._try_hydrate()
 
     # -- configuration -----------------------------------------------------------
 
@@ -272,6 +275,109 @@ class Engine:
     def _source(self, node: str | None) -> str:
         return source_of(self.dag.nodes[node]) if node else PROMETHEUS
 
+    # -- state hydration from DB -----------------------------------------------------
+
+    def _try_hydrate(self) -> bool:
+        with self._lock:
+            if self._hydrated:
+                return True
+            if not store.is_postgres(self.db_target) and not pathlib.Path(self.db_target).exists():
+                return False
+            try:
+                conn = self.connect()
+            except Exception as exc:
+                log.warning("chưa nạp được trạng thái Engine từ CSDL lúc khởi động: %s", exc)
+                return False
+            try:
+                self._hydrate(conn)
+            except Exception as exc:
+                log.warning("lỗi khi nạp trạng thái Engine từ CSDL: %s", exc)
+                return False
+            finally:
+                conn.close()
+            return True
+
+    def _ensure_hydrated(self, conn) -> None:
+        if not self._hydrated:
+            self._hydrate(conn)
+
+    def _hydrate(self, conn) -> None:
+        """Rebuild all in-memory Engine caches from PostgreSQL / SQLite."""
+        now = self.clock.now()
+
+        # 1. Watermarks: event-time MAX(starts_at / ends_at) grouped by telemetry source.
+        max_by_source: dict[str, float] = {}
+        for row in store.episode_watermark_rows(conn):
+            if row["alertname"] in BYPASS_ALERTS or row["alertname"] == WATCHDOG:
+                continue
+            stamp = row["ends_at"] if row["status"] == "resolved" and row["ends_at"] else row["starts_at"]
+            if not stamp:
+                continue
+            try:
+                ts = parse_time(stamp)
+            except (TypeError, ValueError):
+                continue
+            src = self._source(self.node_of(row["labels"]))
+            if src not in max_by_source or ts > max_by_source[src]:
+                max_by_source[src] = ts
+        for src, ts in max_by_source.items():
+            self.watermarks.observe(src, ts)
+
+        wd_stamp = store.get_meta(conn, "watchdog_prometheus_at")
+        if wd_stamp:
+            try:
+                wd_ts = parse_time(wd_stamp)
+                self._last_watchdog_at = wd_ts
+                if now - wd_ts <= 300.0:
+                    self.watermarks.set_alive(PROMETHEUS, True)
+            except (TypeError, ValueError):
+                pass
+
+        # 2. Flap dampener: open/close transitions from incidents grouped by root_cause.
+        since_iso = format_time(now - self.flap.window)
+        for inc in store.recent_incidents_for_flap(conn, since_iso):
+            key = f"root:{inc['root_cause']}"
+            open_stamp = inc.get("created_at") or inc.get("t0")
+            if open_stamp:
+                try:
+                    self.flap.record(key, "firing", parse_time(open_stamp))
+                except (TypeError, ValueError):
+                    pass
+            if inc.get("status") == "resolved" and inc.get("resolved_at"):
+                try:
+                    self.flap.record(key, "resolved", parse_time(inc["resolved_at"]))
+                except (TypeError, ValueError):
+                    pass
+
+        # 3. Recovery grace: symptom episodes joined with recently resolved incidents.
+        cutoff_iso = format_time(now - self.recovery_grace)
+        for ep_id, resolved_at in store.active_symptom_graces(conn, cutoff_iso):
+            try:
+                until = parse_time(resolved_at) + self.recovery_grace
+            except (TypeError, ValueError):
+                continue
+            if until > now:
+                self._grace.setdefault(ep_id, until)
+
+        # 4. Forced-UNKNOWN fingerprints from Reconciler.close_stale.
+        self._unknown.update(store.forced_unknown_fingerprints(conn))
+
+        # 5. Notifier cards, pending coalesced edits, merged Fail-Open ids & last incident per root.
+        notif_rows = store.all_notifications_state(conn, CHANNEL)
+        self.notifier.restore(notif_rows)
+        real = getattr(self.notifier.telegram, "real", True)
+        for row in notif_rows:
+            self._merged_messages.update(row["merged_ids"])
+            if is_telegram_id(row["message_id"]) or not real:
+                self._last_incident_of_root[row["root_cause"]] = row["incident_id"]
+
+        # 6. Episode -> card message_id map for Fail-Open deduplication.
+        for fp, starts_at, msg_id in store.episode_card_links(conn, CHANNEL):
+            if is_telegram_id(msg_id) or not real:
+                self._card_of_key[episode_key(fp, starts_at)] = msg_id
+
+        self._hydrated = True
+
     # -- entry points ----------------------------------------------------------------
 
     def process(self, group_key, alerts, adopt=None, replay=False):
@@ -306,6 +412,7 @@ class Engine:
             try:
                 conn = self.connect()
                 try:
+                    self._ensure_hydrated(conn)
                     recorded = self._ingest(conn, group_key, batch, now)            # 1
                     for (index, _), outcome in zip(work, recorded):
                         outcomes[index] = outcome
@@ -363,6 +470,7 @@ class Engine:
             try:
                 conn = self.connect()
                 try:
+                    self._ensure_hydrated(conn)
                     views, created = self._correlate(conn, now)
                     self._forecast(views)
                     self._dampen(conn, views, [], created, now)
@@ -378,6 +486,7 @@ class Engine:
 
     def tick(self) -> None:
         """One timer round: due edits, then WAL recovery, then refresh."""
+        self._try_hydrate()
         self.notifier.flush(self.connect)
         self._round()
         self.notifier.flush(self.connect)
@@ -428,8 +537,20 @@ class Engine:
         return pending
 
     def mark_unknown(self, fingerprints) -> None:
+        fps = [str(fp) for fp in fingerprints if fp]
+        if not fps:
+            return
         with self._lock:
-            self._unknown.update(fingerprints)
+            self._unknown.update(fps)
+            try:
+                conn = self.connect()
+                try:
+                    self._ensure_hydrated(conn)
+                    store.set_forced_unknown(conn, fps)
+                finally:
+                    conn.close()
+            except Exception as exc:
+                log.warning("chưa ghi được cờ forced_unknown xuống CSDL: %s", exc)
 
     def start_ticker(self, interval: float = 1.0, refresh_every: float = 5.0):
         stop = threading.Event()
@@ -453,6 +574,16 @@ class Engine:
     def _watchdog(self, alerts, now) -> None:
         self.metrics.set_last_processed(now)
         self.watermarks.set_alive(PROMETHEUS, True)
+        self._last_watchdog_at = now
+        if not self.failopen_active:
+            try:
+                conn = self.connect()
+                try:
+                    store.set_meta(conn, "watchdog_prometheus_at", format_time(now), format_time(now))
+                finally:
+                    conn.close()
+            except Exception:
+                pass
         body = json.dumps({
             "version": "4", "status": "firing", "receiver": "engine",
             "alerts": [{
@@ -521,7 +652,7 @@ class Engine:
     def _observe(self, node: str, episodes: list, sentinel: SentinelStatus | None):
         states = []
         for ep in episodes:
-            if ep["fingerprint"] in self._unknown:
+            if ep.get("forced_unknown") or ep["fingerprint"] in self._unknown:
                 states.append(UNKNOWN)
                 continue
             raw = str(ep["labels"].get(STATE_LABEL, "down")).lower()
@@ -770,16 +901,14 @@ class Engine:
     # -- 4. Flap Dampener ---------------------------------------------------------------------
 
     def _dampen(self, conn, views, batch, created, now) -> None:
-        for alert in batch:
-            self.flap.record(f"fp:{alert['fingerprint']}", alert["status"], now)
+        stamp_now = parse_time(format_time(now))
         for view in views:
             key = f"root:{view.root_cause}"
             if view.incident_id in created:
-                self.flap.record(key, "firing", now)
+                self.flap.record(key, "firing", stamp_now)
             elif view.status == "resolved":
-                self.flap.record(key, "resolved", now)
-            flapping = self.flap.is_flapping(key, now) or any(
-                self.flap.is_flapping(f"fp:{fp}", now) for fp, _ in view.keys)
+                self.flap.record(key, "resolved", stamp_now)
+            flapping = self.flap.is_flapping(key, stamp_now)
             view.flapping = flapping
             if flapping != view.stored_flapping:
                 store.update_incident(conn, view.incident_id, updated_at=format_time(now), flapping=flapping)
@@ -813,6 +942,7 @@ class Engine:
                 continue
             message_id = self.notifier.message_of(view.incident_id)
             # Extra Fail-Open messages of the same incident point to the card.
+            newly_merged = []
             for extra in dict.fromkeys(offered):
                 if (not extra or extra == message_id or extra in self._merged_messages
                         or not is_telegram_id(extra)):
@@ -821,8 +951,14 @@ class Engine:
                     self.notifier.edit_message(extra, f"↪ Đã gộp vào sự cố #{view.incident_id} "
                                                       f"({view.root_cause}).")
                     self._merged_messages.add(extra)
+                    newly_merged.append(extra)
                 except Exception as exc:
                     log.warning("không sửa được tin Fail-Open %s: %s", extra, exc)
+            if newly_merged:
+                try:
+                    store.add_merged_messages(conn, view.incident_id, CHANNEL, newly_merged, format_time(self.clock.now()))
+                except Exception as exc:
+                    log.warning("không lưu được merged_ids cho sự cố #%s: %s", view.incident_id, exc)
             if message_id:
                 for key in view.keys:
                     self._card_of_key[key] = message_id
@@ -854,6 +990,8 @@ class Engine:
     def _watermark(self, conn, views, now) -> None:
         """Move the lock fields of open incidents; re-render the cards that changed."""
         try:
+            if self._last_watchdog_at is not None and now - self._last_watchdog_at <= 300.0:
+                store.set_meta(conn, "watchdog_prometheus_at", format_time(self._last_watchdog_at), format_time(now))
             changed = []
             for view in views:
                 if view.status != "open":

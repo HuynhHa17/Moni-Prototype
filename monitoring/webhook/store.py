@@ -68,11 +68,22 @@ def init_db(target: str) -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQLITE.read_text(encoding="utf-8"))
         version = conn.execute("PRAGMA user_version").fetchone()[0]
+        ep_columns = {row[1] for row in conn.execute("PRAGMA table_info(episodes)")}
+        if "forced_unknown" not in ep_columns:
+            conn.execute("ALTER TABLE episodes ADD COLUMN forced_unknown INTEGER NOT NULL DEFAULT 0")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(notifications)")}
-        if "severity" not in columns:  # ENG-04, databases created before it
-            conn.execute("ALTER TABLE notifications ADD COLUMN severity TEXT")
-        if version < 3:  # 2 = incident tables of ADR-05.6, 3 = notifications.severity
-            conn.execute("PRAGMA user_version = 3")
+        for col_name, col_ddl in (
+            ("severity", "TEXT"),
+            ("pending_text", "TEXT"),
+            ("pending_first", "TEXT"),
+            ("pending_due", "TEXT"),
+            ("pending_severity", "TEXT"),
+            ("merged_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col_name not in columns:
+                conn.execute(f"ALTER TABLE notifications ADD COLUMN {col_name} {col_ddl}")
+        if version < 4:  # 2 = ADR-05.6, 3 = notifications.severity, 4 = ENG-08 full DB state
+            conn.execute("PRAGMA user_version = 4")
     finally:
         conn.close()
     with _INIT_LOCK:
@@ -166,6 +177,10 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
         )
 
     conn.execute(
+        "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = ? AND forced_unknown = 1",
+        (alert["fingerprint"],),
+    )
+    conn.execute(
         """INSERT INTO events (episode_id, status, ends_at, received_at, group_key, outcome)
            VALUES (?, ?, ?, ?, ?, ?)""",
         (episode_id, alert["status"], alert["ends_at"], received_at, group_key, outcome),
@@ -218,6 +233,10 @@ def _record_one_pg(cur, alert, group_key, received_at):
             (received_at, episode_id),
         )
 
+    cur.execute(
+        "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = %s AND forced_unknown = 1",
+        (alert["fingerprint"],),
+    )
     cur.execute(
         """INSERT INTO events (episode_id, status, ends_at, received_at, group_key, outcome)
            VALUES (%s, %s, %s, %s, %s, %s)""",
@@ -407,8 +426,57 @@ def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updat
          " VALUES (?, ?, ?, ?, ?, ?)"
          " ON CONFLICT (incident_id, channel) DO UPDATE SET message_id = excluded.message_id,"
          " last_sent_hash = excluded.last_sent_hash, updated_at = excluded.updated_at,"
-         " severity = COALESCE(excluded.severity, notifications.severity)",
+         " severity = COALESCE(excluded.severity, notifications.severity),"
+         " pending_text = NULL, pending_first = NULL, pending_due = NULL, pending_severity = NULL",
          (incident_id, channel, str(message_id), sent_hash, updated_at or utc_now(), severity))
+
+
+def set_pending_notification(conn, incident_id, channel, severity, pending_text, pending_first,
+                             pending_due, pending_severity, updated_at=None) -> None:
+    _run(conn,
+         "UPDATE notifications SET severity = COALESCE(?, severity), pending_text = ?,"
+         " pending_first = ?, pending_due = ?, pending_severity = ?, updated_at = ?"
+         " WHERE incident_id = ? AND channel = ?",
+         (severity, pending_text, pending_first, pending_due, pending_severity,
+          updated_at or utc_now(), incident_id, channel))
+
+
+def clear_pending_notification(conn, incident_id, channel, updated_at=None) -> None:
+    _run(conn,
+         "UPDATE notifications SET pending_text = NULL, pending_first = NULL,"
+         " pending_due = NULL, pending_severity = NULL, updated_at = ?"
+         " WHERE incident_id = ? AND channel = ?",
+         (updated_at or utc_now(), incident_id, channel))
+
+
+def add_merged_messages(conn, incident_id, channel, message_ids, updated_at=None) -> None:
+    if not message_ids:
+        return
+    row = _run(conn,
+               "SELECT merged_ids_json FROM notifications WHERE incident_id = ? AND channel = ?",
+               (incident_id, channel), fetch="one")
+    if row is None:
+        return
+    existing = _as_json(row[0]) if row[0] is not None else []
+    if not isinstance(existing, list):
+        existing = []
+    merged = list(dict.fromkeys([*(str(m) for m in existing), *(str(m) for m in message_ids if m)]))
+    _run(conn,
+         "UPDATE notifications SET merged_ids_json = ?j, updated_at = ?"
+         " WHERE incident_id = ? AND channel = ?",
+         (_json(merged), updated_at or utc_now(), incident_id, channel))
+
+
+def set_meta(conn, key: str, value: str, updated_at=None) -> None:
+    _run(conn,
+         "INSERT INTO engine_meta (key, value, updated_at) VALUES (?, ?, ?)"
+         " ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+         (key, str(value), updated_at or utc_now()))
+
+
+def get_meta(conn, key: str) -> str | None:
+    row = _run(conn, "SELECT value FROM engine_meta WHERE key = ?", (key,), fetch="one")
+    return str(row[0]) if row is not None else None
 
 
 def get_card_state(conn, incident_id, channel) -> dict | None:
@@ -430,7 +498,7 @@ def get_card_state(conn, incident_id, channel) -> dict | None:
 # Engine pipeline reads (spec v12, section 3).
 
 _EPISODE_KEYS = ("id", "fingerprint", "starts_at", "alertname", "host", "service",
-                 "severity", "labels", "annotations")
+                 "severity", "labels", "annotations", "forced_unknown")
 
 
 def _as_text_time(value):
@@ -444,14 +512,14 @@ def _as_text_time(value):
 def _as_json(value):
     if isinstance(value, str):
         return json.loads(value)
-    return value or {}
+    return value if value is not None else {}
 
 
 def firing_episodes(conn) -> list[dict]:
     """Every episode still firing, oldest first."""
     rows = _run(conn,
                 "SELECT id, fingerprint, starts_at, alertname, host, service, severity,"
-                " labels_json, annotations_json FROM episodes WHERE status = 'firing'"
+                " labels_json, annotations_json, forced_unknown FROM episodes WHERE status = 'firing'"
                 " ORDER BY starts_at, id",
                 fetch="all")
     out = []
@@ -461,8 +529,109 @@ def firing_episodes(conn) -> list[dict]:
         record["starts_at"] = _as_text_time(record["starts_at"])
         record["labels"] = _as_json(record["labels"])
         record["annotations"] = _as_json(record["annotations"])
+        record["forced_unknown"] = bool(record["forced_unknown"])
         out.append(record)
     return out
+
+
+def set_forced_unknown(conn, fingerprints) -> None:
+    fps = sorted({str(fp) for fp in fingerprints if fp})
+    for fp in fps:
+        _run(conn,
+             "UPDATE episodes SET forced_unknown = 1 WHERE status = 'firing' AND fingerprint = ?",
+             (fp,))
+
+
+def forced_unknown_fingerprints(conn) -> set[str]:
+    rows = _run(conn,
+                "SELECT DISTINCT fingerprint FROM episodes WHERE status = 'firing' AND forced_unknown = 1",
+                fetch="all")
+    return {str(r[0]) for r in rows}
+
+
+def episode_watermark_rows(conn) -> list[dict]:
+    """Event-time fields of every stored episode, to rebuild per-source watermarks."""
+    rows = _run(conn,
+                "SELECT alertname, status, starts_at, ends_at, labels_json FROM episodes ORDER BY id",
+                fetch="all")
+    return [{
+        "alertname": r[0],
+        "status": r[1],
+        "starts_at": _as_text_time(r[2]),
+        "ends_at": _as_text_time(r[3]),
+        "labels": _as_json(r[4]),
+    } for r in rows]
+
+
+def recent_incidents_for_flap(conn, since_iso: str) -> list[dict]:
+    """Incidents of any root_cause active since ``since_iso``, ordered chronologically."""
+    rows = _run(conn,
+                "SELECT id, root_cause, status, t0, created_at, resolved_at FROM incidents"
+                " WHERE root_cause IN ("
+                "     SELECT DISTINCT root_cause FROM incidents"
+                "     WHERE t0 >= ? OR created_at >= ? OR (resolved_at IS NOT NULL AND resolved_at >= ?)"
+                " ) ORDER BY id ASC",
+                (since_iso, since_iso, since_iso), fetch="all")
+    return [{
+        "id": int(r[0]),
+        "root_cause": r[1],
+        "status": r[2],
+        "t0": _as_text_time(r[3]),
+        "created_at": _as_text_time(r[4]),
+        "resolved_at": _as_text_time(r[5]),
+    } for r in rows]
+
+
+def active_symptom_graces(conn, cutoff_iso: str) -> list[tuple[int, str]]:
+    """(episode_id, incident.resolved_at) for symptom episodes of recently resolved incidents."""
+    rows = _run(conn,
+                "SELECT ie.episode_id, i.resolved_at FROM incident_episodes ie"
+                " JOIN incidents i ON i.id = ie.incident_id"
+                " WHERE ie.role = 'symptom' AND i.status = 'resolved'"
+                "   AND i.resolved_at IS NOT NULL AND i.resolved_at > ?"
+                " ORDER BY i.id ASC",
+                (cutoff_iso,), fetch="all")
+    return [(int(r[0]), _as_text_time(r[1])) for r in rows]
+
+
+def all_notifications_state(conn, channel: str) -> list[dict]:
+    """Every persisted card, pending coalesced edit and merged Fail-Open message id."""
+    rows = _run(conn,
+                "SELECT n.incident_id, n.message_id, n.last_sent_hash, n.severity,"
+                " n.pending_text, n.pending_first, n.pending_due, n.pending_severity,"
+                " n.merged_ids_json, i.root_cause, i.severity, i.status"
+                " FROM notifications n JOIN incidents i ON i.id = n.incident_id"
+                " WHERE n.channel = ? ORDER BY n.incident_id ASC",
+                (channel,), fetch="all")
+    out = []
+    for r in rows:
+        merged = _as_json(r[8]) if r[8] is not None else []
+        out.append({
+            "incident_id": int(r[0]),
+            "message_id": str(r[1]),
+            "sent_hash": r[2],
+            "severity": (r[3] or r[10] or "warning").lower(),
+            "pending_text": r[4],
+            "pending_first": _as_text_time(r[5]),
+            "pending_due": _as_text_time(r[6]),
+            "pending_severity": (r[7] or r[3] or r[10] or "warning").lower(),
+            "merged_ids": [str(m) for m in merged] if isinstance(merged, list) else [],
+            "root_cause": r[9],
+            "status": r[11],
+        })
+    return out
+
+
+def episode_card_links(conn, channel: str) -> list[tuple[str, str, str]]:
+    """(fingerprint, starts_at, message_id) in incident_id order for _card_of_key."""
+    rows = _run(conn,
+                "SELECT e.fingerprint, e.starts_at, n.message_id"
+                " FROM incident_episodes ie"
+                " JOIN episodes e ON e.id = ie.episode_id"
+                " JOIN notifications n ON n.incident_id = ie.incident_id AND n.channel = ?"
+                " ORDER BY ie.incident_id ASC, ie.episode_id ASC",
+                (channel,), fetch="all")
+    return [(str(r[0]), _as_text_time(r[1]), str(r[2])) for r in rows]
 
 
 def linked_episodes(conn, incident_id) -> list[dict]:
