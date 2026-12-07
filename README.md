@@ -57,6 +57,7 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 | **1. Lỗi cứng & Ngưỡng tĩnh** | Sự cố tức thời / bão hòa tài nguyên | `ServiceHttpDown` (`critical`), `HostDown`, `HostHighCpu`, `HostHighMemory`, `FilesystemAlmostFull`, `FilesystemInodesAlmostFull` |
 | **2. Mất dữ liệu & Self-Health** | Ngăn lỗi chết trong im lặng | `ExporterDown`, `ProbeScrapeFailed`, `TargetMissing` *(khớp theo `job, host, target_id`)*, `PrometheusConfigReloadFailed`, `PrometheusRuleEvaluationFailures`, `AlertmanagerNotificationFailed`, `PrometheusTSDBNearCap` |
 | **3. Triệu chứng dịch vụ (M2b)** | Chất lượng trải nghiệm người dùng | `ServiceSloFastBurn` & `ServiceSloSlowBurn` (đa cửa sổ + low-traffic guard), `ContainerDown`, `ContainerHighMemory` |
+| **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly`, `HttpTrafficAnomaly`, `HttpLatencyAnomaly` (z-score 5m so với nền 6h) |
 
 ---
 

@@ -21,6 +21,8 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: unknown
+              node: node-exporter
               job: node
               instance: alpha:9100
               host: alpha
@@ -45,6 +47,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: unknown
               job: http
               instance: http://alpha:8080/health
               host: alpha
@@ -72,6 +75,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: unknown
               job: icmp
               instance: 192.0.2.21
               host: alpha
@@ -106,6 +110,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: unknown
               job: http
               host: alpha
               environment: lab
@@ -145,6 +150,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: anomaly
               job: prometheus
               instance: localhost:9090
             exp_annotations:
@@ -158,6 +164,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              moni_state: anomaly
               job: alertmanager
               instance: alertmanager:9093
               integration: webhook

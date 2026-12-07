@@ -9,6 +9,7 @@ groups:
         for: 1m
         labels:
           severity: critical
+          moni_state: down
         annotations:
           summary: "Dịch vụ {{ $labels.service }} trên {{ $labels.host }} không đạt kiểm tra HTTP"
           description: "Kiểm tra {{ $labels.instance }} thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả probe (up = 1). Người dùng gọi endpoint này có thể đang nhận lỗi; nguyên nhân chưa xác định."
@@ -40,6 +41,7 @@ groups:
         for: 1m
         labels:
           severity: warning
+          moni_state: down
         annotations:
           summary: "Container {{ $labels.container_label_com_docker_compose_service }} trên {{ $labels.host }} không còn được quan sát"
           description: "Container service {{ $labels.container_label_com_docker_compose_service }} thuộc project {{ $labels.container_label_com_docker_compose_project }} không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
@@ -57,6 +59,7 @@ groups:
         for: 1m
         labels:
           severity: critical
+          moni_state: down
         annotations:
           summary: "Host {{ $labels.host }} không phản hồi kiểm tra reachability (ICMP)"
           description: "Kiểm tra ICMP tới {{ $labels.instance }} thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả từ Blackbox (up = 1). Host có thể đã tắt, mất mạng hoặc bị tường lửa chặn ICMP; chưa kết luận chỉ từ node_exporter."

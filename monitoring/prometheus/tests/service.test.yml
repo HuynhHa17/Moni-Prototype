@@ -20,6 +20,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              moni_state: anomaly
               job: podinfo
               instance: alpha:9797
               host: workload-vm2
@@ -99,6 +100,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              moni_state: anomaly
               job: podinfo
               instance: alpha:9797
               host: workload-vm2

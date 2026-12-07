@@ -549,6 +549,102 @@ class ServiceNodeTests(unittest.TestCase):
         self.assertEqual(dagmod.load_json(dag.to_json()).resolve("nginx"), "moni-nginx")
 
 
+class LabTuningTests(unittest.TestCase):
+    """Findings of the 2-VM lab run: cards #14/#15, #16 and #17."""
+
+    def test_bypass_alerts_never_become_cards(self):
+        rig = Rig(self, dag=vm2_topology())
+        engine_down = alert("EngineFailOpen", "fp-eng", at(0), severity="critical", stage="ingest")
+        outcomes, code = rig.send(engine_down)
+        self.assertEqual((outcomes, code), (["bypass"], 200))
+        self.assertEqual(rig.incidents(), [])
+        self.assertEqual(rig.tg.calls, [])
+
+    def test_catch_up_skips_engine_self_alerts(self):
+        rig = Rig(self, dag=vm2_topology())
+        am = [{"fingerprint": f"fp-{name}", "startsAt": at(0), "annotations": {},
+               "labels": {"alertname": name, "severity": "critical", "job": "webhook"}}
+              for name in ("EngineDown", "EngineLagging", "EngineFailOpen")]
+        am.append({"fingerprint": "fp-nginx", "startsAt": at(10), "annotations": {},
+                   "labels": {"alertname": "ServiceHttpDown", "severity": "critical",
+                              "host": "workload-vm2", "service": "moni-nginx"}})
+        rig.engine.reconciler = Reconciler(
+            rig.engine, app.normalize_alert, alertmanager_url="http://am:9093",
+            opener=lambda *_a, **_k: FakeResponse(json.dumps(am).encode()))
+        caught = rig.engine.reconciler.catch_up()
+        self.assertEqual([a["alertname"] for a in caught], ["ServiceHttpDown"])
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["moni-nginx"])
+
+    def test_engine_alerts_stored_before_the_filter_get_their_cards_resolved(self):
+        rig = Rig(self, dag=vm2_topology())
+        conn = store.connect(rig.db)
+        try:  # what an older Engine stored (cards #14, #15)
+            store.record_alerts(conn, "old", [alert("EngineLagging", "fp-lag", at(0), severity="critical")])
+            version = store.save_dag_snapshot(conn, rig.engine.dag.to_json())
+            stale = store.open_incident(conn, "alert:fp-lag", version, at(0))
+        finally:
+            conn.close()
+        rig.engine.tick()
+        self.assertEqual(rig.incident(stale)["status"], "resolved")
+
+    def test_recovered_root_gives_its_symptoms_a_grace_period(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)))
+        nginx = rig.incidents()[0]
+        rig.clock.advance(120)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        self.assertEqual(rig.incident(nginx["id"])["status"], "resolved")
+        self.assertEqual(len(rig.incidents()), 1, "podinfo waits: Prometheus has not re-scraped it yet")
+        rig.clock.advance(4)  # the next scrape clears podinfo (card #16 was this 4 s ghost)
+        rig.send(http_down("podinfo", "fp-podinfo", at(30)) | {"status": "resolved", "ends_at": at(154)})
+        rig.clock.advance(60)
+        rig.engine.tick()
+        self.assertEqual(len(rig.incidents()), 1)
+        self.assertEqual(len(rig.tg.of("send")), 1, "no ghost card")
+
+    def test_symptom_still_failing_after_the_grace_period_opens_its_own_incident(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)))
+        rig.clock.advance(120)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        rig.clock.advance(20)
+        rig.engine.tick()
+        self.assertEqual(len(rig.incidents()), 1, "still inside the 30 s grace")
+        rig.clock.advance(15)
+        rig.engine.tick()
+        incidents = rig.incidents()
+        self.assertEqual([(i["root_cause"], i["status"]) for i in incidents],
+                         [("moni-nginx", "resolved"), ("podinfo", "open")])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_buffering_root_without_ttl_query_has_no_reserve_line(self):
+        # buffering is for real reserves (UPS battery); a node with no ttl_query
+        # has no "Gốc đang chạy dự phòng" line, its dependants are AT_RISK.
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), host="workload-vm2", moni_state="buffering"))
+        incident = rig.incidents()[0]
+        self.assertEqual(incident["blast_radius"]["impacted"], [])
+        self.assertEqual(incident["blast_radius"]["at_risk"],
+                         ["cadvisor", "moni-nginx", "node-exporter", "podinfo"])
+        self.assertNotIn("chạy dự phòng", rig.tg.of("send")[0][2])
+
+    def test_anomaly_left_by_a_recovered_root_also_waits_out_the_grace(self):
+        rig = Rig(self, dag=vm2_topology())
+        burn = alert("ServiceSloFastBurn", "fp-burn", at(30), severity="critical", host="workload-vm2",
+                     service="podinfo", job="podinfo", moni_state="anomaly")
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("podinfo", "fp-podinfo", at(30)), burn)
+        rig.clock.advance(120)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        rig.clock.advance(4)  # podinfo clears at the next scrape; the 5m SLO window lags behind
+        rig.send(http_down("podinfo", "fp-podinfo", at(30)) | {"status": "resolved", "ends_at": at(154)})
+        self.assertEqual(len(rig.incidents()), 1, "no anomaly card inside the grace period")
+        rig.clock.advance(30)
+        rig.engine.tick()
+        self.assertEqual([(i["root_cause"], i["status"]) for i in rig.incidents()],
+                         [("moni-nginx", "resolved"), ("anomaly:podinfo", "open")],
+                         "still burning after the grace: it gets its own anomaly card")
+
+
 class ReconcilerTests(unittest.TestCase):
     def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)
@@ -662,6 +758,88 @@ class MetricsTests(unittest.TestCase):
         self.assertIn("# TYPE engine_last_processed_timestamp_seconds gauge", text)
         self.assertIn('moni_engine_failopen_total{stage="ingest"} 1', text)
         self.assertIn('moni_engine_failopen_total{stage="notifier"} 0', text)
+
+
+
+def high_cpu(fingerprint, starts, host="workload-vm2"):
+    return alert("HostHighCpu", fingerprint, starts, host=host, job="node", moni_state="anomaly")
+
+
+class AnomalyTests(unittest.TestCase):
+    """COR-04: an anomaly (moni_state: anomaly) is never an outage."""
+
+    def test_high_cpu_alone_impacts_nothing_and_gets_an_anomaly_card(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(high_cpu("fp-cpu", at(0)))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "anomaly:workload-vm2")
+        self.assertEqual(incidents[0]["blast_radius"], {})
+        self.assertEqual(rig.engine._obs, {}, "an anomaly never becomes obs(v)")
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("[ANOMALY] Bất thường", text)
+        self.assertIn("tại: workload-vm2", text)
+        self.assertNotIn("IMPACTED", text)
+
+    def test_resolved_anomaly_edits_its_own_card(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(high_cpu("fp-cpu", at(0)))
+        rig.clock.advance(300)
+        rig.send(alert("HostHighCpu", "fp-cpu", at(0), status="resolved", ends=at(280),
+                       host="workload-vm2", job="node", moni_state="anomaly"))
+        rig.clock.advance(5)  # past the 3-5 s edit coalescing window
+        rig.engine.tick()
+        self.assertEqual(rig.incidents()[0]["status"], "resolved")
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertIn("[RESOLVED] Bất thường", rig.tg.of("edit")[-1][2])
+
+    def test_slo_burn_on_a_live_service_is_an_anomaly_of_that_service(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("ServiceSloSlowBurn", "fp-slo", at(0), host="workload-vm2", service="podinfo",
+                       moni_state="anomaly"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:podinfo"])
+
+    def test_anomaly_above_the_root_keeps_its_own_card(self):
+        """High CPU on the machine is not explained by its nginx being down."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(0)), high_cpu("fp-cpu", at(5)))
+        roots = sorted(i["root_cause"] for i in rig.incidents())
+        self.assertEqual(roots, ["anomaly:workload-vm2", "moni-nginx"])
+
+    def test_anomaly_on_a_node_below_the_root_is_a_symptom_of_it(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("HostDown", "fp-host", at(0), severity="critical", host="workload-vm2", job="icmp"),
+                 alert("ServiceSloFastBurn", "fp-slo", at(5), severity="critical",
+                       host="workload-vm2", service="podinfo", moni_state="anomaly"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["workload-vm2"])
+        roles = sorted(role for _, role in rig.links(incidents[0]["id"]))
+        self.assertEqual(roles, ["root", "symptom"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertIn("ServiceSloFastBurn", rig.tg.of("send")[0][2])
+
+    def test_open_anomaly_card_is_kept_when_an_outage_starts_later(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(high_cpu("fp-cpu", at(0)))
+        rig.clock.advance(60)
+        rig.send(alert("HostDown", "fp-host", at(60), severity="critical", host="workload-vm2", job="icmp"))
+        roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
+        self.assertEqual(roots, ["anomaly:workload-vm2", "workload-vm2"])
+
+    def test_missing_state_label_still_means_down(self):
+        """Backward compatible: rules without moni_state keep their outage meaning
+        (tests/test_alert_rules.py makes every real rule declare one)."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("HostHighCpu", "fp-cpu", at(0), host="workload-vm2", job="node"))
+        self.assertEqual(rig.incidents()[0]["root_cause"], "workload-vm2")
+
+    def test_lost_measurement_marks_only_the_exporter_unknown(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("ExporterDown", "fp-exp", at(0), host="workload-vm2", job="node",
+                       node="node-exporter", moni_state="unknown"))
+        self.assertEqual(rig.engine._obs, {"node-exporter": app.UNKNOWN})
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["node-exporter"])
+        self.assertEqual(rig.incidents()[0]["blast_radius"]["impacted"], [])
 
 
 if __name__ == "__main__":

@@ -32,6 +32,9 @@ from failopen import read_wal
 log = logging.getLogger("reconciler")
 
 WATCHDOG = "Watchdog"
+# Routed by Alertmanager to telegram-direct, never to the Engine: catching
+# them up would open incident cards that nothing ever resolves.
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpen"})
 
 
 def _key(fingerprint: str, starts_at: str) -> tuple:
@@ -114,7 +117,7 @@ class Reconciler:
         alerts = []
         for index, raw in enumerate(body if isinstance(body, list) else []):
             labels = raw.get("labels") or {}
-            if labels.get("alertname") == WATCHDOG:
+            if labels.get("alertname") == WATCHDOG or labels.get("alertname") in BYPASS_ALERTS:
                 continue
             try:
                 alerts.append(self.normalize({
