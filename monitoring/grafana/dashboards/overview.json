@@ -42,6 +42,13 @@
       "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
       "keepTime": true,
       "includeVars": false
+    },
+    {
+      "title": "Sự cố",
+      "type": "link",
+      "url": "/d/moni-incidents/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
     }
   ],
   "panels": [
