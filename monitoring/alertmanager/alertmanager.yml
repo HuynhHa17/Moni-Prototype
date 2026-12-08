@@ -38,27 +38,6 @@ receivers:
       - url: http://webhook:8080/alerts
         send_resolved: true
 
-  # Heartbeat stage=am on both paths (spec v12, section 2). No integration
-  # until Azure Sentinel exists (CLD-02/CLD-03): a receiver without configs
-  # drops the Watchdog quietly. With placeholder URLs every Watchdog failed,
-  # alertmanager_notifications_failed_total grew each minute and
-  # AlertmanagerNotificationFailed never cleared (lab 07/12, incident #20).
-  # CLD-03: replace the line below with, keeping the Bearer token file:
-  #   webhook_configs:
-  #     - url: http://<sentinel-tailscale-ip>:9095/heartbeat?path=tailscale&stage=am
-  #       send_resolved: false
-  #       http_config:
-  #         authorization:
-  #           type: Bearer
-  #           credentials_file: /etc/alertmanager/sentinel_token
-  #     - url: https://<sentinel-public-dns>/heartbeat?path=public&stage=am
-  #       send_resolved: false
-  #       http_config:
-  #         authorization:
-  #           type: Bearer
-  #           credentials_file: /etc/alertmanager/sentinel_token
-  - name: sentinel
-
   # chat_id stays this placeholder in Git: compose.yaml replaces it at start
   # with TELEGRAM_CHAT_ID of .env (the same chat as the Engine's cards).
   # Do not edit it by hand on VM1.
@@ -74,3 +53,10 @@ receivers:
           {{ .Annotations.description }}
           Xử lý: {{ .Annotations.action }}
           {{ end }}
+
+  # Heartbeat stage=am on both paths (spec v12, section 2). Kept as the last
+  # receiver with no webhook_configs in Git so labs without Cloud Sentinel drop
+  # Watchdog quietly (zero failed notifications). When SENTINEL_TAILSCALE_URL
+  # and/or SENTINEL_URL are set in .env on VM1, monitoring/compose.yaml appends
+  # the Bearer-authenticated webhook_configs into /tmp/alertmanager.yml at start.
+  - name: sentinel

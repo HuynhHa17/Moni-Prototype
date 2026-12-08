@@ -254,6 +254,24 @@ hosts:
         self.assertIn(("icmp", "workload-vm2"), jobs)
         self.assertIn(("icmp", "ipv6-vm"), jobs)
 
+    def test_optional_path_label_propagates_to_targets_and_expected_rules(self):
+        inventory = {
+            "hosts": [{
+                "host": "cloud-workload",
+                "address": "100.64.0.10",
+                "site": "cloud-trial",
+                "rack": "cloud",
+                "team": "infra",
+                "path": "tailscale",
+                "profiles": ["node", "icmp"],
+            }],
+        }
+        result = render.build_targets_from_inventory(inventory)
+        self.assertEqual(result["node.json"][0]["labels"]["path"], "tailscale")
+        self.assertEqual(result["icmp.json"][0]["labels"]["path"], "tailscale")
+        for rule in result["expected.rules.yml"]["groups"][0]["rules"]:
+            self.assertEqual(rule["labels"]["path"], "tailscale")
+
 
 class TopologyRenderingTests(unittest.TestCase):
     """The optional topology: block compiles to .runtime/dag.json (spec v12, 5.1)."""

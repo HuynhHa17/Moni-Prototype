@@ -1,0 +1,10 @@
+sentinel.example.com {
+	# Only the Sentinel endpoints are exposed; everything else is 404.
+	@sentinel path /heartbeat /status /state /healthz
+	handle @sentinel {
+		reverse_proxy 127.0.0.1:9096
+	}
+	handle {
+		respond "not found" 404
+	}
+}

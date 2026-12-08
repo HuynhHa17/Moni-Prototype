@@ -1,0 +1,22 @@
+[Unit]
+Description=Moni Cloud Sentinel (CLD-02)
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=sentinel
+Group=sentinel
+EnvironmentFile=/etc/moni-sentinel/sentinel.env
+ExecStart=/usr/bin/python3 /opt/moni-sentinel/app.py
+# The Tailscale IP may not exist yet right after boot: retry instead of giving up.
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

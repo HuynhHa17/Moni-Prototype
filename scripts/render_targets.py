@@ -297,6 +297,9 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
             "rack": rack,
             "team": team,
         }
+        raw_path = entry.get("path", "")
+        if raw_path != "":
+            base_labels["path"] = label(str(raw_path), f"hosts[{idx}].path")
 
         raw_expected_containers = entry.get("expected_containers", [])
         if not isinstance(raw_expected_containers, list):

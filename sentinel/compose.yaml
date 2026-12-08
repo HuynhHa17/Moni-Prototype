@@ -1,0 +1,26 @@
+name: moni-sentinel
+
+# Optional container deployment for Cloud Sentinel (CLD-02).
+# On small 1 GiB cloud VMs, deploy/moni-sentinel.service runs app.py directly
+# via systemd without Docker overhead (~3-20 MiB RAM).
+services:
+  sentinel:
+    build: .
+    image: moni-sentinel:local
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: 128m
+    cpus: "0.25"
+    environment:
+      SENTINEL_TOKEN_FILE: ${SENTINEL_TOKEN_FILE:-/etc/moni-sentinel/token}
+      SENTINEL_TAILSCALE_BIND: ${SENTINEL_TAILSCALE_BIND:-100.64.0.10:9095}
+      SENTINEL_PUBLIC_BIND: ${SENTINEL_PUBLIC_BIND:-127.0.0.1:9096}
+      SENTINEL_VM2_PROBE_URL: ${SENTINEL_VM2_PROBE_URL:-http://workload-vm2:9100/metrics}
+      SENTINEL_STATUS_CHECKS: ${SENTINEL_STATUS_CHECKS:-cloud-workload=self}
+      SENTINEL_VPN_METRICS_CHECKS: ${SENTINEL_VPN_METRICS_CHECKS:-}
+      TELEGRAM_BOT_TOKEN_FILE: ${TELEGRAM_BOT_TOKEN_FILE:-/etc/moni-sentinel/telegram_bot_token}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DISCORD_WEBHOOK_URL_FILE: ${DISCORD_WEBHOOK_URL_FILE:-/etc/moni-sentinel/discord_webhook_url}
+      SENTINEL_LOG_LEVEL: ${SENTINEL_LOG_LEVEL:-INFO}
+    volumes:
+      - /etc/moni-sentinel:/etc/moni-sentinel:ro

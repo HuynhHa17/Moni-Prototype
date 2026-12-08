@@ -116,40 +116,70 @@ commit**:
 # Token bot Telegram (cùng bot với TELEGRAM_BOT_TOKEN trong .env)
 install -m 600 /dev/null monitoring/alertmanager/telegram_bot_token
 nano monitoring/alertmanager/telegram_bot_token      # dán token, một dòng
-# Bearer token của Azure Sentinel (PR 4); tạm để chuỗi bất kỳ nếu chưa có Sentinel
+# Bearer token chung của Cloud Sentinel (CLD-02/CLD-03)
 install -m 600 /dev/null monitoring/alertmanager/sentinel_token
 nano monitoring/alertmanager/sentinel_token
-# Container alertmanager chạy user nobody: cho phép nó đọc
+# Container alertmanager chạy user nobody (65534); container webhook chạy uid 10001
 sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmanager/sentinel_token
+install -m 600 /dev/null .runtime/sentinel_token
+cp monitoring/alertmanager/sentinel_token .runtime/sentinel_token
+sudo chown 10001 .runtime/sentinel_token
 ```
 
-**Không sửa tay `alertmanager.yml` trên VM1** (OPS-03):
+**Không sửa tay `alertmanager.yml` trên VM1** (OPS-03 & CLD-03):
 
 - `telegram-direct` → `chat_id`: Git giữ giá trị giữ chỗ `-1000000000000`.
   Lúc khởi động, `compose.yaml` thay nó bằng `TELEGRAM_CHAT_ID` của `.env` và
   ghi ra `/tmp/alertmanager.yml` trong container, nên `EngineDown`,
   `EngineLagging` và `EngineFailOpen` vào cùng nhóm với thẻ sự cố của Engine.
   Thiếu `TELEGRAM_CHAT_ID` thì giá trị giữ chỗ được giữ nguyên.
-- `sentinel`: chưa có integration nào cho tới CLD-03 (ALT-12), Watchdog tới
-  receiver này bị bỏ qua lặng lẽ. Khuôn hai URL + Bearer nằm sẵn trong comment
-  để CLD-03 điền IP Tailscale và tên DNS public của máy Sentinel.
+- `sentinel`: Git giữ `- name: sentinel` trống để các phòng lab chưa dựng máy
+  Cloud tự bỏ qua `Watchdog` lặng lẽ (không sinh lỗi gửi thất bại). Khi `.env`
+  khai báo `SENTINEL_TAILSCALE_URL` và/hoặc `SENTINEL_URL`, `compose.yaml` tự
+  sinh khối `webhook_configs:` kèm `credentials_file: /etc/alertmanager/sentinel_token`
+  vào `/tmp/alertmanager.yml` lúc khởi động.
 
 Alertmanager đọc bản trong `/tmp`, nên sau mỗi lần `git pull` đổi
-`alertmanager.yml` hoặc đổi `TELEGRAM_CHAT_ID` phải **restart** (không dùng
-`/-/reload`). Kiểm tra rồi nạp lại:
+`alertmanager.yml` hoặc đổi `TELEGRAM_CHAT_ID` / `SENTINEL_*` phải **restart** /
+`--force-recreate` (không dùng `/-/reload`). Kiểm tra rồi nạp lại:
 
 ```bash
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
-  amtool check-config /etc/alertmanager/alertmanager.yml
-sudo docker compose --env-file .env -f monitoring/compose.yaml restart alertmanager
+  amtool check-config /tmp/alertmanager.yml
+sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate alertmanager
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
-  grep chat_id /tmp/alertmanager.yml          # phải ra chat thật
+  grep -E 'chat_id|heartbeat' /tmp/alertmanager.yml
 ```
 
 `ENGINE_SOURCES` trong `.env` (ENG-05) liệt kê các nguồn số liệu đã triển khai
 mà watermark của Engine chờ. Mặc định là `prometheus`; thêm `oob` khi có DC-01
-và `azure` khi có CLD-03, ví dụ `ENGINE_SOURCES=prometheus,oob`, rồi restart
-webhook.
+và `azure` khi có CLD-03, ví dụ `ENGINE_SOURCES=prometheus,azure`, rồi recreate
+`webhook`.
+
+### 4.2. Triển khai Miền Cloud (`Cloud Sentinel` + `cloud-workload` qua Tailscale)
+
+Miền thứ 3 chạy trên 1 máy ảo Cloud Free Tier (AWS EC2 Free Tier `750 giờ/tháng`
+trong 12 tháng đầu hoặc Azure `B1s` `750 giờ/tháng` trong 12 tháng đầu — luôn
+giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí vượt hạn mức):
+
+1. **Mạng & Tường lửa Cloud (Security Group / NSG):** chỉ mở cổng `22/tcp` (giới
+   hạn IP quản trị), `80/tcp` + `443/tcp` (cho Caddy cấp chứng chỉ Let's Encrypt
+   và phục vụ HTTPS công cộng của Sentinel) và `41641/udp` (Tailscale direct).
+   **Tuyệt đối không mở cổng `9095`, `9096` hay `9100` ra Internet công cộng.**
+2. **Cài đặt `Tailscale`, `Caddy`, `moni-sentinel` và `prometheus-node-exporter`:**
+   làm theo hướng dẫn chi tiết tại [../sentinel/README.md](../sentinel/README.md).
+   Cấu hình `prometheus-node-exporter` chỉ lắng nghe trên giao diện nội bộ /
+   Tailscale hoặc khóa cổng `9100` ngoài Security Group, và trỏ
+   `SENTINEL_STATUS_CHECKS=cloud-workload=http://127.0.0.1:9100/metrics` trong
+   `/etc/moni-sentinel/sentinel.env`.
+3. **Khai báo `cloud-workload` trên `VM1`:** bỏ comment mục `cloud-workload`
+   (`path: tailscale`, `profiles: [node, icmp]`) trong `inventory.yml` với IP
+   Tailscale của máy Cloud, chạy lại `python3 scripts/render_targets.py --inventory-file inventory.yml`
+   và cập nhật `SENTINEL_URL`, `SENTINEL_TAILSCALE_URL`, `SENTINEL_TOKEN_FILE=/etc/moni/sentinel_token`
+   trong `.env`. Nếu dùng Azure `B1s` kèm Service Principal để lấy thêm chỉ số
+   Control Plane (`VmAvailabilityMetric`, `CPU Credits Remaining`), bật thêm
+   profile `--profile azure` và tạo `.runtime/prometheus/targets/cloud_api.json`
+   trỏ tới `azure-exporter:9276` với nhãn `host="cloud-workload"`, `path="public_api"`.
 
 ---
 
@@ -205,4 +235,5 @@ chỉ trên VM2; kiểm tra rule, alert và lịch sử trên VM1.
 ```bash
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s monitoring/webhook/tests -v
+python3 -m unittest discover -s sentinel/tests -v
 ```
