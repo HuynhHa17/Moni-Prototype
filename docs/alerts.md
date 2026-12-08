@@ -350,8 +350,8 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** các alert này độc lập với nhau. Chúng chưa được tương
   quan nên không có gốc chung và không có vùng ảnh hưởng.
 - **Hết cảnh báo:** khi webhook được thu thập lại, hoặc khi alert gốc hết.
-- **Đánh đổi (CLN-02):** thay cho `failopen.py` + `failopen.wal`. Khi Engine
-  chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
+- **Đánh đổi (CLN-02):** thay cho cơ chế Fail-Open ghi WAL cục bộ trong Engine
+  trước đây. Khi Engine chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
   Alertmanager gửi lại theo `repeat_interval` (5 phút) và Engine tạo thẻ sự cố
   mới; tin thô **không** được sửa thành thẻ nữa. Lỗi CSDL khi Engine vẫn sống
   thì `/alerts` trả HTTP 500 (không gửi gì), Alertmanager tự gửi lại; nếu kéo
