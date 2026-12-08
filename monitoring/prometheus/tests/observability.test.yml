@@ -266,28 +266,3 @@ tests:
         alertname: EngineLagging
         exp_alerts: []
 
-  - name: EngineFailOpen names the failing stage
-    interval: 15s
-    input_series:
-      - series: 'moni_engine_failopen_total{job="webhook",instance="webhook:8080",stage="ingest"}'
-        values: '0x4 1x20'
-      - series: 'moni_engine_failopen_total{job="webhook",instance="webhook:8080",stage="notifier"}'
-        values: '0x24'
-    alert_rule_test:
-      - eval_time: 30s
-        alertname: EngineFailOpen
-        exp_alerts: []
-      - eval_time: 2m
-        alertname: EngineFailOpen
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: webhook
-              instance: webhook:8080
-              stage: ingest
-            exp_annotations:
-              summary: "Engine chuyển sang Fail-Open ở bước ingest"
-              description: "Engine không ghi được PostgreSQL — kiểm tra container postgres. Cảnh báo vẫn tới Telegram dưới dạng tin thô [FAIL-OPEN] và được ghi vào failopen.wal."
-              action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps postgres webhook và logs --tail=100 webhook. Khi PostgreSQL hoạt động lại, Engine tự phát lại failopen.wal và sửa tin [FAIL-OPEN] thành thẻ sự cố."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
-              runbook: "docs/alerts.md#enginefailopen"

@@ -128,7 +128,7 @@ sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmana
 - `telegram-direct` → `chat_id`: Git giữ giá trị giữ chỗ `-1000000000000`.
   Lúc khởi động, `compose.yaml` thay nó bằng `TELEGRAM_CHAT_ID` của `.env` và
   ghi ra `/tmp/alertmanager.yml` trong container, nên `EngineDown`,
-  `EngineLagging` và `EngineFailOpen` vào cùng nhóm với thẻ sự cố của Engine.
+  `EngineLagging` và `EngineFailOpenRelay` vào cùng nhóm với thẻ sự cố của Engine.
   Thiếu `TELEGRAM_CHAT_ID` thì giá trị giữ chỗ được giữ nguyên.
 - `deadman`: Git giữ `- name: deadman` trống để phòng lab chưa dựng deadman
   bỏ qua `Watchdog` lặng lẽ (`alertmanager_notifications_failed_total` vẫn

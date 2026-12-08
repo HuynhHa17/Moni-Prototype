@@ -1,8 +1,6 @@
 import threading
 from collections import Counter
 
-_FAILOPEN_STAGES = ("ingest", "correlator", "flap", "notifier")
-
 
 class Metrics:
     """Bộ đếm Prometheus nội bộ cho tiến trình webhook."""
@@ -13,7 +11,6 @@ class Metrics:
         self.alerts = Counter()
         self.db_errors = 0
         self.truncated_alerts = 0
-        self.failopen = Counter()
         self.telegram_errors = 0
         self.last_processed = 0.0
 
@@ -34,10 +31,6 @@ class Metrics:
         if count > 0:
             with self._lock:
                 self.truncated_alerts += count
-
-    def inc_failopen(self, stage: str) -> None:
-        with self._lock:
-            self.failopen[stage] += 1
 
     def inc_telegram_error(self) -> None:
         with self._lock:
@@ -71,12 +64,6 @@ class Metrics:
                 "# HELP engine_last_processed_timestamp_seconds Unix time of the last Watchdog that went through the Engine.",
                 "# TYPE engine_last_processed_timestamp_seconds gauge",
                 f"engine_last_processed_timestamp_seconds {self.last_processed:.3f}",
-                "# HELP moni_engine_failopen_total Notification batches sent through Fail-Open, by failing stage.",
-                "# TYPE moni_engine_failopen_total counter",
-            ])
-            for stage in sorted(set(_FAILOPEN_STAGES) | set(self.failopen)):
-                lines.append(f'moni_engine_failopen_total{{stage="{stage}"}} {self.failopen[stage]}')
-            lines.extend([
                 "# HELP moni_engine_telegram_errors_total Telegram calls of the Notifier that failed and are retried later.",
                 "# TYPE moni_engine_telegram_errors_total counter",
                 f"moni_engine_telegram_errors_total {self.telegram_errors}",

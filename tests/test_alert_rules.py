@@ -120,7 +120,7 @@ class EngineStateLabelTests(unittest.TestCase):
     """
 
     # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
-    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpen"}
+    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay"}
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown",
                "UpsOutputLost", "PduNoOutput", "ServerPowerOff", "MainsPowerLost",
                "ServerNetworkLinkDown"}

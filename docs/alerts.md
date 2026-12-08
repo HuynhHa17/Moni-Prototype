@@ -55,11 +55,11 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
-| EngineFailOpen | critical | `increase(moni_engine_failopen_total[5m]) > 0` | – | stage |
+| EngineFailOpenRelay | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) `unless on () (up{job="webhook"} == 1)` | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
-(`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpen` đi
+(`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpenRelay` đi
 vòng thẳng Telegram (`telegram-direct`) để không phụ thuộc chính Engine.
 
 Khi gốc của một sự cố vừa khôi phục, các triệu chứng của nó (kể cả cảnh báo
@@ -327,22 +327,26 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
   hẳn; cần xem cả hai phía.
 - **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
 
-## EngineFailOpen
+## EngineFailOpenRelay
 
-- **Quan sát:** trong 5 phút gần nhất Engine phải chạy đường thoát khẩn
-  Fail-Open (không chạm PostgreSQL). Nhãn `stage` cho biết bước lỗi:
-  - `ingest`: Engine không ghi được PostgreSQL — kiểm tra container `postgres`;
-  - `correlator`: lỗi khi đọc/ghi `incidents` hoặc lỗi xử lý — xem log webhook;
-  - `flap`: không cập nhật được cờ `flapping` trong PostgreSQL;
-  - `notifier`: không lưu được thẻ Telegram vào bảng `notifications`.
-- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps postgres webhook`,
-  log webhook (dòng `chuyển sang Fail-Open: <lý do>`), dung lượng đĩa của volume
-  PostgreSQL.
-- **Không kết luận:** cảnh báo bị mất: Fail-Open vẫn gửi tin thô `[FAIL-OPEN]`
-  ra Telegram và ghi `failopen.wal`. Lỗi Telegram không gây Fail-Open.
-- **Hết cảnh báo:** sau 5 phút không còn lượt Fail-Open mới. Khi PostgreSQL
-  sống lại, Engine phát lại `failopen.wal` và sửa chính tin `[FAIL-OPEN]` thành
-  thẻ sự cố (không gửi tin mới).
+- **Quan sát:** Engine không được Prometheus thu thập (`up{job="webhook"} == 0`
+  hoặc mất hẳn series) liên tục 1 phút. Mọi alert đang **firing** (không tính
+  alert còn pending, `Watchdog` và `Engine*`) được Prometheus chuyển thẳng qua
+  `telegram-direct`, gom một tin mỗi phút (`group_by: ['alertname']`,
+  `group_interval: 1m`, `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên
+  alert gốc; tin Telegram ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt
+  `[FAIL-OPEN] <tên gốc> (<host>)`.
+- **Kiểm tra đầu tiên:** xử lý alert gốc theo runbook của nó; song song khôi
+  phục webhook (xem `EngineDown`).
+- **Không kết luận:** các alert này độc lập với nhau. Chúng chưa được tương
+  quan nên không có gốc chung và không có vùng ảnh hưởng.
+- **Hết cảnh báo:** khi webhook được thu thập lại, hoặc khi alert gốc hết.
+- **Đánh đổi (CLN-02):** thay cho `failopen.py` + `failopen.wal`. Khi Engine
+  chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
+  Alertmanager gửi lại theo `repeat_interval` (5 phút) và Engine tạo thẻ sự cố
+  mới; tin thô **không** được sửa thành thẻ nữa. Lỗi CSDL khi Engine vẫn sống
+  thì `/alerts` trả HTTP 500 (không gửi gì), Alertmanager tự gửi lại; nếu kéo
+  dài thì `EngineDown` hoặc relay này lo.
 
 ## VpnTunnelDown
 

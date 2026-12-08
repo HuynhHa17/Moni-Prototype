@@ -15,14 +15,13 @@ from core.ttl_forecaster import TtlForecaster, format_ttl
 from core.watermark import (
     DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
 )
-from delivery.metrics import METRICS, _FAILOPEN_STAGES
+from delivery.metrics import METRICS
 from delivery.notifier import (
     CHANNEL, LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient,
     TelegramError, is_telegram_id, render_card,
 )
 from delivery.payload import normalize_alert
 from storage import store
-from storage.failopen import FailOpen, read_wal
 from storage.reconciler import Reconciler
 
 log = logging.getLogger("webhook")
@@ -43,10 +42,10 @@ log = logging.getLogger("webhook")
 # stabilized_by_timeout). Until root_locked_at is set, the Correlator may move
 # an incident to an earlier root cause while keeping its id and its card.
 #
-# Ingest, Correlator, Flap and Notifier failures switch the batch to the
-# Fail-Open path, which never touches the database. Watchdog forwarding and
-# engine_last_processed_timestamp_seconds run before any of them and do not
-# use the database either.
+# CLN-02: a failure in Ingest, Correlator, Flap or Notifier answers HTTP 500,
+# so Alertmanager resends the batch. While the Engine is down, Prometheus'
+# EngineFailOpenRelay sends the raw alerts to Telegram (telegram-direct).
+# engine_last_processed_timestamp_seconds is set before any of them.
 
 WATCHDOG = "Watchdog"
 STATE_LABEL = "moni_state"   # down (default) | buffering | unknown | anomaly
@@ -63,7 +62,7 @@ NODE_LABELS = ("node", "service", "container_label_com_docker_compose_service", 
 SEVERITY_ORDER = ("info", "warning", "critical")
 # Alerts about the Engine itself: Alertmanager sends them straight to Telegram
 # (telegram-direct). They never become incident cards.
-BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpen"})
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay"})
 # Recovery stagger: when a root recovers, its former symptoms may still fire
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
@@ -161,7 +160,7 @@ def episode_key(fingerprint: str, starts_at: str) -> tuple:
 
 
 def is_db_error(exc: BaseException) -> bool:
-    """Errors of the database itself: the only ones that justify Fail-Open."""
+    """Errors of the database itself (counted in moni_engine_db_errors_total)."""
     if isinstance(exc, (NotifierStoreError, store.StoreError, sqlite3.Error)):
         return True
     psycopg = getattr(store, "psycopg", None)
@@ -175,7 +174,7 @@ def _alert_name(ep: dict) -> str:
 
 
 class Engine:
-    def __init__(self, db_target, clock=None, dag=None, notifier=None, failopen=None,
+    def __init__(self, db_target, clock=None, dag=None, notifier=None,
                  forecaster=None, flap=None, watermarks=None,
                  metrics=None, recovery_grace=RECOVERY_GRACE,
                  active_sources=None, buffering_hold=BUFFERING_HOLD):
@@ -184,8 +183,6 @@ class Engine:
         self.dag = dag or _empty_dag()
         telegram = RateLimitedTelegram(LogOnlyTelegram(), self.clock)
         self.notifier = notifier or Notifier(telegram, "local", self.clock)
-        self.failopen = failopen or FailOpen(self.notifier.telegram, self.notifier.chat_id,
-                                             _default_wal(db_target), self.clock)
         self.forecaster = forecaster or TtlForecaster()
         self.flap = flap or FlapDampener()
         lags = dict(DEFAULT_LAGS)
@@ -205,18 +202,14 @@ class Engine:
         self.reconciler = None
 
         self._lock = threading.RLock()
-        self._recover_lock = threading.Lock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
         self._clocks: dict[int, IncidentClock] = {}  # incident_id -> watermark clock
-        self._card_of_key: dict[tuple, str] = {}     # (fingerprint, starts_at) -> message_id
         self._last_incident_of_root: dict[str, int] = {}
-        self._merged_messages: set[str] = set()      # Fail-Open messages already turned into "↪"
         self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
         self._dag_saved = False
         self._hydrated = False
         self._last_watchdog_at: float | None = None
         self._obs: dict = {}
-        self.failopen_active = False
         self._try_hydrate()
 
     # -- configuration -----------------------------------------------------------
@@ -244,16 +237,13 @@ class Engine:
             client, chat_id = LogOnlyTelegram(), chat_id or "local"
         telegram = RateLimitedTelegram(client, clock)
         notifier = Notifier(telegram, chat_id, clock)
-        wal = os.environ.get("WEBHOOK_FAILOPEN_WAL") or _default_wal(
-            os.environ.get("WEBHOOK_DB", "history.db"))
-        failopen = FailOpen(telegram, chat_id, wal, clock)
         prometheus = os.environ.get("PROMETHEUS_URL", "")
         active = {s.strip() for s in os.environ.get("ENGINE_SOURCES", PROMETHEUS).split(",") if s.strip()}
         unknown = active - set(DEFAULT_LAGS)
         if unknown:
             log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
         log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
-        engine = cls(db_target, clock=clock, dag=dag, notifier=notifier, failopen=failopen,
+        engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
                      forecaster=TtlForecaster(prometheus), metrics=metrics,
                      active_sources=active & set(DEFAULT_LAGS))
         engine.reconciler = Reconciler(engine, normalize_alert,
@@ -366,30 +356,23 @@ class Engine:
         # 4. Forced-UNKNOWN fingerprints from Reconciler.close_stale.
         self._unknown.update(store.forced_unknown_fingerprints(conn))
 
-        # 5. Notifier cards, pending coalesced edits, merged Fail-Open ids & last incident per root.
+        # 5. Notifier cards, pending coalesced edits & last incident per root.
         notif_rows = store.all_notifications_state(conn, CHANNEL)
         self.notifier.restore(notif_rows)
         real = getattr(self.notifier.telegram, "real", True)
         for row in notif_rows:
-            self._merged_messages.update(row["merged_ids"])
             if is_telegram_id(row["message_id"]) or not real:
                 self._last_incident_of_root[row["root_cause"]] = row["incident_id"]
-
-        # 6. Episode -> card message_id map for Fail-Open deduplication.
-        for fp, starts_at, msg_id in store.episode_card_links(conn, CHANNEL):
-            if is_telegram_id(msg_id) or not real:
-                self._card_of_key[episode_key(fp, starts_at)] = msg_id
 
         self._hydrated = True
 
     # -- entry points ----------------------------------------------------------------
 
-    def process(self, group_key, alerts, adopt=None, replay=False):
+    def process(self, group_key, alerts):
         """Run one Alertmanager notification through the pipeline.
 
-        Returns (outcomes, http_code). ``adopt`` maps (fingerprint, starts_at)
-        to a Fail-Open message the cards should take over. With ``replay`` a
-        failure raises instead of going Fail-Open again (the WAL is kept).
+        Returns (outcomes, http_code). Any failure but Telegram's answers 500:
+        Alertmanager resends the batch, nothing is sent from here (CLN-02).
         """
         now = self.clock.now()
         outcomes = [None] * len(alerts)
@@ -404,15 +387,13 @@ class Engine:
             else:
                 work.append((index, alert))
         if watchdogs:
-            self._watchdog(watchdogs, now)          # no database, even in Fail-Open
+            self._watchdog(watchdogs, now)
         if not work:
             return outcomes, 200
         batch = [alert for _, alert in work]
-        adopt = {**self._pending_adopt(), **{episode_key(*key): mid for key, mid in (adopt or {}).items()}}
 
         with self._lock:
             stage = "ingest"
-            sent_message = None
             try:
                 conn = self.connect()
                 try:
@@ -427,48 +408,27 @@ class Engine:
                     self._store_ttl(conn, views, now)
                     self._dampen(conn, views, batch, created, now)                     # 4
                     stage = "notifier"
-                    self._notify(conn, views, adopt, strict=replay)                    # 5
-                    self.failopen_active = False
+                    self._notify(conn, views)                                          # 5
                     self._watermark(conn, views, now)   # side channel, after the Notifier
                 finally:
                     conn.close()
             except Exception as exc:
-                if replay:
-                    raise
                 if isinstance(exc, TelegramError):
                     # Telegram, not the database: the episode is stored, the card is retried by tick().
                     self.metrics.inc_telegram_error()
-                    log.warning("Telegram lỗi ở bước %s (%s), thử lại ở vòng sau, không Fail-Open", stage, exc)
+                    log.warning("Telegram lỗi ở bước %s (%s), thử lại ở vòng sau", stage, exc)
                     return outcomes, 200
-                if isinstance(exc, NotifierStoreError):
-                    sent_message = exc.message_id
                 if is_db_error(exc):
-                    reason = "Engine chưa ghi được CSDL"
                     self.metrics.inc_db_error()
-                else:
-                    reason = f"Engine lỗi xử lý ở bước {stage} ({type(exc).__name__}), CSDL không liên quan"
-                log.error("Engine lỗi ở bước %s (%s: %s), chuyển sang Fail-Open: %s",
-                          stage, type(exc).__name__, exc, reason)
-                self.metrics.inc_failopen(stage)
-                self.failopen_active = True
-                known = {}
-                for alert in batch:
-                    card = self._card_of_key.get(episode_key(alert["fingerprint"], alert["starts_at"]))
-                    if card:
-                        known[(alert["fingerprint"], alert["starts_at"])] = card
-                fallback = self.failopen.handle(batch, stage, known=known, message_id=sent_message,
-                                                reason=reason)
-                if stage == "ingest":
-                    for (index, _), outcome in zip(work, fallback):
-                        outcomes[index] = outcome
-                    return outcomes, 500
+                log.error("Engine lỗi ở bước %s (%s: %s), trả 500 để Alertmanager gửi lại",
+                          stage, type(exc).__name__, exc)
+                return outcomes, 500
             return outcomes, 200
 
     def refresh(self) -> bool:
         """Steps 2-5 and the watermark without new alerts (timer, reconciler).
 
-        A failure here is only logged: there is no alert to deliver, so it
-        does not count as Fail-Open.
+        A failure here is only logged: there is no alert to deliver.
         """
         with self._lock:
             now = self.clock.now()
@@ -480,8 +440,7 @@ class Engine:
                     self._forecast(views)
                     self._store_ttl(conn, views, now)
                     self._dampen(conn, views, [], created, now)
-                    self._notify(conn, views, self._pending_adopt())
-                    self.failopen_active = False
+                    self._notify(conn, views)
                     self._watermark(conn, views, now)
                 finally:
                     conn.close()
@@ -491,56 +450,11 @@ class Engine:
                 return False
 
     def tick(self) -> None:
-        """One timer round: due edits, then WAL recovery, then refresh."""
+        """One timer round: due edits, refresh, due edits again."""
         self._try_hydrate()
         self.notifier.flush(self.connect)
-        self._round()
-        self.notifier.flush(self.connect)
-
-    def _round(self) -> None:
-        """Replay a pending failopen.wal *before* refreshing.
-
-        A refresh first would send new cards for incidents whose
-        [FAIL-OPEN] messages are still in the WAL, and the replay could then
-        only mark those messages as merged. While the replay fails the WAL is
-        kept and nothing else is sent.
-        """
-        if self.failopen.has_backlog():
-            if not self.maybe_recover():
-                return
         self.refresh()
-
-    def maybe_recover(self) -> bool:
-        """Replay failopen.wal if there is one. False while it cannot be replayed yet."""
-        if not self.failopen.has_backlog():
-            return True
-        if self.reconciler is None:
-            return False
-        if not self._recover_lock.acquire(blocking=False):
-            return False
-        try:
-            self.reconciler.replay_wal()
-            return True
-        except Exception as exc:
-            log.warning("chưa phát lại được failopen.wal, giữ nguyên WAL: %s: %s", type(exc).__name__, exc)
-            return False
-        finally:
-            self._recover_lock.release()
-
-    def _pending_adopt(self) -> dict:
-        """[FAIL-OPEN] messages still waiting in the WAL, by episode.
-
-        Every path that may send a card offers them, so whichever runs first
-        (new alert, refresh or replay) turns the raw message into the card.
-        """
-        if not self.failopen.has_backlog():
-            return {}
-        pending = {}
-        for record in read_wal(self.failopen.wal_path):
-            message_id = record.get("message_id")
-            if message_id:
-                pending.setdefault(episode_key(record["fingerprint"], record["starts_at"]), str(message_id))
-        return pending
+        self.notifier.flush(self.connect)
 
     def mark_unknown(self, fingerprints) -> None:
         fps = [str(fp) for fp in fingerprints if fp]
@@ -568,7 +482,7 @@ class Engine:
                     self.notifier.flush(self.connect)
                     if time.monotonic() - last_refresh >= refresh_every:
                         last_refresh = time.monotonic()
-                        self._round()
+                        self.refresh()
                 except Exception:  # the timer must never die
                     log.exception("lỗi vòng hẹn giờ của Engine")
 
@@ -581,15 +495,14 @@ class Engine:
         self.metrics.set_last_processed(now)
         self.watermarks.set_alive(PROMETHEUS, True)
         self._last_watchdog_at = now
-        if not self.failopen_active:
+        try:
+            conn = self.connect()
             try:
-                conn = self.connect()
-                try:
-                    store.set_meta(conn, "watchdog_prometheus_at", format_time(now), format_time(now))
-                finally:
-                    conn.close()
-            except Exception:
-                pass
+                store.set_meta(conn, "watchdog_prometheus_at", format_time(now), format_time(now))
+            finally:
+                conn.close()
+        except Exception:
+            pass
         # CLN-03: "is VM1 alive" is Alertmanager's job (Watchdog -> deadman on
         # EC2), not the Engine's; nothing is forwarded from here.
 
@@ -927,7 +840,7 @@ class Engine:
     # -- 3. TTL Forecaster -----------------------------------------------------------------
 
     def _forecast(self, views) -> None:
-        """Fill TTLs of AT_RISK nodes. Never raises and never triggers Fail-Open."""
+        """Fill TTLs of AT_RISK nodes. Never raises."""
         try:
             buffering = [n for n, s in self._obs.items() if isinstance(s, Buffering)]
             if not buffering:
@@ -980,13 +893,9 @@ class Engine:
 
     # -- 5. Notifier ----------------------------------------------------------------------------
 
-    def _notify(self, conn, views, adopt, strict: bool = False) -> None:
-        """Step 5. A Telegram error skips that card (retried later) unless ``strict``
-        (WAL replay), where it aborts so the WAL is kept."""
+    def _notify(self, conn, views) -> None:
+        """Step 5. A Telegram error skips that card; a later round retries it."""
         for view in sorted(views, key=lambda v: v.incident_id):
-            # Oldest Fail-Open message first: it becomes the card, later ones are merged into it.
-            offered = sorted(dict.fromkeys(adopt[k] for k in view.keys if k in adopt),
-                             key=lambda m: (not is_telegram_id(m), int(m) if is_telegram_id(m) else 0))
             reuse = None
             if view.created and view.flapping:
                 reuse = self._last_incident_of_root.get(view.root_cause)
@@ -994,38 +903,13 @@ class Engine:
                 if view.status == "resolved" and self.notifier.card(conn, view.incident_id) is None:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
-                                      adopt=offered, reuse_from=reuse,
+                                      reuse_from=reuse,
                                       resolved=view.status == "resolved", kind=view.kind)
             except TelegramError as exc:
-                # Not a database failure: no Fail-Open. The card is sent by a later round.
                 self.metrics.inc_telegram_error()
                 log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s",
                             view.incident_id, exc)
-                if strict:
-                    raise
                 continue
-            message_id = self.notifier.message_of(view.incident_id)
-            # Extra Fail-Open messages of the same incident point to the card.
-            newly_merged = []
-            for extra in dict.fromkeys(offered):
-                if (not extra or extra == message_id or extra in self._merged_messages
-                        or not is_telegram_id(extra)):
-                    continue
-                try:
-                    self.notifier.edit_message(extra, f"↪ Đã gộp vào sự cố #{view.incident_id} "
-                                                      f"({view.root_cause}).")
-                    self._merged_messages.add(extra)
-                    newly_merged.append(extra)
-                except Exception as exc:
-                    log.warning("không sửa được tin Fail-Open %s: %s", extra, exc)
-            if newly_merged:
-                try:
-                    store.add_merged_messages(conn, view.incident_id, CHANNEL, newly_merged, format_time(self.clock.now()))
-                except Exception as exc:
-                    log.warning("không lưu được merged_ids cho sự cố #%s: %s", view.incident_id, exc)
-            if message_id:
-                for key in view.keys:
-                    self._card_of_key[key] = message_id
             if view.status == "open":
                 self._last_incident_of_root[view.root_cause] = view.incident_id
 
@@ -1086,8 +970,3 @@ class Engine:
             # Alerts are already out: a watermark failure is retried on the next tick.
             log.warning("watermark chưa cập nhật được: %s: %s", type(exc).__name__, exc)
 
-
-def _default_wal(db_target: str) -> str:
-    if store.is_postgres(db_target):
-        return "failopen.wal"
-    return str(pathlib.Path(db_target).with_name("failopen.wal"))

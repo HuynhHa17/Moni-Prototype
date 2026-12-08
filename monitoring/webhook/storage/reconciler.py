@@ -1,14 +1,10 @@
 """Self-healing after a restart or a database outage (spec v12, section 3.1).
 
-``startup()`` runs three steps once the Engine is up:
+``startup()`` runs two steps once the Engine is up:
 
-1. ``replay_wal``: read ``failopen.wal``, run its alerts through the normal
-   pipeline and let the incident cards take over the very ``[FAIL-OPEN]``
-   messages with ``editMessageText`` (no new message). The WAL is kept until
-   the replay succeeded.
-2. ``catch_up``: ``GET /api/v2/alerts`` on Alertmanager for alerts that fired
+1. ``catch_up``: ``GET /api/v2/alerts`` on Alertmanager for alerts that fired
    while the Engine was down.
-3. ``close_stale``: an episode still firing in the database but no longer
+2. ``close_stale``: an episode still firing in the database but no longer
    active in Alertmanager is closed only if Prometheus confirms ``up == 1``
    for its host. With no data, or ``up == 0``, it turns UNKNOWN instead:
    no data never means healthy.
@@ -16,25 +12,21 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import json
 import logging
-import os
-from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from core.clock import format_time, parse_time
 from storage import store
-from storage.failopen import read_wal
 
 log = logging.getLogger("reconciler")
 
 WATCHDOG = "Watchdog"
 # Routed by Alertmanager to telegram-direct, never to the Engine: catching
 # them up would open incident cards that nothing ever resolves.
-BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpen"})
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay"})
 
 
 def _key(fingerprint: str, starts_at: str) -> tuple:
@@ -66,43 +58,7 @@ class Reconciler:
         with self._open(url, timeout=self.timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    # -- 1. failopen.wal ---------------------------------------------------------------
-
-    def replay_wal(self) -> dict:
-        """Upgrade every [FAIL-OPEN] message into its incident card.
-
-        Raises if the database is still down; the WAL is then left untouched.
-        """
-        engine = self.engine
-        path = Path(engine.failopen.wal_path)
-        with engine._lock:  # no Fail-Open append can slip in between read and rotate
-            records = read_wal(path)
-            if not records:
-                return {"replayed": 0}
-            latest: OrderedDict = OrderedDict()
-            adopt: dict = {}
-            for record in records:
-                key = (record["fingerprint"], record["starts_at"])
-                latest[key] = record
-                if record.get("message_id") and key not in adopt:
-                    adopt[key] = str(record["message_id"])
-            alerts = [{
-                "status": r["status"], "fingerprint": r["fingerprint"], "starts_at": r["starts_at"],
-                "ends_at": r.get("ends_at"), "alertname": r["alertname"], "host": r.get("host"),
-                "service": r.get("service"), "severity": r.get("severity"),
-                "labels": r.get("labels") or {"alertname": r["alertname"]},
-                "annotations": r.get("annotations") or {},
-            } for r in latest.values()]
-            engine.process("failopen-replay", alerts, adopt=adopt, replay=True)
-            engine.notifier.flush(engine.connect)
-            done = path.with_name(path.name + ".replayed")
-            os.replace(path, done)
-            engine.failopen.forget(latest.keys())
-        report = {"replayed": len(alerts), "adopted": len(adopt), "archived_to": str(done)}
-        log.info("đã phát lại failopen.wal: %s", report)
-        return report
-
-    # -- 2. Alertmanager catch-up --------------------------------------------------------
+    # -- 1. Alertmanager catch-up --------------------------------------------------------
 
     def active_alerts(self) -> list[dict] | None:
         """Alerts Alertmanager holds as active, normalized; None if it cannot be asked."""
@@ -192,11 +148,6 @@ class Reconciler:
 
     def startup(self) -> dict:
         report: dict = {}
-        try:
-            report["wal"] = self.replay_wal()
-        except Exception as exc:
-            log.warning("failopen.wal để dành tới khi CSDL sống lại: %s", exc)
-            report["wal"] = {"error": str(exc)}
         active = self.catch_up()
         report["caught_up"] = None if active is None else len(active)
         if active is not None:

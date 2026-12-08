@@ -186,7 +186,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT count(*) AS \"Cảnh báo thô\" FROM episodes WHERE $__timeFilter(starts_at) AND alertname NOT IN ('Watchdog', 'EngineDown', 'EngineLagging', 'EngineFailOpen')"
+          "rawSql": "SELECT count(*) AS \"Cảnh báo thô\" FROM episodes WHERE $__timeFilter(starts_at) AND alertname NOT IN ('Watchdog', 'EngineDown', 'EngineLagging', 'EngineFailOpenRelay')"
         }
       ]
     },
@@ -310,7 +310,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT round(raw::numeric / NULLIF(inc, 0), 2) AS \"Cảnh báo / sự cố\" FROM (SELECT count(*) FROM episodes WHERE $__timeFilter(starts_at) AND alertname NOT IN ('Watchdog', 'EngineDown', 'EngineLagging', 'EngineFailOpen')) AS r(raw), (SELECT count(*) FROM incidents WHERE $__timeFilter(t0)) AS c(inc)"
+          "rawSql": "SELECT round(raw::numeric / NULLIF(inc, 0), 2) AS \"Cảnh báo / sự cố\" FROM (SELECT count(*) FROM episodes WHERE $__timeFilter(starts_at) AND alertname NOT IN ('Watchdog', 'EngineDown', 'EngineLagging', 'EngineFailOpenRelay')) AS r(raw), (SELECT count(*) FROM incidents WHERE $__timeFilter(t0)) AS c(inc)"
         }
       ]
     },

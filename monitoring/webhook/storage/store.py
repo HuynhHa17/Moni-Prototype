@@ -450,24 +450,6 @@ def clear_pending_notification(conn, incident_id, channel, updated_at=None) -> N
          (updated_at or utc_now(), incident_id, channel))
 
 
-def add_merged_messages(conn, incident_id, channel, message_ids, updated_at=None) -> None:
-    if not message_ids:
-        return
-    row = _run(conn,
-               "SELECT merged_ids_json FROM notifications WHERE incident_id = ? AND channel = ?",
-               (incident_id, channel), fetch="one")
-    if row is None:
-        return
-    existing = _as_json(row[0]) if row[0] is not None else []
-    if not isinstance(existing, list):
-        existing = []
-    merged = list(dict.fromkeys([*(str(m) for m in existing), *(str(m) for m in message_ids if m)]))
-    _run(conn,
-         "UPDATE notifications SET merged_ids_json = ?j, updated_at = ?"
-         " WHERE incident_id = ? AND channel = ?",
-         (_json(merged), updated_at or utc_now(), incident_id, channel))
-
-
 def set_meta(conn, key: str, value: str, updated_at=None) -> None:
     _run(conn,
          "INSERT INTO engine_meta (key, value, updated_at) VALUES (?, ?, ?)"
@@ -608,43 +590,29 @@ def active_symptom_graces(conn, cutoff_iso: str) -> list[tuple[int, str]]:
 
 
 def all_notifications_state(conn, channel: str) -> list[dict]:
-    """Every persisted card, pending coalesced edit and merged Fail-Open message id."""
+    """Every persisted card and pending coalesced edit."""
     rows = _run(conn,
                 "SELECT n.incident_id, n.message_id, n.last_sent_hash, n.severity,"
                 " n.pending_text, n.pending_first, n.pending_due, n.pending_severity,"
-                " n.merged_ids_json, i.root_cause, i.severity, i.status"
+                " i.root_cause, i.severity, i.status"
                 " FROM notifications n JOIN incidents i ON i.id = n.incident_id"
                 " WHERE n.channel = ? ORDER BY n.incident_id ASC",
                 (channel,), fetch="all")
     out = []
     for r in rows:
-        merged = _as_json(r[8]) if r[8] is not None else []
         out.append({
             "incident_id": int(r[0]),
             "message_id": str(r[1]),
             "sent_hash": r[2],
-            "severity": (r[3] or r[10] or "warning").lower(),
+            "severity": (r[3] or r[9] or "warning").lower(),
             "pending_text": r[4],
             "pending_first": _as_text_time(r[5]),
             "pending_due": _as_text_time(r[6]),
-            "pending_severity": (r[7] or r[3] or r[10] or "warning").lower(),
-            "merged_ids": [str(m) for m in merged] if isinstance(merged, list) else [],
-            "root_cause": r[9],
-            "status": r[11],
+            "pending_severity": (r[7] or r[3] or r[9] or "warning").lower(),
+            "root_cause": r[8],
+            "status": r[10],
         })
     return out
-
-
-def episode_card_links(conn, channel: str) -> list[tuple[str, str, str]]:
-    """(fingerprint, starts_at, message_id) in incident_id order for _card_of_key."""
-    rows = _run(conn,
-                "SELECT e.fingerprint, e.starts_at, n.message_id"
-                " FROM incident_episodes ie"
-                " JOIN episodes e ON e.id = ie.episode_id"
-                " JOIN notifications n ON n.incident_id = ie.incident_id AND n.channel = ?"
-                " ORDER BY ie.incident_id ASC, ie.episode_id ASC",
-                (channel,), fetch="all")
-    return [(str(r[0]), _as_text_time(r[1]), str(r[2])) for r in rows]
 
 
 def linked_episodes(conn, incident_id) -> list[dict]:

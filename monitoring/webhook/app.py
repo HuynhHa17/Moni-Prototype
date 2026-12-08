@@ -7,14 +7,14 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from core.correlator import DOWN, UNKNOWN, UP, Buffering
-from delivery.metrics import METRICS, Metrics, _FAILOPEN_STAGES
+from delivery.metrics import METRICS, Metrics
 from delivery.payload import (
     MAX_BODY, VALID_STATUS, ZERO_TIME, PayloadError, normalize_alert, parse_payload,
     parse_payload_with_meta,
 )
 from engine import (
     ANOMALY, ANOMALY_PREFIX, BYPASS_ALERTS, NODE_LABELS, RECOVERY_GRACE, SEVERITY_ORDER,
-    STATE_LABEL, VALID_STATES, WATCHDOG, Engine, IncidentView, _alert_name, _default_wal,
+    STATE_LABEL, VALID_STATES, WATCHDOG, Engine, IncidentView, _alert_name,
     _empty_dag, _max_severity, episode_key, is_db_error,
 )
 from storage import store
@@ -23,8 +23,8 @@ __all__ = [
     "ANOMALY", "ANOMALY_PREFIX", "BYPASS_ALERTS", "Buffering", "DOWN", "Engine",
     "HEALTH_SCOPE", "Handler", "IncidentView", "MAX_BODY", "METRICS", "Metrics",
     "NODE_LABELS", "PayloadError", "RECOVERY_GRACE", "SEVERITY_ORDER", "STATE_LABEL",
-    "UNKNOWN", "UP", "VALID_STATES", "VALID_STATUS", "WATCHDOG", "ZERO_TIME", "_FAILOPEN_STAGES",
-    "_alert_name", "_default_wal", "_empty_dag", "_max_severity", "_target_label",
+    "UNKNOWN", "UP", "VALID_STATES", "VALID_STATUS", "WATCHDOG", "ZERO_TIME",
+    "_alert_name", "_empty_dag", "_max_severity", "_target_label",
     "episode_key", "is_db_error", "main", "normalize_alert", "parse_payload",
     "parse_payload_with_meta",
 ]
@@ -119,11 +119,11 @@ class Handler(BaseHTTPRequestHandler):
                 a["starts_at"], a["ends_at"],
             )
         if code != 200:
-            # 5xx makes Alertmanager resend; Fail-Open already delivered the alert once.
-            self._reply(code, {"error": "không ghi được CSDL", "failopen": True, "outcomes": outcomes})
+            # 5xx makes Alertmanager resend (CLN-02); nothing went to Telegram.
+            self._reply(code, {"error": "Engine chưa ghi được CSDL hoặc lỗi xử lý, Alertmanager sẽ gửi lại",
+                               "outcomes": outcomes})
             return
         self._reply(200, {"accepted": len(alerts), "outcomes": outcomes})
-        engine.maybe_recover()
 
     def log_message(self, fmt, *args):
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -145,9 +145,9 @@ def main():
     try:
         store.init_db(db_target)
     except Exception as exc:
-        # Start anyway: alerts go Fail-Open until the database answers.
+        # Start anyway: /alerts answers 500 (Alertmanager resends) until the database answers.
         METRICS.inc_db_error()
-        log.error("chưa khởi tạo được CSDL, Engine chạy Fail-Open tới khi CSDL sống lại: %s", exc)
+        log.error("chưa khởi tạo được CSDL, /alerts trả 500 tới khi CSDL sống lại: %s", exc)
 
     engine = Engine.from_env(db_target, metrics=METRICS)
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)

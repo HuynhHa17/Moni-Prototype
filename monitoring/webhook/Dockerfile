@@ -3,8 +3,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     WEBHOOK_PORT=8080 \
-    WEBHOOK_DB=/data/history.db \
-    WEBHOOK_FAILOPEN_WAL=/data/failopen.wal
+    WEBHOOK_DB=/data/history.db
 
 RUN useradd --system --uid 10001 --no-create-home webhook \
     && mkdir /data \
