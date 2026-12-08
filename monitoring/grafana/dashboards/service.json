@@ -624,7 +624,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "up của job http trên host đang chọn.",
+      "description": "up của job http trên host đang chọn. Không có target http cho host này trong inventory thì ghi \"Host này không có kiểm tra HTTP\"; CHƯA XÁC ĐỊNH nghĩa là inventory có nhưng Prometheus mất target.",
       "gridPos": {
         "x": 16,
         "y": 5,
@@ -650,6 +650,10 @@
                 "1": {
                   "text": "ĐANG THU",
                   "color": "green"
+                },
+                "-2": {
+                  "text": "Host này không có kiểm tra HTTP",
+                  "color": "blue"
                 }
               }
             },
@@ -681,7 +685,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(up{job=\"http\",host=\"$host\"}) or on() vector(-1)",
+          "expr": "min(up{job=\"http\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"http\",host=\"$host\"}) * 0 - 1) or on() vector(-2)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -696,7 +700,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "up của job podinfo (/metrics cổng 9797).",
+      "description": "up của job podinfo (/metrics cổng 9797). Không có target podinfo cho host này trong inventory thì ghi \"Host này không chạy podinfo\"; CHƯA XÁC ĐỊNH nghĩa là inventory có nhưng Prometheus mất target.",
       "gridPos": {
         "x": 16,
         "y": 8,
@@ -722,6 +726,10 @@
                 "1": {
                   "text": "ĐANG THU",
                   "color": "green"
+                },
+                "-2": {
+                  "text": "Host này không chạy podinfo",
+                  "color": "blue"
                 }
               }
             },
@@ -753,7 +761,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(up{job=\"podinfo\",host=\"$host\"}) or on() vector(-1)",
+          "expr": "min(up{job=\"podinfo\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"podinfo\",host=\"$host\"}) * 0 - 1) or on() vector(-2)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -1105,9 +1113,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(up, host)",
+        "definition": "label_values(up{job=~\"http|podinfo\"}, host)",
         "query": {
-          "query": "label_values(up, host)",
+          "query": "label_values(up{job=~\"http|podinfo\"}, host)",
           "refId": "HostVariable"
         },
         "refresh": 1,

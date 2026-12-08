@@ -66,7 +66,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "up của job cadvisor trên host đang chọn.",
+      "description": "up của job cadvisor trên host đang chọn. Không có target cadvisor cho host này trong inventory thì ghi \"Host này không cài cAdvisor\"; CHƯA XÁC ĐỊNH nghĩa là inventory có nhưng Prometheus mất target.",
       "gridPos": {
         "x": 0,
         "y": 1,
@@ -92,6 +92,10 @@
                 "1": {
                   "text": "ĐANG THU",
                   "color": "green"
+                },
+                "-2": {
+                  "text": "Host này không cài cAdvisor",
+                  "color": "blue"
                 }
               }
             },
@@ -123,7 +127,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(up{job=\"cadvisor\",host=\"$host\"}) or on() vector(-1)",
+          "expr": "max(up{job=\"cadvisor\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"cadvisor\",host=\"$host\"}) * 0 - 1) or on() vector(-2)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -809,9 +813,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(up, host)",
+        "definition": "label_values(up{job=\"cadvisor\"}, host)",
         "query": {
-          "query": "label_values(up, host)",
+          "query": "label_values(up{job=\"cadvisor\"}, host)",
           "refId": "HostVariable"
         },
         "refresh": 1,

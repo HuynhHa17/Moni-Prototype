@@ -414,6 +414,42 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Đóng lúc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "Đang mở"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chốt gốc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "chưa chốt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chốt ảnh hưởng"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "chưa chốt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "Sự cố"
             },
             "properties": [
@@ -512,6 +548,10 @@
               {
                 "id": "custom.width",
                 "value": 85
+              },
+              {
+                "id": "noValue",
+                "value": "—"
               }
             ]
           },
@@ -546,6 +586,10 @@
               {
                 "id": "custom.width",
                 "value": 90
+              },
+              {
+                "id": "noValue",
+                "value": "—"
               }
             ]
           },
@@ -576,6 +620,10 @@
                   "type": "color-background",
                   "mode": "basic"
                 }
+              },
+              {
+                "id": "noValue",
+                "value": "—"
               }
             ]
           },
@@ -686,7 +734,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n || ' (' || CASE WHEN x.ttl IS NULL THEN 'TTL = ?' WHEN x.ttl >= 3600 THEN 'TTL = ' || x.ttl / 3600 || 'h' || lpad(((x.ttl % 3600) / 60)::text, 2, '0') || 'm' WHEN x.ttl >= 60 THEN 'TTL = ' || x.ttl / 60 || 'm' || lpad((x.ttl % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || x.ttl || 's' END || ')', ', ' ORDER BY x.n) FROM (SELECT a.n, (i.blast_radius_json -> 'at_risk_ttl' ->> a.n)::int AS ttl FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'at_risk', '[]'::jsonb)) AS a(n)) AS x), '') AS \"AT_RISK (TTL)\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' ELSE '' END AS \"Chốt do\", CASE WHEN i.flapping = 1 THEN 'FLAPPING' ELSE '' END AS \"Flapping\", i.dag_version AS \"dag_version\" FROM incidents i WHERE $__timeFilter(i.t0) OR i.status = 'open' ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
+          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n || ' (' || CASE WHEN x.ttl IS NULL THEN 'TTL = ?' WHEN x.ttl >= 3600 THEN 'TTL = ' || x.ttl / 3600 || 'h' || lpad(((x.ttl % 3600) / 60)::text, 2, '0') || 'm' WHEN x.ttl >= 60 THEN 'TTL = ' || x.ttl / 60 || 'm' || lpad((x.ttl % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || x.ttl || 's' END || ')', ', ' ORDER BY x.n) FROM (SELECT a.n, (i.blast_radius_json -> 'at_risk_ttl' ->> a.n)::int AS ttl FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'at_risk', '[]'::jsonb)) AS a(n)) AS x), '—') AS \"AT_RISK (TTL)\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", CASE WHEN i.flapping = 1 THEN 'FLAPPING' END AS \"Flapping\", i.dag_version AS \"dag_version\" FROM incidents i WHERE $__timeFilter(i.t0) OR i.status = 'open' ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
         }
       ]
     },
@@ -812,7 +860,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT l.level AS \"Lớp\", count(x.n) AS \"Số node\", COALESCE(string_agg(x.n || CASE WHEN l.key = 'at_risk' THEN ' (' || CASE WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int IS NULL THEN 'TTL = ?' WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int >= 3600 THEN 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int / 3600 || 'h' || lpad((((i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int % 3600) / 60)::text, 2, '0') || 'm' WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int >= 60 THEN 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int / 60 || 'm' || lpad(((i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int || 's' END || ')' ELSE '' END, ', ' ORDER BY x.n), '') AS \"Node\" FROM incidents i CROSS JOIN (VALUES (1, 'IMPACTED', 'impacted'), (2, 'DEGRADED', 'degraded'), (3, 'AT_RISK', 'at_risk'), (4, 'UNKNOWN', 'unknown')) AS l(ord, level, key) LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(i.blast_radius_json -> l.key, '[]'::jsonb)) AS x(n) ON true WHERE i.id = NULLIF('${incident}', '')::bigint GROUP BY l.ord, l.level ORDER BY l.ord"
+          "rawSql": "SELECT l.level AS \"Lớp\", count(x.n) AS \"Số node\", COALESCE(string_agg(x.n || CASE WHEN l.key = 'at_risk' THEN ' (' || CASE WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int IS NULL THEN 'TTL = ?' WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int >= 3600 THEN 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int / 3600 || 'h' || lpad((((i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int % 3600) / 60)::text, 2, '0') || 'm' WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int >= 60 THEN 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int / 60 || 'm' || lpad(((i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int || 's' END || ')' ELSE '' END, ', ' ORDER BY x.n), '—') AS \"Node\" FROM incidents i CROSS JOIN (VALUES (1, 'IMPACTED', 'impacted'), (2, 'DEGRADED', 'degraded'), (3, 'AT_RISK', 'at_risk'), (4, 'UNKNOWN', 'unknown')) AS l(ord, level, key) LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(i.blast_radius_json -> l.key, '[]'::jsonb)) AS x(n) ON true WHERE i.id = NULLIF('${incident}', '')::bigint GROUP BY l.ord, l.level ORDER BY l.ord"
         }
       ]
     },
@@ -919,6 +967,30 @@
                 "value": 90
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kết thúc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "đang firing"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mức độ"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              }
+            ]
           }
         ]
       },
@@ -942,7 +1014,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT ie.role AS \"Vai trò\", e.alertname AS \"Cảnh báo\", COALESCE(e.labels_json ->> 'node', e.service, e.host, '') AS \"Đối tượng\", e.severity AS \"Mức độ\", COALESCE(e.labels_json ->> 'moni_state', 'down') AS \"moni_state\", e.status AS \"Trạng thái\", e.starts_at AS \"Bắt đầu\", e.ends_at AS \"Kết thúc\", ie.linked_at AS \"Gắn vào sự cố\" FROM incident_episodes ie JOIN episodes e ON e.id = ie.episode_id WHERE ie.incident_id = NULLIF('${incident}', '')::bigint ORDER BY (ie.role = 'root') DESC, e.starts_at, e.id"
+          "rawSql": "SELECT ie.role AS \"Vai trò\", e.alertname AS \"Cảnh báo\", COALESCE(e.labels_json ->> 'node', e.service, e.host, '—') AS \"Đối tượng\", e.severity AS \"Mức độ\", COALESCE(e.labels_json ->> 'moni_state', 'down') AS \"moni_state\", e.status AS \"Trạng thái\", e.starts_at AS \"Bắt đầu\", e.ends_at AS \"Kết thúc\", ie.linked_at AS \"Gắn vào sự cố\" FROM incident_episodes ie JOIN episodes e ON e.id = ie.episode_id WHERE ie.incident_id = NULLIF('${incident}', '')::bigint ORDER BY (ie.role = 'root') DESC, e.starts_at, e.id"
         }
       ]
     }
