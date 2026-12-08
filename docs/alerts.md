@@ -9,7 +9,7 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 |---|---|---|---|
 | `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
-| `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | rule DC (DC-01) |
+| `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | UpsOnBattery, UpsBatteryLow |
 | `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
 Rule nào không có nhãn sẽ bị Engine coi là `down`; `tests/test_alert_rules.py`
@@ -27,6 +27,13 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
+| UpsOutputLost | critical | `ups_output_source{job="snmp"} == 2` (none) | 30s | host (= node UPS), instance |
+| UpsOnBattery | warning | `ups_output_source{job="snmp"} == 5` (battery) | 30s | host, instance |
+| UpsBatteryLow | critical | `ups_battery_status{job="snmp"} == 3` (low) | 30s | host, instance |
+| PduNoOutput | critical | `redfish_pdu_power_on == 0` hoặc điện áp đầu vào PDU = 0 V | 30s | host (= node PDU), instance, pdu |
+| ServerPowerOff | critical | `redfish_system_power_on == 0` | 30s | host (= node máy chủ), instance, system |
+| ServerPsuRedundancyLost | warning | `redfish_psu_input_ok == 0` khi máy chủ vẫn bật | 30s | host, instance, chassis, psu |
+| DcTelemetryMissing | warning | thiết bị `snmp`/`redfish` trong inventory không có số liệu nguồn | 2m | job, host, target_id |
 | ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
 | ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
 | TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
@@ -365,3 +372,73 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Không kết luận:** máy Cloud đã ngừng phục vụ ngay lập tức; đây là cảnh báo
   sớm trước khi bị giới hạn xung nhịp CPU nền.
 - **Hết cảnh báo:** khi tải CPU giảm và quỹ CPU Credits tích lũy vượt lại ngưỡng 30.
+
+## UpsOutputLost
+
+- **Quan sát:** UPS báo `upsOutputSource = none` (UPS-MIB) liên tục 30 giây,
+  tức UPS hỏng hoặc pin đã cạn sau một lần chạy pin.
+- **Engine:** `moni_state=down` tại node UPS; PDU cùng nhánh thành `IMPACTED`,
+  `dc01-srv01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia còn điện.
+- **Kiểm tra đầu tiên:** trên lab, `dc-sim/simctl status` ở VM2; với UPS
+  thật, màn hình/nhật ký UPS và aptomat đầu vào.
+- **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
+
+## UpsOnBattery
+
+- **Quan sát:** `upsOutputSource = battery` liên tục 30 giây: mất điện lưới
+  nhưng thiết bị phía sau vẫn có điện.
+- **Engine:** `moni_state=buffering`; TTL đọc từ
+  `ups_battery_runtime_seconds{ups="<node>"}` (bản ghi trong `rules/dc.yml`,
+  `upsEstimatedMinutesRemaining × 60`) để báo nhóm `AT_RISK` kèm thời gian còn lại.
+- **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
+- **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
+  pin cạn.
+
+## UpsBatteryLow
+
+- **Quan sát:** `upsBatteryStatus = low` liên tục 30 giây (dc-sim báo low khi
+  còn dưới 300 giây pin).
+- **Engine:** vẫn là `buffering` trên cùng node UPS, mức `critical`.
+- **Kiểm tra đầu tiên:** tắt có kiểm soát tải phía sau hoặc chuyển tải sang
+  nhánh nguồn còn lại.
+- **Hết cảnh báo:** khi pin hồi phục/điện lưới trở lại, hoặc UPS ngắt nguồn ra
+  (UpsOutputLost thay thế).
+
+## PduNoOutput
+
+- **Quan sát:** Redfish của PDU báo `PowerState Off` hoặc đầu vào `0 V`
+  liên tục 30 giây.
+- **Không kết luận:** PDU hỏng. Nếu UPS cùng nhánh cũng có UpsOutputLost thì
+  Engine gom về một sự cố gốc ở UPS; PDU chỉ là nạn nhân (`IMPACTED`).
+- **Kiểm tra đầu tiên:** `PowerState` và `Mains/AC1` của PDU, rồi UPS cấp cho nó.
+- **Hết cảnh báo:** khi PDU bật và đầu vào có điện.
+
+## ServerPowerOff
+
+- **Quan sát:** BMC báo `PowerState Off` liên tục 30 giây (lab: cả hai PSU
+  mất điện).
+- **Engine:** `moni_state=down` tại `dc01-srv01`; nếu cả `pdu-a` và `pdu-b`
+  đều đang sập, sự cố gốc nằm ở phía nguồn và máy chủ là `IMPACTED`.
+- **Kiểm tra đầu tiên:** PDU A/B và UPS phía trên trước khi bật lại máy chủ.
+- **Hết cảnh báo:** khi BMC báo `PowerState On`.
+
+## ServerPsuRedundancyLost
+
+- **Quan sát:** một PSU của máy chủ mất điện đầu vào trong khi máy chủ vẫn
+  chạy, liên tục 30 giây.
+- **Engine:** `moni_state=anomaly`: không lan truyền; được gộp vào sự cố nguồn
+  đang mở (ví dụ UPS B hỏng) vì máy chủ nằm trong nhánh của gốc.
+- **Kiểm tra đầu tiên:** nhánh PDU/UPS cấp cho PSU ghi trong nhãn `psu`.
+- **Hết cảnh báo:** khi PSU có điện trở lại hoặc máy chủ tắt hẳn (ServerPowerOff).
+
+## DcTelemetryMissing
+
+- **Quan sát:** thiết bị có `profiles: [snmp]` hoặc `[redfish]` trong inventory
+  nhưng không có `ups_output_source` / `redfish_up == 1` ít nhất 2 phút.
+- **Engine:** `moni_state=unknown`: điện của thiết bị **chưa xác định**, không
+  phải đã mất điện.
+- **Kiểm tra đầu tiên:** container `dc-sim` trên VM2
+  (`docker compose -f workload/compose.yaml --profile dc ps`), `snmp-exporter`
+  và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1162 và TCP
+  8001-8003 từ VM1.
+- **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.

@@ -37,7 +37,39 @@ hosts:
         path: /app/api/info
         module: http_app
 
-  # Phase B (uncomment when expanding to Cloud VM over Tailscale and simulated DC):
+  # DC-01: simulated Data Center power chain served by dc-sim on VM2
+  # (workload/compose.yaml, profile dc). Same address as workload-vm2; one
+  # host per device so every alert lands on its own DAG node below.
+  # Remove these five entries if dc-sim is not running, or TargetMissing fires.
+  - host: ups-a
+    address: CHANGE_ME
+    team: idc
+    profiles: [snmp]
+    snmp_port: 1161
+    snmp_module: ups_mib
+  - host: ups-b
+    address: CHANGE_ME
+    team: idc
+    profiles: [snmp]
+    snmp_port: 1162
+    snmp_module: ups_mib
+  - host: pdu-a
+    address: CHANGE_ME
+    team: idc
+    profiles: [redfish]
+    redfish_port: 8001
+  - host: pdu-b
+    address: CHANGE_ME
+    team: idc
+    profiles: [redfish]
+    redfish_port: 8002
+  - host: dc01-srv01
+    address: CHANGE_ME
+    team: idc
+    profiles: [redfish]
+    redfish_port: 8003
+
+  # Phase B (uncomment when expanding to the Cloud VM over Tailscale):
   # - host: cloud-workload
   #   address: 100.64.0.10
   #   site: cloud-trial
@@ -46,23 +78,6 @@ hosts:
   #   path: tailscale
   #   profiles: [node, icmp]
   #   node_port: 9100
-  #
-  # - host: dc-ups-01
-  #   address: 192.0.2.50
-  #   site: onprem-lab
-  #   rack: rack-01
-  #   team: idc
-  #   profiles: [snmp]
-  #   snmp_port: 1161
-  #   snmp_module: ups_mib
-  #
-  # - host: dc-bmc-01
-  #   address: 192.0.2.50
-  #   site: onprem-lab
-  #   rack: rack-01
-  #   team: idc
-  #   profiles: [redfish]
-  #   redfish_port: 8000
 
 
 # Dependency topology for the Correlation Engine (spec v12, section 5.1;

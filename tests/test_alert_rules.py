@@ -121,12 +121,14 @@ class EngineStateLabelTests(unittest.TestCase):
 
     # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
     EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpen"}
-    OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown", "CloudVmUnavailable"}
-    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
+    OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown", "CloudVmUnavailable",
+               "UpsOutputLost", "PduNoOutput", "ServerPowerOff"}
+    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing"}
+    BUFFERING = {"UpsOnBattery", "UpsBatteryLow"}
     ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
                  "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
-                 "CloudCpuCreditsLow",
+                 "CloudCpuCreditsLow", "ServerPsuRedundancyLost",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
                  "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap"}
 
@@ -140,7 +142,7 @@ class EngineStateLabelTests(unittest.TestCase):
     def test_states_match_the_meaning_of_each_rule(self):
         states = rule_states()
         for group, expected in ((self.OUTAGES, "down"), (self.LOST_MEASUREMENT, "unknown"),
-                                (self.ANOMALIES, "anomaly")):
+                                (self.BUFFERING, "buffering"), (self.ANOMALIES, "anomaly")):
             for name in group:
                 with self.subTest(alert=name):
                     self.assertEqual(states.get(name), expected)

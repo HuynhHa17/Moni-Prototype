@@ -54,6 +54,24 @@ services:
       timeout: 3s
       retries: 3
 
+  # DC-01: simulated Data Center power chain (2 UPS over SNMP, 2 PDU + 1 server
+  # over Redfish). Faults are flipped on the host with dc-sim/simctl.
+  #   docker compose -f workload/compose.yaml --profile dc up -d --build dc-sim
+  dc-sim:
+    build: ../dc-sim
+    image: moni-dc-sim:local
+    profiles: ["dc"]
+    restart: unless-stopped
+    mem_limit: 96m
+    ports:
+      - "1161:1161/udp"   # ups-a  SNMP
+      - "1162:1162/udp"   # ups-b  SNMP
+      - "8001:8001"       # pdu-a  Redfish
+      - "8002:8002"       # pdu-b  Redfish
+      - "8003:8003"       # dc01-srv01 Redfish (BMC)
+    volumes:
+      - ../dc-sim/state:/app/state:ro
+
   memory-test:
     image: python:3.13-alpine
     profiles: ["ctn-test"]
