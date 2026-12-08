@@ -1,5 +1,7 @@
 # Tài Liệu Thiết Kế Hệ Thống & Thuật Toán Cốt Lõi (Bản Đóng Băng v12 — Dễ Đọc)
 
+> **Lưu ý cập nhật kiến trúc (ADR-06, 09/12/2026 — `CLN-01 → CLN-07`):** Toàn bộ mô hình toán học ở Mục 5 (DAG, cổng `ALL / ANY / K_OF_N`, logic 3 giá trị, 4 mức vùng ảnh hưởng, phép thử phản thực tế `but-for`), cơ chế `Watermark` theo nhánh ở Mục 3.2 và thẻ Telegram `editMessageText` ở Mục 3.1 giữ nguyên 100%. Riêng các phần công cụ có sẵn đã làm được (chống nhấp nháy bằng `keep_firing_for`, Fail-Open bằng rule `EngineFailOpenRelay`, tính `ttl_seconds` trong rule, công tắc người chết `deadman/deadman.py` trên EC2 và tra cứu lịch sử qua Grafana) đã được chuyển giao theo [architecture.md](architecture.md) và [architecture-decision.md](architecture-decision.md).
+
 Tài liệu này giải thích từ bức tranh tổng thể đến chi tiết cách hoạt động của **Moni-Prototype**. Mọi quy tắc, bảng tra và công thức đã chốt đều được giữ nguyên 100% độ chính xác để lập trình ngay, nhưng được diễn giải lại mạch lạc kèm ví dụ thực tế để dễ đọc và dễ trình bày trước hội đồng.
 
 ---
@@ -207,7 +209,7 @@ flowchart LR
     end
 
     PG_DB[("PostgreSQL: incidents, episodes, dag_snapshots, notifications")]
-    WAL[("File đĩa: failopen.wal (Lưu kèm message_id)")]
+    WAL[("Nhật ký WAL dự phòng trên đĩa (đã thay bằng EngineFailOpenRelay ở ADR-06)")]
     TG_OUT["Telegram Bot API"]
     SENT_OUT["Azure Sentinel (stage=engine & GET /status)"]
 
@@ -245,7 +247,7 @@ flowchart LR
    - Telegram chỉ cho gửi khoảng `1 tin/giây` vào một cuộc trò chuyện và `20 tin/phút` vào nhóm (tính cả lệnh sửa tin). `Notifier` đặt bộ điều tiết **Token Bucket** theo từng `chat_id`, gom các thay đổi dồn dập trong **`3–5 giây`** của cùng một sự cố thành 1 lần sửa duy nhất, và tự xếp hàng chờ đúng số giây `retry_after` nếu gặp mã `429`.
 3. **Khi thành phần phụ thuộc gặp lỗi:**
    - **Nếu không hỏi được Prometheus lúc tính thời gian pin (`TTL Forecaster` lỗi):** Không coi là sập Engine; vẫn báo `AT_RISK` bình thường nhưng ghi thời gian còn lại là `TTL = ?`.
-   - **Nếu PostgreSQL sập:** Mọi bước đang cần DB sẽ rẽ sang **`Đường thoát khẩn Fail-Open`** (không đụng vào PostgreSQL nữa). Đường này giữ danh sách `(fingerprint, starts_at)` trong RAM để không gửi lặp tin rác mỗi 5 phút, bắn thẳng cảnh báo thô kèm nhãn `[FAIL-OPEN]` ra Telegram, đồng thời ghi mã `message_id` vừa gửi xuống file đĩa `failopen.wal`. Lúc PostgreSQL chạy lại, `Engine` đọc `failopen.wal` và dùng `editMessageText` nâng cấp chính tin `[FAIL-OPEN]` đó thành thẻ sự cố chuẩn, không đẻ thêm tin nhắn mới.
+   - **Nếu PostgreSQL sập (thiết kế v12 ban đầu → cập nhật tại ADR-06):** Ở bản thiết kế v12 ban đầu, các bước cần DB rẽ sang đường thoát khẩn không chạm PostgreSQL, bắn tin thô `[FAIL-OPEN]` ra Telegram và ghi nhật ký WAL cục bộ kèm `message_id` để nâng cấp tin khi DB sống lại. Tại `ADR-06 (CLN-02)`, cơ chế này được tinh gọn: batch lỗi DB trả HTTP 500 để Alertmanager gửi lại, còn khi Engine ngừng hoạt động thì rule `EngineFailOpenRelay` của Prometheus tự chuyển cảnh báo đang firing qua route `telegram-direct`.
    - **Khi `Engine` vừa khởi động lại:** Tự gọi `GET /api/v2/alerts` của Alertmanager để lấy các cảnh báo đang cháy mà nó bỏ lỡ lúc tắt máy; với các cảnh báo đã tắt trong lúc nó chết, kiểm tra lại `up == 1` trên Prometheus rồi mới đóng (nếu mất số liệu thì chuyển sang `UNKNOWN`, giữ đúng nguyên tắc *mất dữ liệu không có nghĩa là đã khỏe*).
 
 ### 3.2. Cơ chế "Mốc thời gian an toàn" (`Watermark`) để biết khi nào chốt sổ sự cố
@@ -360,8 +362,8 @@ Giả sử cùng một lúc `ups-b` bị hỏng (`DOWN`) và `ups-a` đang xả 
 ```mermaid
 flowchart LR
     subgraph INPUTS["Nguồn Dữ Liệu Đầu Vào"]
-        SCEN["Kịch bản lỗi có đáp án JSONL (alerts + mocks + perturb + t0 + expected)"]
-        VERIF["Script kiểm tra đáp án độc lập (verify_ground_truth.py)"]
+        SCEN["Kịch bản lỗi có đáp án (alerts + mocks + perturb + t0 + expected)"]
+        VERIF["Trình kiểm tra đáp án độc lập đối chiếu công thức Mục 5"]
         DAG_SNAP[("Bảng dag_snapshots (dag_version)")]
         PG_HIST[("Bảng events lịch sử thật (Không có đáp án -> chỉ tính ANR%)")]
     end
@@ -405,14 +407,12 @@ flowchart LR
 
 ### 6.1. Bảy nguyên tắc để hội đồng không bắt bẻ được kết quả đo
 
-1. **Giả lập kín và kiểm tra đáp án bằng script độc lập (`verify_ground_truth.py`):** Lúc chạy đánh giá, Engine không gọi Prometheus thật hay Azure thật mà gọi vào `Mock_Deps` để kết quả lặp lại giống hệt 100%. Mọi kịch bản mẫu đều được một script viết riêng (`verify_ground_truth.py`) kiểm tra xem đáp án `expected` có đúng với công thức Mục 5 không trước khi đem đi chấm:
+1. **Giả lập kín và kiểm tra đáp án độc lập:** Lúc chạy đánh giá, Engine không gọi Prometheus thật hay Cloud thật mà dùng dữ liệu giả lập tất định để kết quả lặp lại giống hệt 100%. Mọi kịch bản mẫu đều được trình kiểm tra độc lập đối chiếu xem đáp án `expected` có đúng với công thức Mục 5 không trước khi đem đi chấm:
    ```json
    {"scenario": "ups-b-down+ups-a-battery+vpn-split",
-    "alerts": "recordings/dual-ups-vpn.jsonl",
     "t0": "2026-12-10T09:00:00Z",
     "mocks": {
-      "sentinel_status": [{"at": "+0s", "cloud-workload": "up"}],
-      "prometheus": {"ups_battery_runtime_seconds{ups=\"ups-a\"}": "fixtures/ups-a-discharge.csv"}
+      "ups_a_ttl_seconds": 600
     },
     "perturb": {"lag": {"source=oob": "90s"}, "reorder_window": "30s", "dup_rate": 0.1, "seed": 42},
     "crash_engine_at": "+90s",
@@ -440,7 +440,7 @@ flowchart LR
 | **3. Tìm gốc khi mạng/API bị trễ (`Lag-RCA`)** | Ở các mức chèn trễ `0s / 30s / 2m / 5m`, đo **Tỷ lệ tìm đủ các gốc thật (`Root Recall`)** và **Số sự cố báo thừa (`Spurious Incidents` / `Precision`)** tại 2 thời điểm: *(1) ngay tin đầu tiên* và *(2) sau khi Watermark chốt sổ* (kèm tỷ lệ chốt do hết giờ `stabilized_by_timeout`). | Biểu đồ đường theo mức độ trễ. |
 | **4. Độ chính xác vùng ảnh hưởng (`Blast Radius F1`)** | Gom kết quả thành danh sách các bộ ba **`(thủ phạm gốc, thiết bị bị ảnh hưởng, mức ảnh hưởng)`** (không tính chính thủ phạm gốc), rồi tính điểm **F1 cho từng mức** (`Impacted`, `Degraded`, `At-Risk`, `Unknown`) và lấy trung bình **`Macro-F1`**. | `Baseline` chỉ so được ở mức `Impacted`; 3 mức còn lại so giữa bản đầy đủ và 4 nhánh cắt bỏ. |
 | **5. Sai số dự báo thời gian cạn (`TTL MAE`)** | Chênh lệch trung bình giữa số phút còn lại do `TTL Forecaster` báo so với lúc cạn pin / đầy đĩa thật sự trong kịch bản. | Phút/giây (`trung bình ± độ lệch chuẩn`) ở các mốc còn `30m / 15m / 5m`. |
-| **6. Khả năng tự hồi phục khi sập (`Crash Recovery`)** | Thời gian từ lúc bật lại `Engine` tới khi đọc xong `failopen.wal` (sửa lại tin thô) và đối chiếu xong với Alertmanager, kèm **số tin bị mất** và **số tin bị gửi trùng**. | Số giây hồi phục + cặp `(tin mất, tin trùng)` *(mục tiêu: `0` và `0`)*. |
+| **6. Khả năng tự hồi phục khi sập (`Crash Recovery`)** | Thời gian từ lúc bật lại `Engine` tới khi `Reconciler` đồng bộ xong cảnh báo đang mở từ Alertmanager (`/api/v2/alerts`) và kiểm tra chéo `up == 1` trên Prometheus, kèm **số tin bị mất** và **số tin bị gửi trùng**. | Số giây hồi phục + cặp `(tin mất, tin trùng)` *(mục tiêu: `0` và `0`)*. |
 
 ---
 
@@ -457,7 +457,7 @@ flowchart LR
 | **3. Watermark theo nhánh sự cố & Gửi ngay + Sửa tin tại chỗ** *(Mục 3.1, 3.2)* | • Mô hình `Event-Time Watermark` xử lý dữ liệu đến trễ của Google Dataflow (Akidau và cs.) `[6]` | Watermark chuẩn giữ kết quả trong bộ đệm chờ nguồn chậm nhất toàn hệ thống (nếu chờ `Azure API` 5 phút mới báo động thì quá chậm cho vận hành). | • Thu hẹp thành **Watermark cục bộ chỉ tính trên nhánh tổ tiên liên quan $\mathcal{S}(I)$** (để độ trễ 5 phút của Cloud không giữ chân sự cố 90 giây dưới phòng máy), kèm trần chống kẹt `stabilized_by_timeout`.<br>• Kết hợp chiến lược **Gửi ngay (`0s` buffer) + Sửa thẻ qua `editMessageText`**: vừa giữ nguyên tốc độ báo động đầu tiên, vừa gom gọn thành 1 thẻ sự cố khi tin gốc đến muộn. |
 | **4. Quy thuộc đa sự cố xảy ra đồng thời** *(Mục 5.3)* | • Lý thuyết nhân quả phản thực tế (*But-For Counterfactuals* & *Actual Causality*) của Pearl / Halpern–Pearl `[7]` | Chưa được cụ thể hóa thành thuật toán chạy trực tiếp trên sơ đồ phụ thuộc hạ tầng có nhiều lỗi chồng lấp và triệu chứng cảm ứng ở nút trung gian. | • Xây dựng thuật toán quy thuộc tất định độ phức tạp $O(|R| \cdot (|V| + |E|))$ đặt $\text{obs}_{-r}(r) := \text{UP}$ và $\text{obs}_{-r}(v) := \text{NONE}$ cho mọi $v \notin R$, kèm quy tắc xử lý **thừa nguyên nhân** khi 2 nguồn cổng `ALL` cùng sập. |
 | **5. Giảm cảnh báo dư thừa đa tầng không cộng dồn độ trễ** *(Mục 4)* | • Luật kiên trì cửa sổ trượt `N-of-K` và thời gian hồi của **Falcon (2026)** `[8]`<br>• Nguyên tắc cảnh báo trong Google SRE `[9]` | Nếu bật chồng lọc nhiễu ở cả Prometheus, Alertmanager và Engine thì thời gian phát hiện bị đội lên trên 10 phút. | • Phân quyền chống nhiễu 3 tầng **không chồng trễ** (Prometheus lọc nội chuỗi bằng Hysteresis 2 ngưỡng + `N-of-K`; Alertmanager thuần vận chuyển `0s`; Engine gom liên chuỗi & khóa `Flap`). |
-| **6. Tự giám sát ngoài miền lỗi & Tự hồi phục sau sự cố** *(Mục 2, 3)* | • Mẫu thiết kế *Dead-man's switch (Watchdog)* trong Google SRE `[9]` | Watchdog đơn kênh đi qua VPN sẽ báo giả "sập máy giám sát" mỗi khi rớt VPN; còn nếu sập DB nội bộ thì mất toàn bộ cảnh báo. | • Thiết kế **`Azure Sentinel` 2 chặng × 2 đường + Probe VM2** với bảng suy luận 9 dòng phân biệt chính xác 6 kịch bản lỗi.<br>• Thiết kế đường **`Fail-Open` ghi `failopen.wal` lưu kèm `message_id`**: khi PostgreSQL sống lại tự dùng `editMessageText` nâng cấp tin thô thành thẻ chuẩn (`0` mất, `0` trùng). |
+| **6. Tự giám sát ngoài miền lỗi & Tự hồi phục sau sự cố** *(Mục 2, 3)* | • Mẫu thiết kế *Dead-man's switch (Watchdog)* trong Google SRE `[9]` | Watchdog đặt cùng miền lỗi với `VM1` sẽ im lặng theo khi sập máy giám sát; còn nếu Engine chết mà không có đường vòng thì mất toàn bộ cảnh báo. | • Triển khai công tắc người chết `deadman/deadman.py` trên EC2 ngoài miền lỗi nhận nhịp `Watchdog` từ Alertmanager (`CLN-03`), kết hợp cạnh quan sát `observed_via: vpn-tunnel` suy ra `UNKNOWN` khi đứt VPN.<br>• Triển khai đường vòng Fail-Open bằng rule `EngineFailOpenRelay` qua `telegram-direct` khi Engine chết (`CLN-02`) và `Reconciler` đồng bộ lại trạng thái khi Engine sống dậy. |
 
 ### 7.2. Danh mục tài liệu tham khảo chính
 
@@ -480,4 +480,4 @@ flowchart LR
 3. **Bước 3 (Viết Test tự động):**
    - Viết `unittest` đầu tiên bằng đúng kịch bản JSONL mẫu ở Mục 6.1.
    - Viết kiểm thử tính chất (`property tests`) cho 3 quy luật luôn đúng: *(a) cha tệ đi thì con không thể khỏe lên*, *(b) thủ phạm gốc không tự nằm trong danh sách nạn nhân của chính nó ($v \ne r$)*, và *(c) mọi thiết bị gặp vấn đề mà không phải gốc đều phải tìm được ít nhất 1 thủ phạm gốc chịu trách nhiệm*.
-4. **Bước 4 (`verify_ground_truth.py`):** Giao cho một thành viên khác trong nhóm đọc trực tiếp Mục 5 của tài liệu này để tự viết độc lập trình kiểm tra đáp án, sau đó chạy đối chiếu kết quả với Bước 2.
+4. **Bước 4 (Đối chiếu đáp án độc lập):** Giao cho một thành viên khác trong nhóm đọc trực tiếp Mục 5 của tài liệu này để kiểm chứng độc lập đáp án các kịch bản đa gốc, sau đó chạy đối chiếu kết quả với `monitoring/webhook/tests/test_correlator.py`.
