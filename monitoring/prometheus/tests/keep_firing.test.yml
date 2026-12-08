@@ -1,0 +1,92 @@
+rule_files:
+  - ../rules/availability.yml
+evaluation_interval: 15s
+tests:
+  # CLN-01: keep_firing_for holds a flapping alert at the source.
+  - name: ContainerDown stays one alert while its condition toggles every 30 s for 5 minutes
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x44'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x8 0 0 1 1 0 0 1 1 0 0 1 1 0 0 1 1 0 0 1 1 1x16'
+      # nginx is back from 7m: a fresh observation every scrape.
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '_x28 420+15x16'
+    promql_expr_test:
+      # activeAt never moves: the same alert, never resolved in between.
+      - expr: 'ALERTS_FOR_STATE{alertname="ContainerDown"}'
+        eval_time: 2m
+        exp_samples:
+          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down"}'
+            value: 0
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 5m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 6m30s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'ALERTS_FOR_STATE{alertname="ContainerDown"}'
+        eval_time: 6m45s
+        exp_samples:
+          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down"}'
+            value: 0
+
+  - name: ContainerDown resolves keep_firing_for after the condition ends
+    interval: 15s
+    input_series:
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '1x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+      # nginx is back from 3m; the condition is false from the 3m evaluation on.
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+        values: '_x12 180+15x12'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
+        eval_time: 3m45s
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: 'ALERTS{alertname="ContainerDown"}'
+        eval_time: 4m
+        exp_samples: []

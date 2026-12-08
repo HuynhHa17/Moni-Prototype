@@ -343,7 +343,7 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in nodes["dc01-srv01-power"]["depends_on"]], ["pdu-a", "pdu-b"])
         self.assertEqual(nodes["dc01-srv01"]["gate"], "ALL")
         self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["dc01-srv01-power", "sw-01"])
-        self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')
+        self.assertFalse([k for k in nodes["ups-a"] if k.startswith("ttl")], "CLN-04: TTL comes from the alert annotation")
         # DC-04: utility mains is the common parent of both UPS.
         for ups in ("ups-a", "ups-b"):
             self.assertEqual([p["id"] for p in nodes[ups]["depends_on"]], ["mains"])

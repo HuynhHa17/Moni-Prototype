@@ -37,17 +37,18 @@ tests:
     interval: 15s
     input_series:
       - series: 'probe_success{job="http",instance="http://alpha/health",host="alpha"}'
-        values: '0+0x8 1+0x8'
+        values: '0+0x8 1+0x12'
       - series: 'up{job="http",instance="http://alpha/health",host="alpha"}'
-        values: '1+0x18'
+        values: '1+0x22'
     promql_expr_test:
       - expr: 'count by(host) (ALERTS{alertname="ServiceHttpDown",alertstate="firing"})'
         eval_time: 1m
         exp_samples:
           - labels: '{host="alpha"}'
             value: 1
+      # keep_firing_for: 1m (CLN-01) holds it one more minute after recovery.
       - expr: 'ALERTS{alertname="ServiceHttpDown",alertstate="firing"}'
-        eval_time: 3m
+        eval_time: 4m
         exp_samples: []
   - name: Alert content names the object and links dashboard and runbook
     interval: 15s
@@ -167,20 +168,20 @@ tests:
           - labels: '{host="alpha"}'
             value: 1
       - expr: 'ALERTS{alertname="ContainerDown",alertstate="firing"}'
-        eval_time: 4m
+        eval_time: 5m
         exp_samples: []
 
   - name: HostDown fires only for unreachable host with healthy Blackbox scrape and resolves on recovery
     interval: 15s
     input_series:
       - series: 'probe_success{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
-        values: '0x12 1x12'
+        values: '0x12 1x16'
       - series: 'up{job="icmp",instance="192.0.2.21",host="alpha",environment="lab"}'
-        values: '1x24'
+        values: '1x28'
       - series: 'probe_success{job="icmp",instance="192.0.2.22",host="beta",environment="lab"}'
-        values: '1x24'
+        values: '1x28'
       - series: 'up{job="icmp",instance="192.0.2.22",host="beta",environment="lab"}'
-        values: '1x24'
+        values: '1x28'
     alert_rule_test:
       - eval_time: 30s
         alertname: HostDown
@@ -201,7 +202,7 @@ tests:
               action: "Kiểm tra trạng thái nguồn máy chủ alpha, đường mạng từ VM1 tới 192.0.2.21 và quy tắc tường lửa ICMP."
               dashboard: "/d/moni-vm2/?var-host=alpha"
               runbook: "docs/alerts.md#hostdown"
-      - eval_time: 4m
+      - eval_time: 5m
         alertname: HostDown
         exp_alerts: []
 

@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import pathlib
 import sqlite3
@@ -8,17 +9,15 @@ import time
 from dataclasses import dataclass, field
 
 from core.clock import RealClock, format_time, parse_time
-from core.correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate
+from core.correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate, format_ttl
 from core.dag import Dag, load_json as load_dag_json
-from core.flap import FlapDampener
-from core.ttl_forecaster import TtlForecaster, format_ttl
 from core.watermark import (
     DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
 )
 from delivery.metrics import METRICS
 from delivery.notifier import (
     CHANNEL, LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient,
-    TelegramError, is_telegram_id, render_card,
+    TelegramError, render_card,
 )
 from delivery.payload import normalize_alert
 from storage import store
@@ -33,16 +32,19 @@ log = logging.getLogger("webhook")
 #   1. Ingest       -> episodes / events
 #   2. Correlator   -> evaluate / attribute, incidents,
 #                      incident_episodes
-#   3. TTL          -> Prometheus; a failure only gives "TTL = ?"
-#   4. Flap         -> incidents.flapping
-#   5. Notifier     -> Telegram, sent at once, then edited in place
+#   3. TTL          -> annotation ttl_seconds of the buffering alert (CLN-04);
+#                      missing or not a number gives "TTL = ?"
+#   4. Notifier     -> Telegram, sent at once, then edited in place
+#
+# CLN-01: no flap step. Prometheus' keep_firing_for holds a flapping alert
+# firing at the source, so it never opens and closes incidents in a loop.
 #
 # The watermark is not a stage: it runs after the Notifier and only moves the
 # lock fields of incidents (root_locked_at, impact_locked_at,
 # stabilized_by_timeout). Until root_locked_at is set, the Correlator may move
 # an incident to an earlier root cause while keeping its id and its card.
 #
-# CLN-02: a failure in Ingest, Correlator, Flap or Notifier answers HTTP 500,
+# CLN-02: a failure in Ingest, Correlator or Notifier answers HTTP 500,
 # so Alertmanager resends the batch. While the Engine is down, Prometheus'
 # EngineFailOpenRelay sends the raw alerts to Telegram (telegram-direct).
 # engine_last_processed_timestamp_seconds is set before any of them.
@@ -96,7 +98,6 @@ class IncidentView:
     superseded_by: int | None = None     # ENG-04: its alerts still fire under another incident
     superseded_root: str = ""
     episode_ids: list = field(default_factory=list)
-    flapping: bool = False
     ttl: dict = field(default_factory=dict)
     ttl_seconds: dict = field(default_factory=dict)   # AT_RISK node -> seconds (None = TTL = ?)
     root_ttl: str | None = None
@@ -104,7 +105,6 @@ class IncidentView:
     impact_locked: bool = False
     stabilized_by_timeout: bool = False
     dag_version: str = ""
-    stored_flapping: bool = False
     simulated: tuple = ()   # CLN-06: simulated DAG nodes, shown as "(mô phỏng)" on the card
 
     @property
@@ -117,7 +117,7 @@ class IncidentView:
             "incident_id": self.incident_id, "root_cause": self.root_cause,
             "status": self.status, "severity": self.severity,
             "blast_radius": self.blast_radius, "alerts": self.alerts,
-            "flapping": self.flapping, "ttl": self.ttl, "root_ttl": self.root_ttl,
+            "ttl": self.ttl, "root_ttl": self.root_ttl,
             "root_locked": self.root_locked, "impact_locked": self.impact_locked,
             "stabilized_by_timeout": self.stabilized_by_timeout,
             "t0": self.t0, "dag_version": self.dag_version,
@@ -173,9 +173,37 @@ def _alert_name(ep: dict) -> str:
     return f"{ep['alertname']}@{where}" if where else ep["alertname"]
 
 
+
+TTL_ANNOTATION = "ttl_seconds"
+
+
+def _ttl_of(episodes: list, now: float) -> tuple:
+    """(seconds left, has_annotation) of a buffering node (CLN-04).
+
+    Prometheus puts the reserve in the alert's ``ttl_seconds`` annotation;
+    Alertmanager resends it only every repeat_interval, so the time since the
+    payload was received is taken off. Missing or not a number: None (TTL = ?).
+    """
+    left, seen = [], False
+    for ep in episodes:
+        if (ep["labels"].get(STATE_LABEL) or "").lower() != "buffering":
+            continue
+        raw = (ep.get("annotations") or {}).get(TTL_ANNOTATION)
+        if raw is None:
+            continue
+        seen = True
+        try:
+            value = float(str(raw).strip())
+            received = parse_time(ep.get("last_received_at") or ep["starts_at"])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            left.append(max(0.0, value - max(0.0, now - received)))
+    return (min(left) if left else None), seen
+
 class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None,
-                 forecaster=None, flap=None, watermarks=None,
+                 watermarks=None,
                  metrics=None, recovery_grace=RECOVERY_GRACE,
                  active_sources=None, buffering_hold=BUFFERING_HOLD):
         self.db_target = db_target
@@ -183,8 +211,6 @@ class Engine:
         self.dag = dag or _empty_dag()
         telegram = RateLimitedTelegram(LogOnlyTelegram(), self.clock)
         self.notifier = notifier or Notifier(telegram, "local", self.clock)
-        self.forecaster = forecaster or TtlForecaster()
-        self.flap = flap or FlapDampener()
         lags = dict(DEFAULT_LAGS)
         for node in self.dag.nodes.values():
             lags.setdefault(source_of(node), DEFAULT_LAGS[PROMETHEUS])
@@ -204,12 +230,12 @@ class Engine:
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
         self._clocks: dict[int, IncidentClock] = {}  # incident_id -> watermark clock
-        self._last_incident_of_root: dict[str, int] = {}
         self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
         self._dag_saved = False
         self._hydrated = False
         self._last_watchdog_at: float | None = None
         self._obs: dict = {}
+        self._ttl: dict = {}     # buffering node -> (seconds left or None, has ttl_seconds)
         self._try_hydrate()
 
     # -- configuration -----------------------------------------------------------
@@ -244,7 +270,7 @@ class Engine:
             log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
         log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
-                     forecaster=TtlForecaster(prometheus), metrics=metrics,
+                     metrics=metrics,
                      active_sources=active & set(DEFAULT_LAGS))
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
@@ -327,23 +353,7 @@ class Engine:
             except (TypeError, ValueError):
                 pass
 
-        # 2. Flap dampener: open/close transitions from incidents grouped by root_cause.
-        since_iso = format_time(now - self.flap.window)
-        for inc in store.recent_incidents_for_flap(conn, since_iso):
-            key = f"root:{inc['root_cause']}"
-            open_stamp = inc.get("created_at") or inc.get("t0")
-            if open_stamp:
-                try:
-                    self.flap.record(key, "firing", parse_time(open_stamp))
-                except (TypeError, ValueError):
-                    pass
-            if inc.get("status") == "resolved" and inc.get("resolved_at"):
-                try:
-                    self.flap.record(key, "resolved", parse_time(inc["resolved_at"]))
-                except (TypeError, ValueError):
-                    pass
-
-        # 3. Recovery grace: symptom episodes joined with recently resolved incidents.
+        # 2. Recovery grace: symptom episodes joined with recently resolved incidents.
         cutoff_iso = format_time(now - self.recovery_grace)
         for ep_id, resolved_at in store.active_symptom_graces(conn, cutoff_iso):
             try:
@@ -353,16 +363,11 @@ class Engine:
             if until > now:
                 self._grace.setdefault(ep_id, until)
 
-        # 4. Forced-UNKNOWN fingerprints from Reconciler.close_stale.
+        # 3. Forced-UNKNOWN fingerprints from Reconciler.close_stale.
         self._unknown.update(store.forced_unknown_fingerprints(conn))
 
-        # 5. Notifier cards, pending coalesced edits & last incident per root.
-        notif_rows = store.all_notifications_state(conn, CHANNEL)
-        self.notifier.restore(notif_rows)
-        real = getattr(self.notifier.telegram, "real", True)
-        for row in notif_rows:
-            if is_telegram_id(row["message_id"]) or not real:
-                self._last_incident_of_root[row["root_cause"]] = row["incident_id"]
+        # 4. Notifier cards and pending coalesced edits.
+        self.notifier.restore(store.all_notifications_state(conn, CHANNEL))
 
         self._hydrated = True
 
@@ -404,11 +409,9 @@ class Engine:
                     stage = "correlator"
                     views, created = self._correlate(conn, now)                       # 2
                     self._forecast(views)                                              # 3
-                    stage = "flap"
                     self._store_ttl(conn, views, now)
-                    self._dampen(conn, views, batch, created, now)                     # 4
                     stage = "notifier"
-                    self._notify(conn, views)                                          # 5
+                    self._notify(conn, views)                                          # 4
                     self._watermark(conn, views, now)   # side channel, after the Notifier
                 finally:
                     conn.close()
@@ -426,7 +429,7 @@ class Engine:
             return outcomes, 200
 
     def refresh(self) -> bool:
-        """Steps 2-5 and the watermark without new alerts (timer, reconciler).
+        """Steps 2-4 and the watermark without new alerts (timer, reconciler).
 
         A failure here is only logged: there is no alert to deliver.
         """
@@ -439,7 +442,6 @@ class Engine:
                     views, created = self._correlate(conn, now)
                     self._forecast(views)
                     self._store_ttl(conn, views, now)
-                    self._dampen(conn, views, [], created, now)
                     self._notify(conn, views)
                     self._watermark(conn, views, now)
                 finally:
@@ -622,6 +624,8 @@ class Engine:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
         obs = {node: self._observe(eps) for node, eps in by_node.items()}
+        self._ttl = {node: _ttl_of(eps, now) for node, eps in by_node.items()
+                     if isinstance(obs[node], Buffering)}
         # CLN-03: a node seen only through an observation channel (cloud-workload
         # observed_via vpn-tunnel) is blind, never DOWN, while that channel is DOWN.
         for src, child in self.dag.observations:
@@ -710,7 +714,6 @@ class Engine:
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
                 dag_version=inc["dag_version"],
-                stored_flapping=inc["flapping"],
             )
             views[inc_id] = view
             claimed.add(inc_id)
@@ -826,7 +829,6 @@ class Engine:
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
                 dag_version=inc["dag_version"],
-                stored_flapping=inc["flapping"],
                 merged_into=owner if still_abnormal else None,
                 superseded_by=successor.incident_id if successor else None,
                 superseded_root=successor.root_cause if successor else "",
@@ -837,21 +839,21 @@ class Engine:
             view.simulated = simulated
         return list(views.values()), created
 
-    # -- 3. TTL Forecaster -----------------------------------------------------------------
+    # -- 3. TTL -----------------------------------------------------------------------------
 
     def _forecast(self, views) -> None:
-        """Fill TTLs of AT_RISK nodes. Never raises."""
+        """Fill TTLs of AT_RISK nodes from the buffering alerts' ttl_seconds. Never raises."""
         try:
             buffering = [n for n, s in self._obs.items() if isinstance(s, Buffering)]
             if not buffering:
                 return
             ttl_obs = dict(self._obs)
+            reported = set()
             for node in buffering:
-                try:
-                    ttl_obs[node] = Buffering(self.forecaster.ttl_for(self.dag.nodes[node]))
-                except Exception as exc:
-                    log.warning("TTL của %s lỗi, báo TTL = ?: %s", node, exc)
-                    ttl_obs[node] = Buffering(None)
+                ttl, has_annotation = self._ttl.get(node, (None, False))
+                ttl_obs[node] = Buffering(ttl)
+                if has_annotation:
+                    reported.add(node)
             verdicts = evaluate(self.dag, ttl_obs)
             for view in views:
                 if view.status != "open":
@@ -859,10 +861,10 @@ class Engine:
                 at_risk = view.blast_radius.get("at_risk", [])
                 view.ttl = {n: format_ttl(verdicts[n].ttl) for n in at_risk}
                 view.ttl_seconds = {n: verdicts[n].ttl for n in at_risk}
-                if view.root_node in buffering and self.dag.nodes[view.root_node].ttl_query:
+                if view.root_node in reported:
                     view.root_ttl = format_ttl(ttl_obs[view.root_node].ttl)
         except Exception as exc:
-            log.warning("TTL Forecaster bỏ qua vòng này (TTL = ?): %s", exc)
+            log.warning("TTL bỏ qua vòng này (TTL = ?): %s", exc)
 
     def _store_ttl(self, conn, views, now) -> None:
         """Keep the latest AT_RISK TTLs in blast_radius_json (key at_risk_ttl,
@@ -875,43 +877,21 @@ class Engine:
             store.update_incident(conn, view.incident_id, updated_at=format_time(now),
                                   blast_radius_json={**view.blast_radius, "at_risk_ttl": ttl})
 
-    # -- 4. Flap Dampener ---------------------------------------------------------------------
-
-    def _dampen(self, conn, views, batch, created, now) -> None:
-        stamp_now = parse_time(format_time(now))
-        for view in views:
-            key = f"root:{view.root_cause}"
-            if view.incident_id in created:
-                self.flap.record(key, "firing", stamp_now)
-            elif view.status == "resolved":
-                self.flap.record(key, "resolved", stamp_now)
-            flapping = self.flap.is_flapping(key, stamp_now)
-            view.flapping = flapping
-            if flapping != view.stored_flapping:
-                store.update_incident(conn, view.incident_id, updated_at=format_time(now), flapping=flapping)
-                view.stored_flapping = flapping
-
-    # -- 5. Notifier ----------------------------------------------------------------------------
+    # -- 4. Notifier ----------------------------------------------------------------------------
 
     def _notify(self, conn, views) -> None:
         """Step 5. A Telegram error skips that card; a later round retries it."""
         for view in sorted(views, key=lambda v: v.incident_id):
-            reuse = None
-            if view.created and view.flapping:
-                reuse = self._last_incident_of_root.get(view.root_cause)
             try:
                 if view.status == "resolved" and self.notifier.card(conn, view.incident_id) is None:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
-                                      reuse_from=reuse,
                                       resolved=view.status == "resolved", kind=view.kind)
             except TelegramError as exc:
                 self.metrics.inc_telegram_error()
                 log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s",
                             view.incident_id, exc)
                 continue
-            if view.status == "open":
-                self._last_incident_of_root[view.root_cause] = view.incident_id
 
     # -- Watermark (side channel, never in front of the Notifier) --------------------------
 

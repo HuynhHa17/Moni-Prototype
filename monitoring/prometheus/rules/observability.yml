@@ -4,6 +4,7 @@ groups:
       - alert: ExporterDown
         expr: up{job=~"node|cadvisor|podinfo|blackbox-exporter"} == 0
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown
@@ -22,6 +23,7 @@ groups:
       - alert: ProbeScrapeFailed
         expr: up{job=~"http|icmp"} == 0
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown

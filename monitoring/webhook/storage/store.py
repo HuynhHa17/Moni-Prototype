@@ -175,6 +175,12 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
             "UPDATE episodes SET last_received_at = ? WHERE id = ?",
             (received_at, episode_id),
         )
+        if alert["status"] == "firing":
+            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            conn.execute(
+                "UPDATE episodes SET annotations_json = ? WHERE id = ?",
+                (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+            )
 
     conn.execute(
         "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = ? AND forced_unknown = 1",
@@ -232,6 +238,12 @@ def _record_one_pg(cur, alert, group_key, received_at):
             "UPDATE episodes SET last_received_at = %s WHERE id = %s",
             (received_at, episode_id),
         )
+        if alert["status"] == "firing":
+            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            cur.execute(
+                "UPDATE episodes SET annotations_json = %s::jsonb WHERE id = %s",
+                (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+            )
 
     cur.execute(
         "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = %s AND forced_unknown = 1",
@@ -275,7 +287,7 @@ def record_alerts(conn, group_key, alerts, received_at=None):
 
 _INCIDENT_FIELDS = {
     "status", "severity", "root_locked_at", "impact_locked_at",
-    "stabilized_by_timeout", "flapping", "blast_radius_json", "resolved_at",
+    "stabilized_by_timeout", "blast_radius_json", "resolved_at",
 }
 
 
@@ -370,20 +382,19 @@ def resolve_incident(conn, incident_id, resolved_at=None) -> None:
 def get_incident(conn, incident_id) -> dict | None:
     row = _run(conn,
                "SELECT id, root_cause, dag_version, status, severity, t0, root_locked_at,"
-               " impact_locked_at, stabilized_by_timeout, flapping, blast_radius_json, resolved_at"
+               " impact_locked_at, stabilized_by_timeout, blast_radius_json, resolved_at"
                " FROM incidents WHERE id = ?",
                (incident_id,), fetch="one")
     if row is None:
         return None
     keys = ("id", "root_cause", "dag_version", "status", "severity", "t0", "root_locked_at",
-            "impact_locked_at", "stabilized_by_timeout", "flapping", "blast_radius", "resolved_at")
+            "impact_locked_at", "stabilized_by_timeout", "blast_radius", "resolved_at")
     record = dict(zip(keys, row))
     for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at"):
         record[name] = _as_text_time(record[name])
     if isinstance(record["blast_radius"], str):
         record["blast_radius"] = json.loads(record["blast_radius"])
     record["stabilized_by_timeout"] = bool(record["stabilized_by_timeout"])
-    record["flapping"] = bool(record["flapping"])
     return record
 
 
@@ -481,7 +492,7 @@ def get_card_state(conn, incident_id, channel) -> dict | None:
 # Engine pipeline reads (spec v12, section 3).
 
 _EPISODE_KEYS = ("id", "fingerprint", "starts_at", "alertname", "host", "service",
-                 "severity", "labels", "annotations", "forced_unknown")
+                 "severity", "labels", "annotations", "forced_unknown", "last_received_at")
 
 
 def _as_text_time(value):
@@ -510,7 +521,8 @@ def firing_episodes(conn) -> list[dict]:
     """Every episode still firing, oldest first."""
     rows = _run(conn,
                 "SELECT id, fingerprint, starts_at, alertname, host, service, severity,"
-                " labels_json, annotations_json, forced_unknown FROM episodes WHERE status = 'firing'"
+                " labels_json, annotations_json, forced_unknown, last_received_at"
+                " FROM episodes WHERE status = 'firing'"
                 f" AND {NOT_SEED_EPISODE}"
                 " ORDER BY starts_at, id",
                 fetch="all")
@@ -522,6 +534,7 @@ def firing_episodes(conn) -> list[dict]:
         record["labels"] = _as_json(record["labels"])
         record["annotations"] = _as_json(record["annotations"])
         record["forced_unknown"] = bool(record["forced_unknown"])
+        record["last_received_at"] = _as_text_time(record["last_received_at"])
         out.append(record)
     return out
 
@@ -554,25 +567,6 @@ def episode_watermark_rows(conn) -> list[dict]:
         "starts_at": _as_text_time(r[2]),
         "ends_at": _as_text_time(r[3]),
         "labels": _as_json(r[4]),
-    } for r in rows]
-
-
-def recent_incidents_for_flap(conn, since_iso: str) -> list[dict]:
-    """Incidents of any root_cause active since ``since_iso``, ordered chronologically."""
-    rows = _run(conn,
-                "SELECT id, root_cause, status, t0, created_at, resolved_at FROM incidents"
-                f" WHERE {NOT_SEED_INCIDENT} AND root_cause IN ("
-                "     SELECT DISTINCT root_cause FROM incidents"
-                "     WHERE t0 >= ? OR created_at >= ? OR (resolved_at IS NOT NULL AND resolved_at >= ?)"
-                " ) ORDER BY id ASC",
-                (since_iso, since_iso, since_iso), fetch="all")
-    return [{
-        "id": int(r[0]),
-        "root_cause": r[1],
-        "status": r[2],
-        "t0": _as_text_time(r[3]),
-        "created_at": _as_text_time(r[4]),
-        "resolved_at": _as_text_time(r[5]),
     } for r in rows]
 
 

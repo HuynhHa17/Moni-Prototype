@@ -66,6 +66,14 @@ Khi gốc của một sự cố vừa khôi phục, các triệu chứng của n
 `anomaly` đã gộp vào) chờ 30 giây (`RECOVERY_GRACE`) trước khi được mở thẻ
 riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma" vài giây.
 
+**Chống nhấp nháy tại nguồn (CLN-01).** `HostDown`, `ContainerDown`,
+`ServiceHttpDown`, `ExporterDown`, `ProbeScrapeFailed` và `VpnTunnelDown` có
+`keep_firing_for: 1m`; `HostHighCpu`, `CpuUsageAnomaly`, `HttpTrafficAnomaly`
+và `HttpLatencyAnomaly` có `keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
+trong khoảng đó vẫn là **một** cảnh báo, nên Engine không mở/đóng sự cố liên
+tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ thêm đúng bằng
+`keep_firing_for`; khi đo KPI "thời gian ghi nhận phục hồi" phải trừ khoảng này.
+
 ## Cách đọc một cảnh báo
 
 - **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Webhook lưu
@@ -396,16 +404,19 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 
 - **Quan sát:** `upsOutputSource = battery` liên tục 30 giây: mất điện lưới
   nhưng thiết bị phía sau vẫn có điện.
-- **Engine:** `moni_state=buffering`; TTL đọc từ
+- **Engine:** `moni_state=buffering`; Prometheus tính số giây pin còn lại từ
   `ups_battery_runtime_seconds{ups="<node>"}` (bản ghi trong `rules/dc.yml`,
-  `upsEstimatedMinutesRemaining × 60`) để báo nhóm `AT_RISK` kèm thời gian còn lại.
+  `upsEstimatedMinutesRemaining × 60`) và gắn vào annotation `ttl_seconds`.
+  Engine đọc `TTL = ttl_seconds − (now − last_received_at)` để báo nhóm
+  `AT_RISK` kèm thời gian còn lại (thiếu hoặc không phải số thì `TTL = ?`, node
+  vẫn `AT_RISK` — CLN-04).
 - **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
 - **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
   pin cạn.
 - **Pin cạn (ENG-09):** UpsOnBattery hết ngay khi pin cạn, còn UpsOutputLost
   phải đủ 30 giây mới bật. Engine giữ sự cố của gốc đang chạy pin thêm 90 giây
   (`BUFFERING_HOLD`) chờ tín hiệu sập: cùng sự cố, cùng thẻ được nâng mức,
-  `AT_RISK` thành `IMPACTED`, không có `[FLAPPING]`. Đổi lại, khi UPS về điện
+  `AT_RISK` thành `IMPACTED`, không mở sự cố mới. Đổi lại, khi UPS về điện
   lưới thật thì thẻ chuyển ✅ RESOLVED chậm tối đa 90 giây. Dấu vết trong CSDL:
 
   ```sql

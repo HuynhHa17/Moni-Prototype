@@ -43,7 +43,6 @@ class Node:
     kind: str = ""
     gate: str = "ALL"
     k: int | None = None
-    ttl_query: str = ""
     source: str = ""
     aliases: tuple[str, ...] = ()   # other names alerts use for this node (e.g. a Compose service)
     simulated: bool = False         # CLN-06: fed by dc-sim, not by real hardware
@@ -119,8 +118,6 @@ class Dag:
             entry: dict = {"id": nid, "kind": node.kind, "gate": node.gate}
             if node.gate == "K_OF_N":
                 entry["k"] = node.k
-            if node.ttl_query:
-                entry["ttl_query"] = node.ttl_query
             if node.source:
                 entry["source"] = node.source
             if node.aliases:
@@ -209,7 +206,7 @@ def load_topology(topology: dict) -> Dag:
     """Build a Dag from the ``topology:`` block of inventory.yml.
 
     Each entry of ``topology.nodes`` has an ``id``, optional ``kind``,
-    ``gate`` (ALL by default), ``k`` (K_OF_N only), ``ttl_query``,
+    ``gate`` (ALL by default), ``k`` (K_OF_N only),
     ``source`` (telemetry source for the watermark: prometheus or oob),
     ``aliases`` (other names alerts use for the node, such as the Compose
     service ``nginx`` of the node ``moni-nginx``), ``simulated`` (true for
@@ -255,7 +252,6 @@ def load_topology(topology: dict) -> Dag:
             kind=str(raw.get("kind", "")),
             gate=gate,
             k=k,
-            ttl_query=str(raw.get("ttl_query", "")),
             source=str(raw.get("source", "")),
             aliases=tuple(_check_id(a, f"{where}.aliases[{a_idx}]")
                           for a_idx, a in enumerate(_as_list(raw.get("aliases"), f"{where}.aliases"))),

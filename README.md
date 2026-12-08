@@ -76,7 +76,7 @@ Moni-Prototype/
 │       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics)
 │       ├── engine.py            # Bộ điều phối pipeline tương quan 5 bước
 │       ├── history.py           # CLI truy vấn & xuất CSV lịch sử sự cố
-│       ├── core/                # Thuật toán lõi: dag, correlator, watermark, flap, clock, ttl_forecaster
+│       ├── core/                # Thuật toán lõi: dag, correlator, watermark, clock
 │       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store) & Reconciler
 │       ├── delivery/            # Chuẩn hóa payload, metrics & Telegram Notifier
 │       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
