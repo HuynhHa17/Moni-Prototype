@@ -16,7 +16,6 @@ flowchart LR
     alertmanager[Alertmanager]
     webhook[Python Webhook nội bộ]
     postgres[(PostgreSQL 16)]
-    history[CLI và CSV history.py]
   end
   subgraph vm2[VM2 Workload - Pha A]
     nginx2[Nginx proxy]
@@ -45,12 +44,10 @@ flowchart LR
   alertmanager -.->|Watchdog ping 1m| hb
   grafana -->|PromQL API| prometheus
   grafana -->|Native SQL query| postgres
-  operator -->|Xem dashboard| grafana
+  operator -->|Xem dashboard và xuất CSV Inspect → Data| grafana
   prometheus -->|Alert firing và resolved| alertmanager
   alertmanager -->|POST /alerts| webhook
   webhook -->|Upsert episode và event| postgres
-  history -->|Đọc chỉ đọc và xuất CSV| postgres
-  operator -->|Quyền quản trị VM1| history
 ```
 
 Mũi tên nét liền là luồng **Pha A**, nét đứt (`-.->`) là luồng **Pha B**. Với metrics/probe/query, chiều mũi tên biểu diễn **chiều gửi request** (Prometheus chủ động pull, exporter không tự push vào TSDB). Luồng cảnh báo và lịch sử đi riêng sang PostgreSQL 16, không dùng CSDL quan hệ để thay TSDB.

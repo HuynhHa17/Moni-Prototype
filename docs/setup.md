@@ -273,11 +273,9 @@ curl --fail --show-error http://127.0.0.1:9090/-/ready
 # 2. Webhook khỏe và kết nối thành công tới PostgreSQL 16
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
-
-# 3. Xem bảng lịch sử sự cố từ PostgreSQL 16 (giờ UTC+7)
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
-  python history.py episodes --limit 10
 ```
+
+Để xem lịch sử sự cố và cảnh báo thành phần từ PostgreSQL 16, mở dashboard **Sự cố gốc và vùng ảnh hưởng** trên Grafana (`http://<VM1_IP>:3000/d/moni-incidents/`), xuất CSV bằng **Inspect → Data**.
 
 Trên giao diện Prometheus (`http://<VM1_IP>:9090/targets`), xác nhận các job `prometheus`, `alertmanager`, `webhook`, `blackbox-exporter`, `node` (gồm cả `monitoring-vm1` và `workload-vm2`), `cadvisor` và `http` đều ở trạng thái **`UP`**.
 

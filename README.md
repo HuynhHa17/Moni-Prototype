@@ -74,8 +74,7 @@ Moni-Prototype/
 │   ├── blackbox/                # Cấu hình HTTP / ICMP probe
 │   └── webhook/                 # Correlation & Blast Radius Engine (Python)
 │       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics)
-│       ├── engine.py            # Bộ điều phối pipeline tương quan 5 bước
-│       ├── history.py           # CLI truy vấn & xuất CSV lịch sử sự cố
+│       ├── engine.py            # Bộ điều phối pipeline tương quan 4 bước
 │       ├── core/                # Thuật toán lõi: dag, correlator, watermark, clock
 │       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store) & Reconciler
 │       ├── delivery/            # Chuẩn hóa payload, metrics & Telegram Notifier
@@ -126,13 +125,9 @@ docker compose --env-file .env -f monitoring/compose.yaml up -d
 # Kiểm tra sẵn sàng Webhook & kết nối PostgreSQL 16
 docker compose -f monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
-
-# Xem danh sách sự cố (định dạng giờ UTC+7)
-docker compose -f monitoring/compose.yaml exec webhook python history.py episodes --limit 10
-
-# Xuất CSV giữ nguyên UTC để đối chiếu và tính MTTD / MTTR
-docker compose -f monitoring/compose.yaml exec webhook python history.py export episodes
 ```
+
+Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành phần bằng cách mở dashboard **Sự cố gốc và vùng ảnh hưởng** trên Grafana (`http://<VM1_IP>:3000/d/moni-incidents/`), xuất CSV bằng **Inspect → Data** (lịch sử từng alert lẻ cũng có trong chuỗi `ALERTS` của Prometheus).
 
 ---
 

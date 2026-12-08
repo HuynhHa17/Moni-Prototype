@@ -79,7 +79,7 @@ Kết quả: PASS | FAIL | NOT_RUN
 Ghi chú: sai lệch so với kỳ vọng, giới hạn
 ```
 
-Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; lịch sử CLI hiển thị UTC+7.
+Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; xem lịch sử và xuất CSV trên dashboard *Sự cố gốc và vùng ảnh hưởng* (*Inspect → Data*).
 
 ## 3. Biên bản
 

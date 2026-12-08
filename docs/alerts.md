@@ -76,10 +76,11 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## Cách đọc một cảnh báo
 
-- **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Webhook lưu
-  riêng **thời gian nhận**. Xem bằng
-  `docker compose exec webhook python history.py --db /data/history.db episodes`
-  (hiển thị UTC+7; xuất CSV giữ UTC).
+- **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Engine lưu
+  riêng **thời gian nhận** trong PostgreSQL. Tra cứu bằng cách mở dashboard
+  **Sự cố gốc và vùng ảnh hưởng** (`/d/moni-incidents/`), xuất CSV bằng
+  **Inspect → Data** (lịch sử từng alert lẻ cũng có sẵn trong chuỗi `ALERTS`
+  của Prometheus).
 - `dashboard` là đường dẫn tương đối của Grafana: ghép sau địa chỉ Grafana của
   lab, ví dụ `http://<VM1>:3000` + `/d/moni-vm2/?var-host=workload-vm2`. Không
   ghi cố định IP vào cảnh báo.

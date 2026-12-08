@@ -65,8 +65,9 @@ mở rộng lên hạ tầng doanh nghiệp, nhóm chốt 6 quyết định bổ
    nội bộ trong Docker network VM1 cho `webhook` (`WEBHOOK_DSN`) và Grafana
    native PostgreSQL datasource (`postgres-history`), bỏ giới hạn khóa file của
    SQLite. Giữ nguyên schema `episodes`/`events` (khóa `fingerprint + starts_at`),
-   CLI `history.py` hỗ trợ cả `--dsn` và `--db`, và giữ backend SQLite nhẹ cho
-   unit test cục bộ không cần dịch vụ ngoài.
+   tra cứu sự cố và xuất CSV qua dashboard **Sự cố gốc và vùng ảnh hưởng**
+   (`Inspect → Data`, thay CLI xuất CSV cũ ở CLN-05), và giữ backend SQLite nhẹ
+   cho unit test cục bộ không cần dịch vụ ngoài.
 3. **ADR-04.3 — Tách Pha A (2 VM lõi) → Pha B (VM Cloud & DC giả lập):** Hoàn
    thiện trọn vẹn toàn bộ lớp lõi trên 2 VM cục bộ (nền, `podinfo` + SLO burn
    rate, Container, Dự báo Disk 4-guard, Alertmanager Telegram + Inhibition +
