@@ -1,0 +1,38 @@
+# snmp_exporter configuration for Moni (DC-01).
+# Hand-written equivalent of a generator.yml module over UPS-MIB (RFC 1628),
+# kept small on purpose: only the scalars the rules and the engine use.
+# Real UPS cards answer the same OIDs, so the module works beyond dc-sim.
+auths:
+  public_v2:
+    community: public
+    version: 2
+
+modules:
+  ups_mib:
+    get:
+      - 1.3.6.1.2.1.33.1.2.1.0
+      - 1.3.6.1.2.1.33.1.2.2.0
+      - 1.3.6.1.2.1.33.1.2.3.0
+      - 1.3.6.1.2.1.33.1.2.4.0
+      - 1.3.6.1.2.1.33.1.4.1.0
+    metrics:
+      - name: ups_battery_status
+        oid: 1.3.6.1.2.1.33.1.2.1
+        type: gauge
+        help: upsBatteryStatus - 1 unknown, 2 normal, 3 low, 4 depleted
+      - name: ups_seconds_on_battery
+        oid: 1.3.6.1.2.1.33.1.2.2
+        type: gauge
+        help: upsSecondsOnBattery - seconds since the UPS switched to battery, 0 on mains
+      - name: ups_estimated_minutes_remaining
+        oid: 1.3.6.1.2.1.33.1.2.3
+        type: gauge
+        help: upsEstimatedMinutesRemaining - battery runtime left at the current load
+      - name: ups_estimated_charge_remaining_percent
+        oid: 1.3.6.1.2.1.33.1.2.4
+        type: gauge
+        help: upsEstimatedChargeRemaining - battery charge in percent
+      - name: ups_output_source
+        oid: 1.3.6.1.2.1.33.1.4.1
+        type: gauge
+        help: upsOutputSource - 1 other, 2 none, 3 normal, 4 bypass, 5 battery, 6 booster, 7 reducer

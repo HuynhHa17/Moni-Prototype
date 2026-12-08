@@ -159,6 +159,24 @@ services:
         bind:
           create_host_path: false
 
+  # DC-01 exporters. Idle until inventory.yml has hosts with profile snmp / redfish.
+  snmp-exporter:
+    image: prom/snmp-exporter:v0.28.0
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.25"
+    command:
+      - --config.file=/etc/snmp_exporter/snmp.yml
+    volumes:
+      - ./snmp/snmp.yml:/etc/snmp_exporter/snmp.yml:ro
+
+  redfish-exporter:
+    build: ./redfish-exporter
+    image: moni-redfish-exporter:local
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.25"
+
   # Optional Azure Monitor control-plane exporter (CLD-03, enabled via --profile azure).
   # Scraped with path=public_api when .runtime/prometheus/targets/cloud_api.json is present.
   azure-exporter:

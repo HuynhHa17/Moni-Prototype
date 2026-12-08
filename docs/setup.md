@@ -152,9 +152,11 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager
 ```
 
 `ENGINE_SOURCES` trong `.env` (ENG-05) liệt kê các nguồn số liệu đã triển khai
-mà watermark của Engine chờ. Mặc định là `prometheus`; thêm `oob` khi có DC-01
-và `azure` khi có CLD-03, ví dụ `ENGINE_SOURCES=prometheus,azure`, rồi recreate
-`webhook`.
+mà watermark của Engine chờ. Mặc định là `prometheus`; thêm `azure` khi có
+CLD-03, ví dụ `ENGINE_SOURCES=prometheus,azure`, rồi recreate `webhook`. DC-01
+**không** cần `oob`: số liệu SNMP/Redfish đi qua Prometheus (job `snmp`,
+`redfish`) nên watermark `prometheus` đã bao phủ; Engine chưa có tín hiệu sống
+riêng cho nguồn `oob`, bật `oob` sẽ khiến sự cố nhánh DC chờ tới timeout.
 
 ### 4.2. Triển khai Miền Cloud (`Cloud Sentinel` + `cloud-workload` qua Tailscale)
 
@@ -180,6 +182,46 @@ giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí vượt
    Control Plane (`VmAvailabilityMetric`, `CPU Credits Remaining`), bật thêm
    profile `--profile azure` và tạo `.runtime/prometheus/targets/cloud_api.json`
    trỏ tới `azure-exporter:9276` với nhãn `host="cloud-workload"`, `path="public_api"`.
+
+
+### 4.3. Data Center giả lập (DC-01) trên `VM2`
+
+`dc-sim` giả lập chuỗi nguồn `ups-a → pdu-a`, `ups-b → pdu-b` → `dc01-srv01`
+(PSU A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), PDU và BMC máy
+chủ trả lời Redfish thật (TCP `8001`/`8002`/`8003`). Lỗi được gạt bằng
+`dc-sim/simctl` trên host `VM2`.
+
+1. **VM2:** bật container (profile `dc`) và mở tường lửa cho `VM1`:
+   ```bash
+   sudo docker compose --env-file .env -f workload/compose.yaml --profile dc up -d --build dc-sim
+   dc-sim/simctl status
+   # nếu bật ufw (thay <IP_VM1>):
+   sudo ufw allow from <IP_VM1> to any port 1161:1162 proto udp
+   sudo ufw allow from <IP_VM1> to any port 8001:8003 proto tcp
+   ```
+2. **VM1:** thêm 5 host `ups-a`, `ups-b`, `pdu-a`, `pdu-b`, `dc01-srv01`
+   (xem `inventory.example.yml`, `address` = IP của `VM2`) vào `inventory.yml`, rồi:
+   ```bash
+   python3 scripts/render_targets.py --inventory-file inventory.yml
+   sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build snmp-exporter redfish-exporter
+   sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate prometheus webhook
+   ```
+3. **Kiểm tra:** Prometheus → Status → Targets có job `snmp` (2 target) và
+   `redfish` (3 target) đều `UP`; truy vấn `ups_output_source` trả 2 dòng giá trị 3.
+
+Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
+
+| Lệnh | Mong đợi trên Telegram (sau ~1 phút) |
+|---|---|
+| `dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01` DEGRADED |
+| `dc-sim/simctl on-battery ups-a --runtime 900` | UpsOnBattery (`buffering`), nhóm AT_RISK kèm TTL ~15 phút |
+| `dc-sim/simctl blackout --runtime 120` | 2 UPS chạy pin → pin yếu → cạn, cuối cùng ServerPowerOff |
+| `dc-sim/simctl delay 60` rồi `dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
+| `dc-sim/simctl normal --couple-start podinfo` | mọi thẻ chuyển ✅ RESOLVED |
+
+`--couple-stop`/`--couple-start` gọi `docker compose stop/start` (tự thêm
+`sudo` nếu user không có quyền Docker). Trạng thái lưu ở
+`dc-sim/state/state.json` (gitignored); xóa file này = về bình thường.
 
 ---
 

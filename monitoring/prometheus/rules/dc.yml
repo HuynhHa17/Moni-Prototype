@@ -1,0 +1,109 @@
+groups:
+  # DC-01: power chain ups-a/ups-b -> pdu-a/pdu-b -> dc01-srv01.
+  # Every target carries host=<device>, which is also its DAG node id, so the
+  # Correlation Engine roots each alert at the device and walks the DAG.
+  - name: dc_power
+    rules:
+      # TTL source of the ups-* nodes (inventory ttl_query). UPS-MIB gives minutes.
+      - record: ups_battery_runtime_seconds
+        expr: label_replace(ups_estimated_minutes_remaining{job="snmp"} * 60, "ups", "$1", "host", "(.+)")
+
+      - alert: UpsOutputLost
+        expr: ups_output_source{job="snmp"} == 2
+        for: 30s
+        labels:
+          severity: critical
+          moni_state: down
+        annotations:
+          summary: "UPS {{ $labels.host }} không còn cấp điện ra (upsOutputSource = none)"
+          description: "UPS báo không có nguồn ra liên tục ít nhất 30 giây: UPS hỏng hoặc pin đã cạn. Mọi PDU và máy chủ phía sau chỉ còn chạy nếu có nhánh nguồn khác."
+          action: "Kiểm tra trạng thái UPS (simctl status trên VM2 khi là lab), sau đó PDU cùng nhánh và nguồn còn lại của dc01-srv01."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#upsoutputlost"
+
+      - alert: UpsOnBattery
+        expr: ups_output_source{job="snmp"} == 5
+        for: 30s
+        labels:
+          severity: warning
+          moni_state: buffering
+        annotations:
+          summary: "UPS {{ $labels.host }} mất điện lưới, đang chạy pin"
+          description: "upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; Engine tính TTL từ ups_battery_runtime_seconds để báo nhóm AT_RISK."
+          action: "Xác nhận mất điện lưới ở nhánh này; chuẩn bị chuyển tải hoặc tắt có kiểm soát trước khi hết thời gian pin."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#upsonbattery"
+
+      - alert: UpsBatteryLow
+        expr: ups_battery_status{job="snmp"} == 3
+        for: 30s
+        labels:
+          severity: critical
+          moni_state: buffering
+        annotations:
+          summary: "Pin UPS {{ $labels.host }} sắp cạn (upsBatteryStatus = low)"
+          description: "UPS báo pin yếu liên tục ít nhất 30 giây; thời gian còn lại dưới ngưỡng của thiết bị. Khi pin cạn UPS sẽ ngắt nguồn ra và cảnh báo UpsOutputLost thay thế."
+          action: "Tắt có kiểm soát tải phía sau UPS hoặc chuyển sang nhánh nguồn còn lại ngay."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#upsbatterylow"
+
+      - alert: PduNoOutput
+        expr: |
+          (redfish_pdu_power_on{job="redfish"} == 0)
+          or on(host, pdu)
+          (min without(feed) (redfish_pdu_input_voltage_volts{job="redfish"}) == 0)
+        for: 30s
+        labels:
+          severity: critical
+          moni_state: down
+        annotations:
+          summary: "PDU {{ $labels.host }} không cấp điện cho rack"
+          description: "PDU bị tắt (PowerState Off) hoặc đầu vào mất điện (0 V) liên tục ít nhất 30 giây. Nếu UPS cùng nhánh cũng báo lỗi thì UPS mới là nguyên nhân gốc."
+          action: "Xem PowerState và điện áp đầu vào của PDU qua Redfish; kiểm tra UPS cấp cho PDU này trước khi bật lại."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#pdunooutput"
+
+      - alert: ServerPowerOff
+        expr: redfish_system_power_on{job="redfish"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          moni_state: down
+        annotations:
+          summary: "Máy chủ {{ $labels.host }} đã mất nguồn (BMC báo PowerState Off)"
+          description: "BMC báo hệ thống tắt liên tục ít nhất 30 giây, thường do cả hai nguồn PSU mất điện. Workload chạy trên máy chủ này không còn phục vụ."
+          action: "Kiểm tra PDU A/B cấp cho máy chủ; chỉ bật lại máy chủ khi ít nhất một nhánh nguồn ổn định."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#serverpoweroff"
+
+      - alert: ServerPsuRedundancyLost
+        expr: |
+          (redfish_psu_input_ok{job="redfish"} == 0)
+          and on(host)
+          (redfish_system_power_on{job="redfish"} == 1)
+        for: 30s
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "Máy chủ {{ $labels.host }} mất nguồn dự phòng ({{ $labels.psu }} không có điện)"
+          description: "Máy chủ vẫn chạy nhưng một PSU mất điện đầu vào liên tục ít nhất 30 giây; chỉ còn một nhánh nguồn, sự cố tiếp theo sẽ làm máy chủ tắt."
+          action: "Tìm PDU/UPS cấp cho PSU này và khôi phục nhánh nguồn; tránh bảo trì nhánh còn lại cho tới khi xong."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#serverpsuredundancylost"
+
+      - alert: DcTelemetryMissing
+        expr: |
+          (moni:target_expected{job="snmp"} unless on(host) ups_output_source{job="snmp"})
+          or
+          (moni:target_expected{job="redfish"} unless on(host) (redfish_up{job="redfish"} == 1))
+        for: 2m
+        labels:
+          severity: warning
+          moni_state: unknown
+        annotations:
+          summary: "Không đọc được số liệu SNMP/Redfish của {{ $labels.host }}"
+          description: "Thiết bị có trong inventory nhưng không có số liệu nguồn ít nhất 2 phút. Trạng thái điện của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện."
+          action: "Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1162 / TCP 8001-8003."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#dctelemetrymissing"

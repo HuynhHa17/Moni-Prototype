@@ -1,0 +1,198 @@
+rule_files:
+- ../rules/dc.yml
+evaluation_interval: 15s
+tests:
+- name: UPS, PDU and server power faults map to the right engine state
+  interval: 15s
+  input_series:
+  - series: ups_output_source{job="snmp",instance="vm2:1161",host="ups-a"}
+    values: 5x8
+  - series: ups_battery_status{job="snmp",instance="vm2:1161",host="ups-a"}
+    values: 2 2 3x6
+  - series: ups_estimated_minutes_remaining{job="snmp",instance="vm2:1161",host="ups-a"}
+    values: 10x8
+  - series: ups_output_source{job="snmp",instance="vm2:1162",host="ups-b"}
+    values: 2x8
+  - series: ups_battery_status{job="snmp",instance="vm2:1162",host="ups-b"}
+    values: 1x8
+  - series: redfish_pdu_power_on{job="redfish",instance="vm2:8001",host="pdu-a",pdu="1"}
+    values: 1x8
+  - series: redfish_pdu_input_voltage_volts{job="redfish",instance="vm2:8001",host="pdu-a",pdu="1",feed="AC1"}
+    values: '0x8'
+  - series: redfish_pdu_power_on{job="redfish",instance="vm2:8002",host="pdu-b",pdu="1"}
+    values: '0x8'
+  - series: redfish_pdu_input_voltage_volts{job="redfish",instance="vm2:8002",host="pdu-b",pdu="1",feed="AC1"}
+    values: 230x8
+  - series: redfish_system_power_on{job="redfish",instance="vm2:8003",host="dc01-srv01",system="1"}
+    values: 1x8
+  - series: redfish_psu_input_ok{job="redfish",instance="vm2:8003",host="dc01-srv01",chassis="1",psu="PSU A"}
+    values: 1x8
+  - series: redfish_psu_input_ok{job="redfish",instance="vm2:8003",host="dc01-srv01",chassis="1",psu="PSU B"}
+    values: '0x8'
+  - series: redfish_system_power_on{job="redfish",instance="vm2:8004",host="dc01-srv02",system="1"}
+    values: '0x8'
+  - series: redfish_psu_input_ok{job="redfish",instance="vm2:8004",host="dc01-srv02",chassis="1",psu="PSU A"}
+    values: '0x8'
+  - series: redfish_psu_input_ok{job="redfish",instance="vm2:8004",host="dc01-srv02",chassis="1",psu="PSU B"}
+    values: '0x8'
+  promql_expr_test:
+  - expr: ups_battery_runtime_seconds{ups="ups-a"}
+    eval_time: 1m
+    exp_samples:
+    - labels: ups_battery_runtime_seconds{job="snmp",instance="vm2:1161",host="ups-a",ups="ups-a"}
+      value: 600
+  alert_rule_test:
+  - eval_time: 15s
+    alertname: UpsOnBattery
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: UpsOnBattery
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        moni_state: buffering
+        job: snmp
+        instance: vm2:1161
+        host: ups-a
+      exp_annotations:
+        summary: UPS ups-a mất điện lưới, đang chạy pin
+        description: upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; Engine tính TTL từ ups_battery_runtime_seconds để báo nhóm AT_RISK.
+        action: Xác nhận mất điện lưới ở nhánh này; chuẩn bị chuyển tải hoặc tắt có kiểm soát trước khi hết thời gian pin.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#upsonbattery
+  - eval_time: 2m
+    alertname: UpsBatteryLow
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        moni_state: buffering
+        job: snmp
+        instance: vm2:1161
+        host: ups-a
+      exp_annotations:
+        summary: Pin UPS ups-a sắp cạn (upsBatteryStatus = low)
+        description: UPS báo pin yếu liên tục ít nhất 30 giây; thời gian còn lại dưới ngưỡng của thiết bị. Khi pin cạn UPS sẽ ngắt nguồn ra và cảnh báo UpsOutputLost thay thế.
+        action: Tắt có kiểm soát tải phía sau UPS hoặc chuyển sang nhánh nguồn còn lại ngay.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#upsbatterylow
+  - eval_time: 1m
+    alertname: UpsOutputLost
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        moni_state: down
+        job: snmp
+        instance: vm2:1162
+        host: ups-b
+      exp_annotations:
+        summary: UPS ups-b không còn cấp điện ra (upsOutputSource = none)
+        description: 'UPS báo không có nguồn ra liên tục ít nhất 30 giây: UPS hỏng hoặc pin đã cạn. Mọi PDU và máy chủ phía sau chỉ còn chạy nếu có nhánh nguồn khác.'
+        action: Kiểm tra trạng thái UPS (simctl status trên VM2 khi là lab), sau đó PDU cùng nhánh và nguồn còn lại của dc01-srv01.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#upsoutputlost
+  - eval_time: 1m
+    alertname: PduNoOutput
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        moni_state: down
+        job: redfish
+        instance: vm2:8001
+        host: pdu-a
+        pdu: '1'
+      exp_annotations:
+        summary: PDU pdu-a không cấp điện cho rack
+        description: PDU bị tắt (PowerState Off) hoặc đầu vào mất điện (0 V) liên tục ít nhất 30 giây. Nếu UPS cùng nhánh cũng báo lỗi thì UPS mới là nguyên nhân gốc.
+        action: Xem PowerState và điện áp đầu vào của PDU qua Redfish; kiểm tra UPS cấp cho PDU này trước khi bật lại.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#pdunooutput
+    - exp_labels:
+        severity: critical
+        moni_state: down
+        job: redfish
+        instance: vm2:8002
+        host: pdu-b
+        pdu: '1'
+      exp_annotations:
+        summary: PDU pdu-b không cấp điện cho rack
+        description: PDU bị tắt (PowerState Off) hoặc đầu vào mất điện (0 V) liên tục ít nhất 30 giây. Nếu UPS cùng nhánh cũng báo lỗi thì UPS mới là nguyên nhân gốc.
+        action: Xem PowerState và điện áp đầu vào của PDU qua Redfish; kiểm tra UPS cấp cho PDU này trước khi bật lại.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#pdunooutput
+  - eval_time: 1m
+    alertname: ServerPsuRedundancyLost
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        moni_state: anomaly
+        job: redfish
+        instance: vm2:8003
+        host: dc01-srv01
+        chassis: '1'
+        psu: PSU B
+      exp_annotations:
+        summary: Máy chủ dc01-srv01 mất nguồn dự phòng (PSU B không có điện)
+        description: Máy chủ vẫn chạy nhưng một PSU mất điện đầu vào liên tục ít nhất 30 giây; chỉ còn một nhánh nguồn, sự cố tiếp theo sẽ làm máy chủ tắt.
+        action: Tìm PDU/UPS cấp cho PSU này và khôi phục nhánh nguồn; tránh bảo trì nhánh còn lại cho tới khi xong.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#serverpsuredundancylost
+  - eval_time: 1m
+    alertname: ServerPowerOff
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        moni_state: down
+        job: redfish
+        instance: vm2:8004
+        host: dc01-srv02
+        system: '1'
+      exp_annotations:
+        summary: Máy chủ dc01-srv02 đã mất nguồn (BMC báo PowerState Off)
+        description: BMC báo hệ thống tắt liên tục ít nhất 30 giây, thường do cả hai nguồn PSU mất điện. Workload chạy trên máy chủ này không còn phục vụ.
+        action: Kiểm tra PDU A/B cấp cho máy chủ; chỉ bật lại máy chủ khi ít nhất một nhánh nguồn ổn định.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#serverpoweroff
+- name: Expected DC device without power telemetry is unknown, not down
+  interval: 30s
+  input_series:
+  - series: moni:target_expected{job="snmp",host="ups-a",target_id="snmp-ups-a"}
+    values: 1x8
+  - series: moni:target_expected{job="snmp",host="ups-b",target_id="snmp-ups-b"}
+    values: 1x8
+  - series: moni:target_expected{job="redfish",host="pdu-b",target_id="redfish-pdu-b"}
+    values: 1x8
+  - series: ups_output_source{job="snmp",instance="vm2:1161",host="ups-a"}
+    values: 3x8
+  - series: redfish_up{job="redfish",instance="vm2:8002",host="pdu-b"}
+    values: '0x8'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: DcTelemetryMissing
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: DcTelemetryMissing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        moni_state: unknown
+        job: snmp
+        host: ups-b
+        target_id: snmp-ups-b
+      exp_annotations:
+        summary: Không đọc được số liệu SNMP/Redfish của ups-b
+        description: Thiết bị có trong inventory nhưng không có số liệu nguồn ít nhất 2 phút. Trạng thái điện của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện.
+        action: Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1162 / TCP 8001-8003.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#dctelemetrymissing
+    - exp_labels:
+        severity: warning
+        moni_state: unknown
+        job: redfish
+        host: pdu-b
+        target_id: redfish-pdu-b
+      exp_annotations:
+        summary: Không đọc được số liệu SNMP/Redfish của pdu-b
+        description: Thiết bị có trong inventory nhưng không có số liệu nguồn ít nhất 2 phút. Trạng thái điện của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện.
+        action: Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1162 / TCP 8001-8003.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#dctelemetrymissing
