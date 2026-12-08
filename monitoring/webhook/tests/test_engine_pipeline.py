@@ -1,8 +1,8 @@
 """PR 2b: the whole Engine pipeline with a SimulatedClock.
 
-1. Ingest -> 2. Correlator & Blast Radius -> 3. TTL -> 4. Flap -> 5. Notifier,
-the watermark beside it, Fail-Open without the database, failopen.wal
-recovery, the Reconciler and Telegram rate limits (spec v12, section 3).
+1. Ingest -> 2. Correlator & Blast Radius -> 3. TTL -> 4. Notifier,
+the watermark beside it, HTTP 500 on database errors (CLN-02), the
+Reconciler and Telegram rate limits (spec v12, section 3).
 """
 
 import io
@@ -18,12 +18,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app  # noqa: E402
 from core import dag as dagmod  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from core.ttl_forecaster import TtlForecaster  # noqa: E402
 from delivery.notifier import (  # noqa: E402
     LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
 )
 from storage import store  # noqa: E402
-from storage.failopen import FailOpen, read_wal  # noqa: E402
 from storage.reconciler import Reconciler  # noqa: E402
 
 T0 = "2026-12-10T09:00:00.000Z"
@@ -36,10 +34,15 @@ def at(seconds: float) -> str:
 
 def topology():
     return dagmod.load_topology({"nodes": [
-        {"id": "ups-a", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
+        {"id": "ups-a", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
         {"id": "dc01-srv01", "kind": "server", "depends_on": ["pdu-a"]},
     ]})
+
+
+def with_ttl(item, seconds):
+    """CLN-04: the buffering alert carries its reserve in annotation ttl_seconds."""
+    return item | {"annotations": {**item["annotations"], "ttl_seconds": str(seconds)}}
 
 
 def alert(name, fingerprint, starts, status="firing", severity="warning", ends=None, **labels):
@@ -99,13 +102,12 @@ class FakeResponse(io.BytesIO):
 class Rig:
     """One Engine on a temporary SQLite database with fake outside world."""
 
-    def __init__(self, test, dag=None, ttl_opener=None, db=None, telegram=None,
-                 clock=None, wal=None):
+    def __init__(self, test, dag=None, db=None, telegram=None,
+                 clock=None):
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
         self.dir = pathlib.Path(tmp.name)
         self.db = db or str(self.dir / "history.db")
-        self.wal = pathlib.Path(wal) if wal else (self.dir / "failopen.wal")
         self.clock = clock or SimulatedClock(at(30))
         self.tg = telegram or FakeTelegram(self.clock)
         limited = RateLimitedTelegram(self.tg, self.clock)
@@ -113,8 +115,6 @@ class Rig:
         self.engine = app.Engine(
             self.db, clock=self.clock, dag=dag or topology(),
             notifier=Notifier(limited, CHAT, self.clock),
-            failopen=FailOpen(limited, CHAT, self.wal, self.clock),
-            forecaster=TtlForecaster("http://prometheus:9090" if ttl_opener else "", opener=ttl_opener),
             metrics=self.metrics,
         )
         self.engine.reconciler = Reconciler(self.engine, app.normalize_alert)
@@ -157,10 +157,10 @@ def db_down(*_args, **_kwargs):
 
 
 class PipelineOrderTests(unittest.TestCase):
-    def test_five_steps_run_in_order_and_watermark_comes_after_the_notifier(self):
+    def test_four_steps_run_in_order_and_watermark_comes_after_the_notifier(self):
         rig = Rig(self)
         order = []
-        for name in ("_ingest", "_correlate", "_forecast", "_dampen", "_notify", "_watermark"):
+        for name in ("_ingest", "_correlate", "_forecast", "_notify", "_watermark"):
             original = getattr(rig.engine, name)
 
             def spy(*args, _name=name, _original=original, **kwargs):
@@ -169,7 +169,7 @@ class PipelineOrderTests(unittest.TestCase):
             setattr(rig.engine, name, spy)
         outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
         self.assertEqual((outcomes, code), (["new"], 200))
-        self.assertEqual(order, ["_ingest", "_correlate", "_forecast", "_dampen", "_notify", "_watermark"])
+        self.assertEqual(order, ["_ingest", "_correlate", "_forecast", "_notify", "_watermark"])
 
     def test_first_card_goes_out_with_zero_buffer(self):
         rig = Rig(self)
@@ -259,41 +259,76 @@ class RetroactiveRootTests(unittest.TestCase):
         self.assertIn("gốc đã chốt", rig.tg.of("edit")[-1][2])
 
 
-class TtlAndFlapTests(unittest.TestCase):
-    def test_ttl_api_failure_degrades_to_question_mark_without_fail_open(self):
-        def broken(*_a, **_k):
-            raise OSError("connection refused")
-        rig = Rig(self, ttl_opener=broken)
+class TtlTests(unittest.TestCase):
+    def test_missing_ttl_annotation_gives_question_mark_and_stays_at_risk(self):
+        rig = Rig(self)
         _, code = rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
         self.assertEqual(code, 200)
         text = rig.tg.of("send")[0][2]
         self.assertIn("AT_RISK: dc01-srv01 (TTL = ?), pdu-a (TTL = ?)", text)
-        self.assertIn("Gốc đang chạy dự phòng: TTL = ?", text)
-        self.assertEqual(sum(rig.metrics.failopen.values()), 0)
-        self.assertFalse(rig.wal.exists())
+        self.assertNotIn("chạy dự phòng", text, "no ttl_seconds at all: no reserve line")
 
-    def test_ttl_from_prometheus(self):
-        body = {"status": "success", "data": {"resultType": "vector",
-                                               "result": [{"value": [0, "750"]}]}}
-        rig = Rig(self, ttl_opener=lambda *_a, **_k: FakeResponse(json.dumps(body).encode()))
-        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
-        self.assertIn("pdu-a (TTL = 12m30s)", rig.tg.of("send")[0][2])
+    def test_non_numeric_ttl_annotation_gives_question_mark(self):
+        rig = Rig(self)
+        for raw in ("", "abc", "NaN"):
+            with self.subTest(raw=raw):
+                rig = Rig(self)
+                rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a",
+                                        moni_state="buffering"), raw))
+                text = rig.tg.of("send")[0][2]
+                self.assertIn("AT_RISK: dc01-srv01 (TTL = ?), pdu-a (TTL = ?)", text)
+                self.assertIn("Gốc đang chạy dự phòng: TTL = ?", text)
+
+    def test_ttl_from_the_alert_annotation(self):
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 750))
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("pdu-a (TTL = 12m30s)", text)
+        self.assertIn("Gốc đang chạy dự phòng: TTL = 12m30s", text)
+
+    def test_ttl_counts_down_from_the_time_the_payload_was_received(self):
+        """CLN-04: 600 s received at t, read at t+120 -> 8m00s."""
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 600))
+        self.assertIn("pdu-a (TTL = 10m00s)", rig.tg.of("send")[0][2])
+        rig.clock.advance(120)
+        rig.engine.refresh()
+        self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"], {"dc01-srv01": 480, "pdu-a": 480})
+        rig.clock.advance(5)
+        rig.engine.notifier.flush(rig.engine.connect)
+        self.assertIn("pdu-a (TTL = 8m00s)", rig.tg.of("edit")[-1][2])
+
+    def test_ttl_read_120_seconds_after_receipt_is_8m00s(self):
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 600))
+        rig.clock.advance(120)
+        conn = rig.engine.connect()
+        try:
+            views, _ = rig.engine._correlate(conn, rig.clock.now())
+        finally:
+            conn.close()
+        rig.engine._forecast(views)
+        self.assertEqual(views[0].ttl, {"dc01-srv01": "TTL = 8m00s", "pdu-a": "TTL = 8m00s"})
+
+    def test_a_resend_refreshes_the_ttl(self):
+        rig = Rig(self)
+        ups = alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering")
+        rig.send(with_ttl(ups, 600))
+        rig.clock.advance(300)                 # Alertmanager repeat_interval
+        rig.send(with_ttl(ups, 240))           # Prometheus measured a faster drain
+        self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"], {"dc01-srv01": 240, "pdu-a": 240})
 
     def test_ttl_is_stored_for_the_incident_dashboard(self):
         """DSH-12: AT_RISK TTLs are kept in blast_radius_json (seconds) next to the four levels."""
-        body = {"status": "success", "data": {"resultType": "vector",
-                                               "result": [{"value": [0, "750"]}]}}
-        rig = Rig(self, ttl_opener=lambda *_a, **_k: FakeResponse(json.dumps(body).encode()))
-        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 750))
         radius = rig.incidents()[0]["blast_radius"]
         self.assertEqual(radius["at_risk"], ["dc01-srv01", "pdu-a"])
         self.assertEqual(radius["at_risk_ttl"], {"dc01-srv01": 750, "pdu-a": 750})
         self.assertNotIn("at_risk_ttl", rig.tg.of("send")[0][2], "the card text is unchanged")
 
     def test_unknown_ttl_is_stored_as_null(self):
-        def broken(*_a, **_k):
-            raise OSError("connection refused")
-        rig = Rig(self, ttl_opener=broken)
+        rig = Rig(self)
         rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
         self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"],
                          {"dc01-srv01": None, "pdu-a": None})
@@ -303,44 +338,43 @@ class TtlAndFlapTests(unittest.TestCase):
         rig.send(alert("HostDown", "fp-srv", at(0), severity="critical", host="dc01-srv01"))
         self.assertNotIn("at_risk_ttl", rig.incidents()[0]["blast_radius"])
 
-    def test_flapping_root_folds_into_one_card(self):
+    def test_reopened_root_gets_a_card_each_time(self):
+        """CLN-01: the Engine does not dampen; keep_firing_for holds the alert at the source."""
         rig = Rig(self)
-        starts = [at(0), at(60), at(120)]
-        for index, start in enumerate(starts):
+        for index, start in enumerate([at(0), at(60), at(120)]):
             rig.send(alert("Disk", "fp-disk", start, host="web-1"))
             rig.clock.advance(30)
             rig.send(alert("Disk", "fp-disk", start, status="resolved", ends=at(60 * index + 30),
                            host="web-1"))
             rig.clock.advance(30)
             rig.engine.notifier.flush(rig.engine.connect, force=True)
-        incidents = rig.incidents()
-        self.assertEqual(len(incidents), 3)
-        self.assertTrue(incidents[-1]["flapping"])
-        self.assertEqual(len(rig.tg.of("send")), 2, "the 3rd opening reuses the card of the 2nd")
-        self.assertEqual(rig.notification(incidents[2]["id"])[0], rig.notification(incidents[1]["id"])[0])
-        self.assertIn("[FLAPPING]", rig.tg.calls[-1][2])
+        self.assertEqual(len(rig.incidents()), 3)
+        self.assertEqual(len(rig.tg.of("send")), 3)
 
 
-class FailOpenTests(unittest.TestCase):
-    def test_db_down_goes_fail_open_and_dedups_in_ram(self):
+class DatabaseErrorTests(unittest.TestCase):
+    """CLN-02: a failing batch answers 500 and sends nothing; Alertmanager resends it.
+    While the Engine is down, Prometheus' EngineFailOpenRelay reaches on-call."""
+
+    def test_db_down_answers_500_and_sends_no_telegram(self):
         rig = Rig(self)
         boom = alert("HostDown", "fp-srv", at(30), severity="critical", host="dc01-srv01")
         with mock.patch.object(rig.engine, "connect", side_effect=db_down):
-            outcomes, code = rig.send(boom)
-            self.assertEqual((outcomes, code), (["failopen_sent"], 500))
+            _, code = rig.send(boom)
+            self.assertEqual(code, 500)
             rig.clock.advance(300)  # Alertmanager repeat_interval
-            outcomes, code = rig.send(boom)
-            self.assertEqual(outcomes, ["failopen_duplicate"])
+            _, code = rig.send(boom)
+            self.assertEqual(code, 500)
+        self.assertEqual(rig.tg.calls, [])
+        self.assertEqual(rig.metrics.db_errors, 2)
+
+        outcomes, code = rig.send(boom)  # the database answers again
+        self.assertEqual((outcomes, code), (["new"], 200))
         sends = rig.tg.of("send")
         self.assertEqual(len(sends), 1)
-        self.assertTrue(sends[0][2].startswith("[FAIL-OPEN]"))
-        records = read_wal(rig.wal)
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["message_id"], sends[0][1])
-        self.assertEqual((records[0]["fingerprint"], records[0]["starts_at"]), ("fp-srv", at(30)))
-        self.assertEqual(rig.metrics.failopen["ingest"], 2)
+        self.assertIn("gốc: dc01-srv01", sends[0][2])
 
-    def test_watchdog_keeps_running_in_fail_open(self):
+    def test_watchdog_keeps_running_while_the_database_is_down(self):
         rig = Rig(self)
         watchdog = app.normalize_alert({"status": "firing", "fingerprint": "wd", "startsAt": at(0),
                                         "labels": {"alertname": "Watchdog"}}, 0)
@@ -352,54 +386,40 @@ class FailOpenTests(unittest.TestCase):
         self.assertEqual(rig.metrics.last_processed, parse_time(at(90)))
         self.assertIn(f"engine_last_processed_timestamp_seconds {parse_time(at(90)):.3f}",
                       rig.metrics.render())
-        self.assertTrue(rig.engine.failopen_active)
 
-    def test_correlator_exception_goes_fail_open_but_keeps_the_episode(self):
+    def test_correlator_exception_answers_500_but_keeps_the_episode(self):
         rig = Rig(self)
         with mock.patch.object(rig.engine, "_correlate", side_effect=RuntimeError("bug")):
             outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
-        self.assertEqual((outcomes, code), (["new"], 200))
-        self.assertEqual(rig.metrics.failopen["correlator"], 1)
-        self.assertTrue(rig.tg.of("send")[0][2].startswith("[FAIL-OPEN]"))
+        self.assertEqual((outcomes, code), (["new"], 500))
+        self.assertEqual(rig.tg.calls, [])
+        self.assertEqual(rig.metrics.db_errors, 0, "a bug is not a database error")
+        rig.clock.advance(5)
+        rig.engine.tick()
+        self.assertIn("gốc: dc01-srv01", rig.tg.of("send")[0][2])
 
     def test_notifier_db_error_after_send_is_not_sent_twice(self):
         rig = Rig(self)
+        boom = alert("HostDown", "fp-srv", at(30), host="dc01-srv01")
         with mock.patch.object(store, "upsert_notification", side_effect=db_down):
-            outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+            _, code = rig.send(boom)
+        self.assertEqual(code, 500)
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        rig.clock.advance(300)
+        _, code = rig.send(boom)  # Alertmanager resends
         self.assertEqual(code, 200)
-        self.assertEqual(rig.metrics.failopen["notifier"], 1)
         sends = rig.tg.of("send")
-        self.assertEqual(len(sends), 1, "the card already went out; Fail-Open only logs it")
-        self.assertEqual(read_wal(rig.wal)[0]["message_id"], sends[0][1])
-
-    def test_recovery_upgrades_the_fail_open_message_in_place(self):
-        rig = Rig(self)
-        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
-            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
-            rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a"))
-        raw = rig.tg.of("send")
-        self.assertEqual(len(raw), 2)
-
-        rig.clock.advance(60)
-        rig.engine.tick()  # the database answers again
-        self.assertFalse(rig.wal.exists())
-        self.assertTrue(rig.wal.with_name("failopen.wal.replayed").exists())
-        self.assertEqual(len(rig.tg.of("send")), 2, "0 duplicate: no new message after recovery")
-        incidents = rig.incidents()
-        self.assertEqual([i["root_cause"] for i in incidents], ["ups-a"])
-        card = rig.notification(incidents[0]["id"])[0]
-        self.assertIn(card, {m[1] for m in raw})
-        edited = {e[1]: e[2] for e in rig.tg.of("edit")}
-        self.assertEqual(set(edited), {m[1] for m in raw})
-        self.assertIn("gốc: ups-a", edited[card])
-        other = ({m[1] for m in raw} - {card}).pop()
-        self.assertIn(f"gộp vào sự cố #{incidents[0]['id']}", edited[other])
+        self.assertEqual(len(sends), 1, "the card already went out once")
+        rig.clock.advance(5)
+        rig.engine.tick()  # the next flush saves the card kept in memory
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(rig.notification(rig.incidents()[0]["id"])[0], sends[0][1])
 
 
 class TelegramIsNotTheDatabaseTests(unittest.TestCase):
-    """ENG-03: Telegram problems never trigger Fail-Open; one incident, one message."""
+    """ENG-03: Telegram problems are retried, never a 500; one incident, one message."""
 
-    def test_local_card_from_log_only_mode_is_resent_without_fail_open(self):
+    def test_local_card_from_log_only_mode_is_resent(self):
         clock = SimulatedClock(at(30))
         before = Rig(self, telegram=LogOnlyTelegram(), clock=clock)
         before.send(alert("ServiceHttpDown", "fp-nginx", at(30), host="dc01-srv01"))
@@ -414,10 +434,7 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         after.engine.tick()
         sends = after.tg.of("send")
         self.assertEqual(len(sends), 1, "exactly one new card")
-        self.assertFalse(sends[0][2].startswith("[FAIL-OPEN]"))
         self.assertEqual(after.notification(incident["id"])[0], sends[0][1], "notifications row overwritten")
-        self.assertEqual(sum(after.metrics.failopen.values()), 0)
-        self.assertFalse(after.wal.exists())
 
     def test_message_id_that_is_not_a_number_is_a_telegram_error(self):
         from delivery.notifier import TelegramClient
@@ -427,16 +444,14 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         with self.assertRaises(TelegramError):
             client.send(CHAT, "x", reply_to="local-1")
 
-    def test_telegram_error_on_first_card_is_retried_by_tick_not_fail_open(self):
+    def test_telegram_error_on_first_card_is_retried_by_tick(self):
         rig = Rig(self)
         rig.tg.fail_errors = 1
         outcomes, code = rig.send(alert("ServiceHttpDown", "fp-nginx", at(30), host="dc01-srv01"))
         self.assertEqual((outcomes, code), (["new"], 200))
-        self.assertEqual(rig.tg.calls, [], "no [FAIL-OPEN] message")
-        self.assertEqual(sum(rig.metrics.failopen.values()), 0)
+        self.assertEqual(rig.tg.calls, [])
         self.assertEqual(rig.metrics.telegram_errors, 1)
         self.assertIn("moni_engine_telegram_errors_total 1", rig.metrics.render())
-        self.assertFalse(rig.wal.exists())
 
         rig.clock.advance(5)
         rig.engine.tick()
@@ -444,50 +459,6 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         self.assertEqual(len(sends), 1)
         self.assertIn("gốc: dc01-srv01", sends[0][2])
         self.assertEqual(rig.notification(rig.incidents()[0]["id"])[0], sends[0][1])
-
-    def test_replay_comes_before_refresh_so_one_incident_keeps_its_two_raw_messages(self):
-        rig = Rig(self)
-        # Episodes are stored, but reading notifications fails: Fail-Open after Ingest.
-        with mock.patch.object(store, "get_card_state", side_effect=db_down):
-            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
-            rig.clock.advance(5)
-            rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a"))
-        raw = rig.tg.of("send")
-        self.assertEqual(len(raw), 2)
-        self.assertTrue(all(m[2].startswith("[FAIL-OPEN]") for m in raw))
-        self.assertEqual(rig.metrics.failopen["notifier"], 2)
-
-        rig.clock.advance(60)
-        rig.engine.tick()  # the database answers again
-        self.assertEqual(len(rig.tg.of("send")), 2, "no sendMessage after recovery: 2 messages, not 3")
-        incident = rig.incidents()[0]
-        self.assertEqual(len(rig.incidents()), 1)
-        first, second = raw[0][1], raw[1][1]
-        self.assertEqual(rig.notification(incident["id"])[0], first, "the first [FAIL-OPEN] became the card")
-        edits = {}
-        for _, message_id, text, _, _ in rig.tg.of("edit"):
-            edits.setdefault(message_id, []).append(text)
-        self.assertIn("gốc: ups-a", edits[first][0])
-        self.assertEqual(edits[second], [f"↪ Đã gộp vào sự cố #{incident['id']} (ups-a)."])
-        self.assertFalse(rig.wal.exists())
-
-    def test_tick_keeps_the_wal_and_sends_nothing_while_replay_fails(self):
-        rig = Rig(self)
-        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
-            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
-            rig.clock.advance(5)
-            rig.engine.tick()
-        self.assertTrue(rig.wal.exists())
-        self.assertEqual(len(rig.tg.calls), 1)
-
-    def test_non_database_fail_open_says_why(self):
-        rig = Rig(self)
-        with mock.patch.object(rig.engine, "_correlate", side_effect=RuntimeError("bug")):
-            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
-        text = rig.tg.of("send")[0][2]
-        self.assertIn("lỗi xử lý ở bước correlator (RuntimeError)", text)
-        self.assertNotIn("chưa ghi được CSDL", text)
-        self.assertEqual(rig.metrics.db_errors, 0)
 
 
 def vm2_topology():
@@ -606,7 +577,7 @@ class LabTuningTests(unittest.TestCase):
 
     def test_bypass_alerts_never_become_cards(self):
         rig = Rig(self, dag=vm2_topology())
-        engine_down = alert("EngineFailOpen", "fp-eng", at(0), severity="critical", stage="ingest")
+        engine_down = alert("EngineFailOpenRelay", "fp-eng", at(0), severity="critical", relayed_alert="HostDown")
         outcomes, code = rig.send(engine_down)
         self.assertEqual((outcomes, code), (["bypass"], 200))
         self.assertEqual(rig.incidents(), [])
@@ -616,7 +587,7 @@ class LabTuningTests(unittest.TestCase):
         rig = Rig(self, dag=vm2_topology())
         am = [{"fingerprint": f"fp-{name}", "startsAt": at(0), "annotations": {},
                "labels": {"alertname": name, "severity": "critical", "job": "webhook"}}
-              for name in ("EngineDown", "EngineLagging", "EngineFailOpen")]
+              for name in ("EngineDown", "EngineLagging", "EngineFailOpenRelay")]
         am.append({"fingerprint": "fp-nginx", "startsAt": at(10), "annotations": {},
                    "labels": {"alertname": "ServiceHttpDown", "severity": "critical",
                               "host": "workload-vm2", "service": "moni-nginx"}})
@@ -669,8 +640,8 @@ class LabTuningTests(unittest.TestCase):
                          [("moni-nginx", "resolved"), ("podinfo", "open")])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
-    def test_buffering_root_without_ttl_query_has_no_reserve_line(self):
-        # buffering is for real reserves (UPS battery); a node with no ttl_query
+    def test_buffering_root_without_ttl_annotation_has_no_reserve_line(self):
+        # buffering is for real reserves (UPS battery); an alert with no ttl_seconds
         # has no "Gốc đang chạy dự phòng" line, its dependants are AT_RISK.
         rig = Rig(self, dag=vm2_topology())
         rig.send(alert("UpsOnBattery", "fp-ups", at(0), host="workload-vm2", moni_state="buffering"))
@@ -699,8 +670,8 @@ class LabTuningTests(unittest.TestCase):
 
 def dc_topology():
     return dagmod.load_topology({"nodes": [
-        {"id": "ups-a", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
-        {"id": "ups-b", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-b"}'},
+        {"id": "ups-a", "kind": "ups"},
+        {"id": "ups-b", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
         {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
         {"id": "dc01-srv01", "kind": "server", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
@@ -777,9 +748,7 @@ class BufferingToDownTests(unittest.TestCase):
                          [(first["id"], "ups-a", "open")])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["pdu-a"])
         self.assertEqual(incidents[0]["blast_radius"]["at_risk"], [])
-        self.assertFalse(incidents[0]["flapping"])
         self.assertEqual(len(rig.tg.of("send")), 1, "one card from start to end")
-        self.assertNotIn("FLAPPING", rig.tg.calls[-1][2])
         self.assertIn("UpsOutputLost@ups-a", rig.tg.calls[-1][2])
 
     def test_events_show_buffering_then_down_on_one_incident(self):
@@ -872,16 +841,13 @@ class BufferingToDownTests(unittest.TestCase):
         self.assertEqual(sorted((i["root_cause"], i["status"]) for i in incidents),
                          [("ups-a", "open"), ("ups-b", "open")])
         self.assertEqual(len(rig.tg.of("send")), 2)
-        self.assertFalse(any(i["flapping"] for i in incidents))
 
 
 def mains_topology():
     return dagmod.load_topology({"nodes": [
         {"id": "mains", "kind": "mains"},
-        {"id": "ups-a", "kind": "ups", "depends_on": ["mains"],
-         "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
-        {"id": "ups-b", "kind": "ups", "depends_on": ["mains"],
-         "ttl_query": 'ups_battery_runtime_seconds{ups="ups-b"}'},
+        {"id": "ups-a", "kind": "ups", "depends_on": ["mains"]},
+        {"id": "ups-b", "kind": "ups", "depends_on": ["mains"]},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
         {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
         {"id": "dc01-srv01", "kind": "server", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
@@ -918,7 +884,6 @@ class MainsRootTests(unittest.TestCase):
         self.assertEqual([(i["root_cause"], i["status"]) for i in incidents], [("mains", "open")])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"],
                          ["dc01-srv01", "pdu-a", "pdu-b", "ups-a", "ups-b"])
-        self.assertFalse(incidents[0]["flapping"])
         self.assertEqual(len(rig.tg.of("send")), 1, "one card for the whole blackout")
 
     def test_ups_alert_a_moment_before_mains_moves_to_mains_on_the_same_card(self):
@@ -1015,18 +980,22 @@ class SimulatedCardTests(unittest.TestCase):
 
 
 class ReconcilerTests(unittest.TestCase):
-    def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
+    def test_restart_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)
         # Before the crash: two alerts stored normally.
         rig.send(alert("Disk", "fp-old", at(0), host="web-1"))
         rig.send(alert("Disk", "fp-blind", at(0), host="web-2"))
-        # Then the database died and one alert went Fail-Open.
+        # Then the database died: the batch answered 500 and nothing was stored.
         with mock.patch.object(rig.engine, "connect", side_effect=db_down):
-            rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+            _, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
+        self.assertEqual(code, 500)
         sent_before = len(rig.tg.of("send"))
 
-        # Restart: new Engine, empty RAM, same database, WAL and Telegram chat.
-        am = [{"fingerprint": "fp-new", "startsAt": at(40), "labels": {"alertname": "Cpu", "host": "web-3",
+        # Restart: new Engine, empty RAM, same database and Telegram chat.
+        am = [{"fingerprint": "fp-srv", "startsAt": at(30),
+               "labels": {"alertname": "HostDown", "host": "dc01-srv01", "severity": "critical"},
+               "annotations": {}, "status": {"state": "active"}},
+              {"fingerprint": "fp-new", "startsAt": at(40), "labels": {"alertname": "Cpu", "host": "web-3",
                                                                        "severity": "warning"},
                "annotations": {}, "status": {"state": "active"}},
               {"fingerprint": "wd", "startsAt": at(0), "labels": {"alertname": "Watchdog"}}]
@@ -1041,25 +1010,22 @@ class ReconcilerTests(unittest.TestCase):
                                             "data": {"resultType": "vector", "result": result}}).encode())
         rig.clock.advance(120)
         again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock)
-        again.wal = rig.wal
-        again.engine.failopen.wal_path = rig.wal
         again.engine.reconciler = Reconciler(again.engine, app.normalize_alert,
                                              alertmanager_url="http://am:9093",
                                              prometheus_url="http://prometheus:9090", opener=opener)
         report = again.engine.reconciler.startup()
 
-        self.assertEqual(report["wal"]["replayed"], 1)
-        self.assertEqual(report["caught_up"], 1)
-        self.assertEqual(report["stale"], {"closed": 1, "unknown": 2})
+        self.assertNotIn("wal", report)
+        self.assertEqual(report["caught_up"], 2)
+        # fp-srv is active in Alertmanager again, so only fp-blind turns UNKNOWN.
+        self.assertEqual(report["stale"], {"closed": 1, "unknown": 1})
         by_root = {i["root_cause"]: i for i in again.incidents()}
         self.assertEqual(by_root["alert:fp-old"]["status"], "resolved", "up == 1: closed")
         self.assertEqual(by_root["alert:fp-blind"]["status"], "open", "no data: not closed")
         self.assertEqual(by_root["dc01-srv01"]["status"], "open")
         self.assertEqual(by_root["alert:fp-new"]["status"], "open")
-        # The [FAIL-OPEN] message became the dc01-srv01 card; only fp-new was new.
-        self.assertEqual(len(rig.tg.of("send")), sent_before + 1)
-        self.assertEqual(again.notification(by_root["dc01-srv01"]["id"])[0],
-                         read_wal(rig.wal.with_name("failopen.wal.replayed"))[0]["message_id"])
+        # The alert lost while the database was down came back through catch-up.
+        self.assertEqual(len(rig.tg.of("send")), sent_before + 2)
 
 
 class RateLimitTests(unittest.TestCase):
@@ -1125,8 +1091,8 @@ class MetricsTests(unittest.TestCase):
             rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
         text = rig.metrics.render()
         self.assertIn("# TYPE engine_last_processed_timestamp_seconds gauge", text)
-        self.assertIn('moni_engine_failopen_total{stage="ingest"} 1', text)
-        self.assertIn('moni_engine_failopen_total{stage="notifier"} 0', text)
+        self.assertIn("moni_webhook_db_errors_total 1", text)
+        self.assertNotIn("moni_engine_fail", text)
 
 
 
@@ -1391,11 +1357,11 @@ def _telegram_final_state(tg: FakeTelegram) -> tuple[dict[str, str], list[tuple[
 
 
 class StateReconstructionAndInvarianceTests(unittest.TestCase):
-    """ENG-08 (#192): PostgreSQL + failopen.wal as the single source of truth across restarts."""
+    """ENG-08 (#192): PostgreSQL as the single source of truth across restarts."""
 
     def _restart_rig(self, prev: Rig, dag=None) -> Rig:
         return Rig(
-            self, db=prev.db, wal=prev.wal, telegram=prev.tg,
+            self, db=prev.db, telegram=prev.tg,
             clock=prev.clock, dag=dag or prev.engine.dag,
         )
 
@@ -1415,27 +1381,6 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             restarted.incidents()[0]["root_locked_at"],
             "W_oob must come from event-time starts_at (t=0), never last_received_at (t=150)",
         )
-
-    def test_flap_reconstructs_from_incidents_by_root_cause(self):
-        rig = Rig(self, dag=vm2_topology())
-        for idx, start in enumerate((at(0), at(60))):
-            rig.send(http_down("moni-nginx", f"fp-ng-{idx}", start))
-            rig.clock.advance(20)
-            rig.send(http_down("moni-nginx", f"fp-ng-{idx}", start)
-                     | {"status": "resolved", "ends_at": at(60 * idx + 20)})
-            rig.clock.advance(10)
-            rig.engine.tick()
-        sends_before = len(rig.tg.of("send"))
-
-        restarted = self._restart_rig(rig)
-        restarted.send(http_down("moni-nginx", "fp-ng-2", at(120)))
-        incs = restarted.incidents()
-        self.assertEqual(len(incs), 3)
-        self.assertTrue(incs[-1]["flapping"])
-        self.assertEqual(len(restarted.tg.of("send")), sends_before,
-                         "3rd opening after restart reuses the 2nd incident's card")
-        self.assertEqual(restarted.notification(incs[2]["id"])[0],
-                         restarted.notification(incs[1]["id"])[0])
 
     def test_grace_reconstructs_via_symptom_join_across_restart(self):
         rig = Rig(self, dag=vm2_topology())
@@ -1474,8 +1419,8 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
         self.assertIn("[RESOLVED]", _telegram_final_state(r2.tg)[0]["101"])
 
     def _run_scenario(self, restart_after_steps: set[int]):
-        """16-step lab scenario: nginx outage + recovery stagger, Postgres outage + Fail-Open WAL
-        + recovery, 3x flapping card reuse, warning->critical escalation, and dag_version change."""
+        """16-step lab scenario: nginx outage + recovery stagger, Postgres outage (HTTP 500,
+        Alertmanager resends) + recovery, a 3rd reopening, warning->critical escalation, and dag_version change."""
         vm2 = vm2_topology()
         flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm"}]})
         clock = SimulatedClock(at(10))
@@ -1501,17 +1446,20 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
                        r.send(http_down("podinfo", "fp-pod1", at(30))
                               | {"status": "resolved", "ends_at": at(94)}),
                        r.clock.advance(4), r.engine.tick()),
-            # 7. PostgreSQL dies -> Fail-Open sends raw message #1 and writes failopen.wal.
+            # 7. PostgreSQL dies -> HTTP 500, nothing stored, nothing sent (CLN-02).
             lambda r: (r.clock.advance(10),
                        self._with_db_down(r, lambda: r.send(http_down("moni-nginx", "fp-ng2", at(108))))),
-            # 8. PostgreSQL still dead -> duplicate resend is deduped via WAL; symptom sends raw #2.
+            # 8. PostgreSQL still dead -> the resend and the symptom answer 500 as well.
             lambda r: (r.clock.advance(5),
                        self._with_db_down(r, lambda: (
                            r.send(http_down("moni-nginx", "fp-ng2", at(108))),
                            r.send(http_down("podinfo", "fp-pod2", at(110))),
                        ))),
-            # 9. PostgreSQL recovers -> tick replays WAL, adopts raw #1 and merges raw #2 ("↪").
-            lambda r: (r.clock.advance(10), r.engine.tick()),
+            # 9. PostgreSQL recovers -> Alertmanager resends both alerts: one card.
+            lambda r: (r.clock.advance(10),
+                       r.send(http_down("moni-nginx", "fp-ng2", at(108)),
+                              http_down("podinfo", "fp-pod2", at(110))),
+                       r.engine.tick()),
             # 10. Second outage resolves.
             lambda r: (r.clock.advance(15),
                        r.send(http_down("moni-nginx", "fp-ng2", at(108))
@@ -1520,7 +1468,7 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
                               | {"status": "resolved", "ends_at": at(138)})),
             # 11. Flush RESOLVED edit of 2nd cycle (3 transitions on moni-nginx now recorded).
             lambda r: (r.clock.advance(5), r.engine.tick()),
-            # 12. 3rd outage within 10m -> [FLAPPING] triggers and reuses incident #2's card.
+            # 12. 3rd outage within 10m -> its own card (no Engine-side dampening, CLN-01).
             lambda r: (r.clock.advance(15), r.send(http_down("moni-nginx", "fp-ng3", at(158)))),
             # 13. 3rd outage resolves + flushes.
             lambda r: (r.clock.advance(15),
@@ -1550,7 +1498,7 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             (
                 inc["id"], inc["root_cause"], inc["dag_version"], inc["status"],
                 inc["severity"], inc["t0"], inc["root_locked_at"], inc["impact_locked_at"],
-                inc["stabilized_by_timeout"], inc["flapping"], inc["blast_radius"],
+                inc["stabilized_by_timeout"], inc["blast_radius"],
                 inc["resolved_at"],
             )
             for inc in rig.incidents()
@@ -1573,7 +1521,6 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
     def test_restart_after_any_step_k_produces_identical_incidents_and_telegram_state(self):
         n_steps, base_inc, base_cards, base_replies, base_sends, base_reply_cnt = self._run_scenario(set())
         self.assertGreaterEqual(n_steps, 15)
-        self.assertTrue(any(inc[9] for inc in base_inc), "scenario must exercise [FLAPPING]")
         self.assertGreaterEqual(base_reply_cnt, 1, "scenario must exercise CRITICAL escalation reply")
 
         for k in range(1, n_steps + 1):

@@ -7,6 +7,7 @@ groups:
           and on(job, instance, host)
           (up{job="http"} == 1)
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: critical
           moni_state: down
@@ -39,6 +40,7 @@ groups:
           and on(host)
           (max by(host) (up{job="cadvisor"} == 1))
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: down
@@ -57,6 +59,7 @@ groups:
           and on(job, instance, host)
           (up{job="icmp"} == 1)
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: critical
           moni_state: down

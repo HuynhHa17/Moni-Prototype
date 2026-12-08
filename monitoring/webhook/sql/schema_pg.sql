@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     root_locked_at        TIMESTAMPTZ,
     impact_locked_at      TIMESTAMPTZ,
     stabilized_by_timeout INTEGER     NOT NULL DEFAULT 0 CHECK (stabilized_by_timeout IN (0, 1)),
-    flapping              INTEGER     NOT NULL DEFAULT 0 CHECK (flapping IN (0, 1)),
+    flapping              INTEGER     NOT NULL DEFAULT 0 CHECK (flapping IN (0, 1)),  -- deprecated (CLN-01): no longer written
     blast_radius_json     JSONB       NOT NULL DEFAULT '{}'::jsonb,
     resolved_at           TIMESTAMPTZ,
     created_at            TIMESTAMPTZ NOT NULL,

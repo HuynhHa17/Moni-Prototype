@@ -1,1 +1,1 @@
-"""Core correlation, watermark, flap, clock, DAG and TTL algorithms."""
+"""Core correlation, watermark, clock, DAG and TTL algorithms."""

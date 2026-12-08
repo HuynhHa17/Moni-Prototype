@@ -1,1 +1,1 @@
-"""Database persistence, Fail-Open WAL and startup reconciliation."""
+"""Database persistence and startup reconciliation."""

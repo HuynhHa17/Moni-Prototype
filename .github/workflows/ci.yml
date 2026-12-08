@@ -109,6 +109,6 @@ jobs:
           route deadman,engine alertname=Watchdog
           route telegram-direct alertname=EngineDown
           route telegram-direct alertname=EngineLagging
-          route telegram-direct alertname=EngineFailOpen stage=ingest
+          route telegram-direct alertname=EngineFailOpenRelay relayed_alert=HostDown
           route engine alertname=ServiceHttpDown host=workload-vm2
 

@@ -120,12 +120,10 @@ topology:
       simulated: true
       kind: ups
       depends_on: [mains]
-      ttl_query: 'ups_battery_runtime_seconds{ups="ups-a"}'
     - id: ups-b
       simulated: true
       kind: ups
       depends_on: [mains]
-      ttl_query: 'ups_battery_runtime_seconds{ups="ups-b"}'
     - id: pdu-a
       simulated: true
       kind: pdu

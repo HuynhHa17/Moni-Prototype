@@ -4,6 +4,7 @@ groups:
       - alert: ExporterDown
         expr: up{job=~"node|cadvisor|podinfo|blackbox-exporter"} == 0
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown
@@ -22,6 +23,7 @@ groups:
       - alert: ProbeScrapeFailed
         expr: up{job=~"http|icmp"} == 0
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown
@@ -139,13 +141,22 @@ groups:
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginelagging"
 
-      - alert: EngineFailOpen
-        expr: increase(moni_engine_failopen_total[5m]) > 0
-        labels:
-          severity: critical
+      # CLN-02: Fail-Open bằng Prometheus thay cho failopen.py + WAL.
+      # Khi Engine không được thu thập (up = 0 hoặc mất series), mọi alert đang
+      # firing được chuyển thẳng qua route telegram-direct. Không cần code Python.
+      - alert: EngineFailOpenRelay
+        expr: |
+          max without (alertstate) (
+            label_replace(
+              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*"},
+              "relayed_alert", "$1", "alertname", "(.*)"
+            )
+          )
+          unless on () (up{job="webhook"} == 1)
+        for: 1m
         annotations:
-          summary: "Engine chuyển sang Fail-Open ở bước {{ $labels.stage }}"
-          description: "{{ if eq $labels.stage \"ingest\" }}Engine không ghi được PostgreSQL — kiểm tra container postgres.{{ else if eq $labels.stage \"correlator\" }}Engine lỗi ở bước tương quan (đọc/ghi incidents trong PostgreSQL hoặc lỗi xử lý) — xem log webhook.{{ else if eq $labels.stage \"flap\" }}Engine không cập nhật được cờ flapping trong PostgreSQL — kiểm tra container postgres.{{ else if eq $labels.stage \"notifier\" }}Engine không lưu được thẻ Telegram vào bảng notifications của PostgreSQL — kiểm tra container postgres.{{ else }}Engine chuyển Fail-Open ở bước {{ $labels.stage }}.{{ end }} Cảnh báo vẫn tới Telegram dưới dạng tin thô [FAIL-OPEN] và được ghi vào failopen.wal."
-          action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps postgres webhook và logs --tail=100 webhook. Khi PostgreSQL hoạt động lại, Engine tự phát lại failopen.wal và sửa tin [FAIL-OPEN] thành thẻ sự cố."
+          summary: "[FAIL-OPEN] {{ $labels.relayed_alert }} ({{ $labels.host }})"
+          description: "Engine không hoạt động nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine chạy lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
+          action: "Xử lý cảnh báo gốc theo runbook của nó; song song khôi phục webhook (xem EngineDown)."
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
-          runbook: "docs/alerts.md#enginefailopen"
+          runbook: "docs/alerts.md#enginefailopenrelay"

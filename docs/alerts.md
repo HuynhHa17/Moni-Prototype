@@ -55,23 +55,32 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
-| EngineFailOpen | critical | `increase(moni_engine_failopen_total[5m]) > 0` | – | stage |
+| EngineFailOpenRelay | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) `unless on () (up{job="webhook"} == 1)` | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
-(`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpen` đi
+(`continue: true`), còn `EngineDown`, `EngineLagging`, `EngineFailOpenRelay` đi
 vòng thẳng Telegram (`telegram-direct`) để không phụ thuộc chính Engine.
 
 Khi gốc của một sự cố vừa khôi phục, các triệu chứng của nó (kể cả cảnh báo
 `anomaly` đã gộp vào) chờ 30 giây (`RECOVERY_GRACE`) trước khi được mở thẻ
 riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma" vài giây.
 
+**Chống nhấp nháy tại nguồn (CLN-01).** `HostDown`, `ContainerDown`,
+`ServiceHttpDown`, `ExporterDown`, `ProbeScrapeFailed` và `VpnTunnelDown` có
+`keep_firing_for: 1m`; `HostHighCpu`, `CpuUsageAnomaly`, `HttpTrafficAnomaly`
+và `HttpLatencyAnomaly` có `keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
+trong khoảng đó vẫn là **một** cảnh báo, nên Engine không mở/đóng sự cố liên
+tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ thêm đúng bằng
+`keep_firing_for`; khi đo KPI "thời gian ghi nhận phục hồi" phải trừ khoảng này.
+
 ## Cách đọc một cảnh báo
 
-- **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Webhook lưu
-  riêng **thời gian nhận**. Xem bằng
-  `docker compose exec webhook python history.py --db /data/history.db episodes`
-  (hiển thị UTC+7; xuất CSV giữ UTC).
+- **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Engine lưu
+  riêng **thời gian nhận** trong PostgreSQL. Tra cứu bằng cách mở dashboard
+  **Sự cố gốc và vùng ảnh hưởng** (`/d/moni-incidents/`), xuất CSV bằng
+  **Inspect → Data** (lịch sử từng alert lẻ cũng có sẵn trong chuỗi `ALERTS`
+  của Prometheus).
 - `dashboard` là đường dẫn tương đối của Grafana: ghép sau địa chỉ Grafana của
   lab, ví dụ `http://<VM1>:3000` + `/d/moni-vm2/?var-host=workload-vm2`. Không
   ghi cố định IP vào cảnh báo.
@@ -327,22 +336,26 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
   hẳn; cần xem cả hai phía.
 - **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
 
-## EngineFailOpen
+## EngineFailOpenRelay
 
-- **Quan sát:** trong 5 phút gần nhất Engine phải chạy đường thoát khẩn
-  Fail-Open (không chạm PostgreSQL). Nhãn `stage` cho biết bước lỗi:
-  - `ingest`: Engine không ghi được PostgreSQL — kiểm tra container `postgres`;
-  - `correlator`: lỗi khi đọc/ghi `incidents` hoặc lỗi xử lý — xem log webhook;
-  - `flap`: không cập nhật được cờ `flapping` trong PostgreSQL;
-  - `notifier`: không lưu được thẻ Telegram vào bảng `notifications`.
-- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps postgres webhook`,
-  log webhook (dòng `chuyển sang Fail-Open: <lý do>`), dung lượng đĩa của volume
-  PostgreSQL.
-- **Không kết luận:** cảnh báo bị mất: Fail-Open vẫn gửi tin thô `[FAIL-OPEN]`
-  ra Telegram và ghi `failopen.wal`. Lỗi Telegram không gây Fail-Open.
-- **Hết cảnh báo:** sau 5 phút không còn lượt Fail-Open mới. Khi PostgreSQL
-  sống lại, Engine phát lại `failopen.wal` và sửa chính tin `[FAIL-OPEN]` thành
-  thẻ sự cố (không gửi tin mới).
+- **Quan sát:** Engine không được Prometheus thu thập (`up{job="webhook"} == 0`
+  hoặc mất hẳn series) liên tục 1 phút. Mọi alert đang **firing** (không tính
+  alert còn pending, `Watchdog` và `Engine*`) được Prometheus chuyển thẳng qua
+  `telegram-direct`, gom một tin mỗi phút (`group_by: ['alertname']`,
+  `group_interval: 1m`, `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên
+  alert gốc; tin Telegram ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt
+  `[FAIL-OPEN] <tên gốc> (<host>)`.
+- **Kiểm tra đầu tiên:** xử lý alert gốc theo runbook của nó; song song khôi
+  phục webhook (xem `EngineDown`).
+- **Không kết luận:** các alert này độc lập với nhau. Chúng chưa được tương
+  quan nên không có gốc chung và không có vùng ảnh hưởng.
+- **Hết cảnh báo:** khi webhook được thu thập lại, hoặc khi alert gốc hết.
+- **Đánh đổi (CLN-02):** thay cho cơ chế Fail-Open ghi WAL cục bộ trong Engine
+  trước đây. Khi Engine chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
+  Alertmanager gửi lại theo `repeat_interval` (5 phút) và Engine tạo thẻ sự cố
+  mới; tin thô **không** được sửa thành thẻ nữa. Lỗi CSDL khi Engine vẫn sống
+  thì `/alerts` trả HTTP 500 (không gửi gì), Alertmanager tự gửi lại; nếu kéo
+  dài thì `EngineDown` hoặc relay này lo.
 
 ## VpnTunnelDown
 
@@ -392,16 +405,19 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 
 - **Quan sát:** `upsOutputSource = battery` liên tục 30 giây: mất điện lưới
   nhưng thiết bị phía sau vẫn có điện.
-- **Engine:** `moni_state=buffering`; TTL đọc từ
+- **Engine:** `moni_state=buffering`; Prometheus tính số giây pin còn lại từ
   `ups_battery_runtime_seconds{ups="<node>"}` (bản ghi trong `rules/dc.yml`,
-  `upsEstimatedMinutesRemaining × 60`) để báo nhóm `AT_RISK` kèm thời gian còn lại.
+  `upsEstimatedMinutesRemaining × 60`) và gắn vào annotation `ttl_seconds`.
+  Engine đọc `TTL = ttl_seconds − (now − last_received_at)` để báo nhóm
+  `AT_RISK` kèm thời gian còn lại (thiếu hoặc không phải số thì `TTL = ?`, node
+  vẫn `AT_RISK` — CLN-04).
 - **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
 - **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
   pin cạn.
 - **Pin cạn (ENG-09):** UpsOnBattery hết ngay khi pin cạn, còn UpsOutputLost
   phải đủ 30 giây mới bật. Engine giữ sự cố của gốc đang chạy pin thêm 90 giây
   (`BUFFERING_HOLD`) chờ tín hiệu sập: cùng sự cố, cùng thẻ được nâng mức,
-  `AT_RISK` thành `IMPACTED`, không có `[FLAPPING]`. Đổi lại, khi UPS về điện
+  `AT_RISK` thành `IMPACTED`, không mở sự cố mới. Đổi lại, khi UPS về điện
   lưới thật thì thẻ chuyển ✅ RESOLVED chậm tối đa 90 giây. Dấu vết trong CSDL:
 
   ```sql

@@ -37,18 +37,18 @@ Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đ
 
 | Thành phần | Địa chỉ mặc định | Phạm vi truy cập | Vai trò |
 | :--- | :--- | :--- | :--- |
-| **Grafana** | `http://<VM1_IP>:3000` | Mạng lab *(HTTPS tại SEC-01)* | Dashboard `Host Overview v6` & native PostgreSQL datasource |
-| **Prometheus** | `http://<VM1_IP>:9090` | Mạng lab / `127.0.0.1` | Scrape 15s, `file_sd` targets, recording/alert rules, TSDB `60d / 5GB` |
-| **Alertmanager** | `http://127.0.0.1:9093` | Chỉ nội bộ `VM1` | Gom nhóm, định tuyến, repeat và silence; chuyển cảnh báo tới Webhook |
-| **Webhook Receiver** | `http://webhook:8080` | Nội bộ Docker `VM1` | `POST /alerts`, `GET /health`, `GET /metrics` (Prometheus tự scrape) |
-| **PostgreSQL 16** | `postgres:5432` | Nội bộ Docker `VM1` | Lưu bảng `episodes` & `events` với khóa hàng `FOR UPDATE` |
+| **Grafana** | `http://<VM1_IP>:3000` | Mạng lab *(HTTPS tại SEC-01)* | Dashboards Tổng quan/Host/Container/Service & **Sự cố gốc và vùng ảnh hưởng** (xuất CSV `Inspect → Data`) |
+| **Prometheus** | `http://<VM1_IP>:9090` | Mạng lab / `127.0.0.1` | Scrape 15s, `file_sd` targets, recording/alert rules (`keep_firing_for`, `ttl_seconds`, `EngineFailOpenRelay`), TSDB `60d / 5GB` |
+| **Alertmanager** | `http://127.0.0.1:9093` | Chỉ nội bộ `VM1` | Pure-Transport (`group_wait: 0s`), silence, định tuyến `Watchdog → deadman` và bypass `telegram-direct` |
+| **Correlation Engine** | `http://webhook:8080` | Nội bộ Docker `VM1` | `POST /alerts`, `GET /health`, `GET /metrics`; suy luận DAG, watermark & thẻ Telegram `editMessageText` |
+| **PostgreSQL 16** | `postgres:5432` | Nội bộ Docker `VM1` | Lưu nguyên tử `incidents`, `incident_episodes`, `dag_snapshots`, `notifications`, `episodes`, `events` |
 | **Workload Probe** | `http://<VM2_IP>:8080/health` | Mạng lab | Endpoint kiểm tra tính sẵn sàng từ Blackbox Exporter |
 
 ---
 
 ## Chiến lược cảnh báo nhiều tầng
 
-Hướng nâng cấp (tương quan nguyên nhân gốc, vùng ảnh hưởng 4 mức) nằm ở [docs/correlation-design-v12.md](docs/correlation-design-v12.md) và [kế hoạch triển khai](docs/project-plan.md).
+Kiến trúc chi tiết, phân vai công cụ và lý do phân tách miền lỗi nằm ở [docs/architecture.md](docs/architecture.md), quyết định kiến trúc tại [docs/architecture-decision.md](docs/architecture-decision.md) và đặc tả thuật toán tương quan tại [docs/correlation-design-v12.md](docs/correlation-design-v12.md).
 
 Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng dẫn xử lý tương ứng tại [docs/alerts.md](docs/alerts.md):
 
@@ -72,20 +72,20 @@ Moni-Prototype/
 │   ├── alertmanager/            # Cấu hình Pure-Transport & định tuyến bypass tự giám sát
 │   ├── grafana/                 # Provisioning & Dashboards JSON
 │   ├── blackbox/                # Cấu hình HTTP / ICMP probe
-│   └── webhook/                 # Correlation & Blast Radius Engine (Python)
-│       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics)
-│       ├── engine.py            # Bộ điều phối pipeline tương quan 5 bước
-│       ├── history.py           # CLI truy vấn & xuất CSV lịch sử sự cố
-│       ├── core/                # Thuật toán lõi: dag, correlator, watermark, flap, clock, ttl_forecaster
-│       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store), Fail-Open WAL & Reconciler
-│       ├── delivery/            # Chuẩn hóa payload, metrics & Telegram Notifier
+│   └── webhook/                 # Correlation & Blast Radius Engine (~3.540 dòng Python / 14 module)
+│       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics — 178 dòng)
+│       ├── engine.py            # Bộ điều phối pipeline tương quan 4 bước & watermark (952 dòng)
+│       ├── core/                # Thuật toán lõi: dag.py, correlator.py, watermark.py, clock.py
+│       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store.py) & đồng bộ khởi động (reconciler.py)
+│       ├── delivery/            # Chuẩn hóa payload.py, metrics.py & Telegram Notifier (notifier.py)
 │       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
-│       └── tests/               # Bộ unit tests & property tests của Engine
-├── deadman/                     # [Miền 3 — EC2] Công tắc người chết: nhận Watchdog, báo Telegram khi VM1 im lặng
-├── workload/                    # [Miền 2 — VM2 & DC] Workload mẫu (Nginx, Podinfo, cAdvisor, Node Exporter)
-├── scripts/                     # Công cụ biên dịch targets/DAG (render_targets.py) & tạo tải kiểm thử
+│       └── tests/               # Bộ unit tests & property tests của Engine (7 file test)
+├── deadman/                     # [Miền 3 — EC2] Công tắc người chết (~90 dòng Python): nhận Watchdog, báo khi VM1 im lặng
+├── workload/                    # [Miền 2 — VM2] Workload thật (Nginx, Podinfo, cAdvisor, Node Exporter)
+├── dc-sim/                      # [Profile sim] Bộ mô phỏng chuỗi nguồn/tủ rack DC qua SNMP & Redfish (--profile sim)
+├── scripts/                     # Trình biên dịch targets/DAG (render_targets.py) & tạo tải HTTP (http_load.py)
 ├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards
-└── docs/                        # Đặc tả kiến trúc, danh mục cảnh báo, thiết kế (designs/) & kịch bản E2E (e2e/)
+└── docs/                        # Kiến trúc (architecture.md), ADR, danh mục cảnh báo (alerts.md), designs/ & e2e/
 ```
 
 ---
@@ -126,13 +126,9 @@ docker compose --env-file .env -f monitoring/compose.yaml up -d
 # Kiểm tra sẵn sàng Webhook & kết nối PostgreSQL 16
 docker compose -f monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
-
-# Xem danh sách sự cố (định dạng giờ UTC+7)
-docker compose -f monitoring/compose.yaml exec webhook python history.py episodes --limit 10
-
-# Xuất CSV giữ nguyên UTC để đối chiếu và tính MTTD / MTTR
-docker compose -f monitoring/compose.yaml exec webhook python history.py export episodes
 ```
+
+Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành phần bằng cách mở dashboard **Sự cố gốc và vùng ảnh hưởng** trên Grafana (`http://<VM1_IP>:3000/d/moni-incidents/`), xuất CSV bằng **Inspect → Data** (lịch sử từng alert lẻ cũng có trong chuỗi `ALERTS` của Prometheus).
 
 ---
 
@@ -181,14 +177,16 @@ sudo bash workload/scripts/disktest.sh clean
 <summary><strong>Bộ kiểm chứng tự động (Unit Tests · promtool · amtool)</strong></summary>
 
 ```bash
-# Python unit tests (inventory, topology/DAG, alert runbooks, dashboard, webhook, CLI)
+# Python unit tests (inventory, topology/DAG, alert runbooks, dashboard, Engine, deadman, dc-sim)
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s monitoring/webhook/tests -v
+python3 -m unittest discover -s deadman -v
+python3 -m unittest discover -s dc-sim/tests -v
 
 # Kiểm thử cú pháp và kịch bản PromQL bằng promtool
-docker run --rm --entrypoint promtool \
+docker run --rm --entrypoint sh \
   -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
-  prom/prometheus:v3.5.0 test rules /etc/prometheus/tests/*.test.yml
+  prom/prometheus:v3.5.0 -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
 
 # Kiểm tra cú pháp cấu hình Alertmanager
 docker run --rm --entrypoint amtool \

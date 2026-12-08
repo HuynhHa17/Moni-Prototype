@@ -175,6 +175,12 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
             "UPDATE episodes SET last_received_at = ? WHERE id = ?",
             (received_at, episode_id),
         )
+        if alert["status"] == "firing":
+            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            conn.execute(
+                "UPDATE episodes SET annotations_json = ? WHERE id = ?",
+                (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+            )
 
     conn.execute(
         "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = ? AND forced_unknown = 1",
@@ -232,6 +238,12 @@ def _record_one_pg(cur, alert, group_key, received_at):
             "UPDATE episodes SET last_received_at = %s WHERE id = %s",
             (received_at, episode_id),
         )
+        if alert["status"] == "firing":
+            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            cur.execute(
+                "UPDATE episodes SET annotations_json = %s::jsonb WHERE id = %s",
+                (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+            )
 
     cur.execute(
         "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = %s AND forced_unknown = 1",
@@ -275,7 +287,7 @@ def record_alerts(conn, group_key, alerts, received_at=None):
 
 _INCIDENT_FIELDS = {
     "status", "severity", "root_locked_at", "impact_locked_at",
-    "stabilized_by_timeout", "flapping", "blast_radius_json", "resolved_at",
+    "stabilized_by_timeout", "blast_radius_json", "resolved_at",
 }
 
 
@@ -370,20 +382,19 @@ def resolve_incident(conn, incident_id, resolved_at=None) -> None:
 def get_incident(conn, incident_id) -> dict | None:
     row = _run(conn,
                "SELECT id, root_cause, dag_version, status, severity, t0, root_locked_at,"
-               " impact_locked_at, stabilized_by_timeout, flapping, blast_radius_json, resolved_at"
+               " impact_locked_at, stabilized_by_timeout, blast_radius_json, resolved_at"
                " FROM incidents WHERE id = ?",
                (incident_id,), fetch="one")
     if row is None:
         return None
     keys = ("id", "root_cause", "dag_version", "status", "severity", "t0", "root_locked_at",
-            "impact_locked_at", "stabilized_by_timeout", "flapping", "blast_radius", "resolved_at")
+            "impact_locked_at", "stabilized_by_timeout", "blast_radius", "resolved_at")
     record = dict(zip(keys, row))
     for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at"):
         record[name] = _as_text_time(record[name])
     if isinstance(record["blast_radius"], str):
         record["blast_radius"] = json.loads(record["blast_radius"])
     record["stabilized_by_timeout"] = bool(record["stabilized_by_timeout"])
-    record["flapping"] = bool(record["flapping"])
     return record
 
 
@@ -450,24 +461,6 @@ def clear_pending_notification(conn, incident_id, channel, updated_at=None) -> N
          (updated_at or utc_now(), incident_id, channel))
 
 
-def add_merged_messages(conn, incident_id, channel, message_ids, updated_at=None) -> None:
-    if not message_ids:
-        return
-    row = _run(conn,
-               "SELECT merged_ids_json FROM notifications WHERE incident_id = ? AND channel = ?",
-               (incident_id, channel), fetch="one")
-    if row is None:
-        return
-    existing = _as_json(row[0]) if row[0] is not None else []
-    if not isinstance(existing, list):
-        existing = []
-    merged = list(dict.fromkeys([*(str(m) for m in existing), *(str(m) for m in message_ids if m)]))
-    _run(conn,
-         "UPDATE notifications SET merged_ids_json = ?j, updated_at = ?"
-         " WHERE incident_id = ? AND channel = ?",
-         (_json(merged), updated_at or utc_now(), incident_id, channel))
-
-
 def set_meta(conn, key: str, value: str, updated_at=None) -> None:
     _run(conn,
          "INSERT INTO engine_meta (key, value, updated_at) VALUES (?, ?, ?)"
@@ -499,7 +492,7 @@ def get_card_state(conn, incident_id, channel) -> dict | None:
 # Engine pipeline reads (spec v12, section 3).
 
 _EPISODE_KEYS = ("id", "fingerprint", "starts_at", "alertname", "host", "service",
-                 "severity", "labels", "annotations", "forced_unknown")
+                 "severity", "labels", "annotations", "forced_unknown", "last_received_at")
 
 
 def _as_text_time(value):
@@ -528,7 +521,8 @@ def firing_episodes(conn) -> list[dict]:
     """Every episode still firing, oldest first."""
     rows = _run(conn,
                 "SELECT id, fingerprint, starts_at, alertname, host, service, severity,"
-                " labels_json, annotations_json, forced_unknown FROM episodes WHERE status = 'firing'"
+                " labels_json, annotations_json, forced_unknown, last_received_at"
+                " FROM episodes WHERE status = 'firing'"
                 f" AND {NOT_SEED_EPISODE}"
                 " ORDER BY starts_at, id",
                 fetch="all")
@@ -540,6 +534,7 @@ def firing_episodes(conn) -> list[dict]:
         record["labels"] = _as_json(record["labels"])
         record["annotations"] = _as_json(record["annotations"])
         record["forced_unknown"] = bool(record["forced_unknown"])
+        record["last_received_at"] = _as_text_time(record["last_received_at"])
         out.append(record)
     return out
 
@@ -575,25 +570,6 @@ def episode_watermark_rows(conn) -> list[dict]:
     } for r in rows]
 
 
-def recent_incidents_for_flap(conn, since_iso: str) -> list[dict]:
-    """Incidents of any root_cause active since ``since_iso``, ordered chronologically."""
-    rows = _run(conn,
-                "SELECT id, root_cause, status, t0, created_at, resolved_at FROM incidents"
-                f" WHERE {NOT_SEED_INCIDENT} AND root_cause IN ("
-                "     SELECT DISTINCT root_cause FROM incidents"
-                "     WHERE t0 >= ? OR created_at >= ? OR (resolved_at IS NOT NULL AND resolved_at >= ?)"
-                " ) ORDER BY id ASC",
-                (since_iso, since_iso, since_iso), fetch="all")
-    return [{
-        "id": int(r[0]),
-        "root_cause": r[1],
-        "status": r[2],
-        "t0": _as_text_time(r[3]),
-        "created_at": _as_text_time(r[4]),
-        "resolved_at": _as_text_time(r[5]),
-    } for r in rows]
-
-
 def active_symptom_graces(conn, cutoff_iso: str) -> list[tuple[int, str]]:
     """(episode_id, incident.resolved_at) for symptom episodes of recently resolved incidents."""
     rows = _run(conn,
@@ -608,43 +584,29 @@ def active_symptom_graces(conn, cutoff_iso: str) -> list[tuple[int, str]]:
 
 
 def all_notifications_state(conn, channel: str) -> list[dict]:
-    """Every persisted card, pending coalesced edit and merged Fail-Open message id."""
+    """Every persisted card and pending coalesced edit."""
     rows = _run(conn,
                 "SELECT n.incident_id, n.message_id, n.last_sent_hash, n.severity,"
                 " n.pending_text, n.pending_first, n.pending_due, n.pending_severity,"
-                " n.merged_ids_json, i.root_cause, i.severity, i.status"
+                " i.root_cause, i.severity, i.status"
                 " FROM notifications n JOIN incidents i ON i.id = n.incident_id"
                 " WHERE n.channel = ? ORDER BY n.incident_id ASC",
                 (channel,), fetch="all")
     out = []
     for r in rows:
-        merged = _as_json(r[8]) if r[8] is not None else []
         out.append({
             "incident_id": int(r[0]),
             "message_id": str(r[1]),
             "sent_hash": r[2],
-            "severity": (r[3] or r[10] or "warning").lower(),
+            "severity": (r[3] or r[9] or "warning").lower(),
             "pending_text": r[4],
             "pending_first": _as_text_time(r[5]),
             "pending_due": _as_text_time(r[6]),
-            "pending_severity": (r[7] or r[3] or r[10] or "warning").lower(),
-            "merged_ids": [str(m) for m in merged] if isinstance(merged, list) else [],
-            "root_cause": r[9],
-            "status": r[11],
+            "pending_severity": (r[7] or r[3] or r[9] or "warning").lower(),
+            "root_cause": r[8],
+            "status": r[10],
         })
     return out
-
-
-def episode_card_links(conn, channel: str) -> list[tuple[str, str, str]]:
-    """(fingerprint, starts_at, message_id) in incident_id order for _card_of_key."""
-    rows = _run(conn,
-                "SELECT e.fingerprint, e.starts_at, n.message_id"
-                " FROM incident_episodes ie"
-                " JOIN episodes e ON e.id = ie.episode_id"
-                " JOIN notifications n ON n.incident_id = ie.incident_id AND n.channel = ?"
-                " ORDER BY ie.incident_id ASC, ie.episode_id ASC",
-                (channel,), fetch="all")
-    return [(str(r[0]), _as_text_time(r[1]), str(r[2])) for r in rows]
 
 
 def linked_episodes(conn, incident_id) -> list[dict]:

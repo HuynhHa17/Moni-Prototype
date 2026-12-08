@@ -128,7 +128,7 @@ sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmana
 - `telegram-direct` → `chat_id`: Git giữ giá trị giữ chỗ `-1000000000000`.
   Lúc khởi động, `compose.yaml` thay nó bằng `TELEGRAM_CHAT_ID` của `.env` và
   ghi ra `/tmp/alertmanager.yml` trong container, nên `EngineDown`,
-  `EngineLagging` và `EngineFailOpen` vào cùng nhóm với thẻ sự cố của Engine.
+  `EngineLagging` và `EngineFailOpenRelay` vào cùng nhóm với thẻ sự cố của Engine.
   Thiếu `TELEGRAM_CHAT_ID` thì giá trị giữ chỗ được giữ nguyên.
 - `deadman`: Git giữ `- name: deadman` trống để phòng lab chưa dựng deadman
   bỏ qua `Watchdog` lặng lẽ (`alertmanager_notifications_failed_total` vẫn
@@ -224,7 +224,7 @@ Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
 |---|---|
 | `dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
 | `dc-sim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
-| `dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không có `[FLAPPING]` (ENG-09) |
+| `dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không mở sự cố mới (ENG-09) |
 | `dc-sim/simctl delay 60` rồi `dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
 | `dc-sim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
 | `dc-sim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
@@ -273,11 +273,9 @@ curl --fail --show-error http://127.0.0.1:9090/-/ready
 # 2. Webhook khỏe và kết nối thành công tới PostgreSQL 16
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
-
-# 3. Xem bảng lịch sử sự cố từ PostgreSQL 16 (giờ UTC+7)
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
-  python history.py episodes --limit 10
 ```
+
+Để xem lịch sử sự cố và cảnh báo thành phần từ PostgreSQL 16, mở dashboard **Sự cố gốc và vùng ảnh hưởng** trên Grafana (`http://<VM1_IP>:3000/d/moni-incidents/`), xuất CSV bằng **Inspect → Data**.
 
 Trên giao diện Prometheus (`http://<VM1_IP>:9090/targets`), xác nhận các job `prometheus`, `alertmanager`, `webhook`, `blackbox-exporter`, `node` (gồm cả `monitoring-vm1` và `workload-vm2`), `cadvisor` và `http` đều ở trạng thái **`UP`**.
 
@@ -294,7 +292,7 @@ bảng `incidents`, `incident_episodes`, `episodes` qua datasource
 
 - **Ô thống kê:** số sự cố đang mở, số cảnh báo thô và số sự cố trong khoảng
   thời gian, tỷ lệ gom (cảnh báo thô / sự cố), % chốt do hết giờ chờ.
-- **Bảng sự cố:** gốc, mức độ, trạng thái chốt, flapping, và 4 cột IMPACTED,
+- **Bảng sự cố:** gốc, mức độ, trạng thái chốt và 4 cột IMPACTED,
   DEGRADED, AT_RISK (kèm TTL), UNKNOWN bóc từ `blast_radius_json`. TTL là giá trị
   Engine tính ở lần cập nhật cuối (khóa `at_risk_ttl`, đơn vị giây).
 - **Sự cố đang chọn:** bấm số sự cố (hoặc chọn biến `Sự cố` ở đầu trang) để xem

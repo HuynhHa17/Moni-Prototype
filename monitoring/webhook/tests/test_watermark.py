@@ -1,4 +1,4 @@
-"""PR 2a: clock, watermark, flap dampener and TTL forecaster."""
+"""PR 2a: clock, watermark and the TTL text of a card."""
 
 import io
 import json
@@ -10,8 +10,7 @@ import urllib.error
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from core import dag as dagmod  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from core.flap import FlapDampener  # noqa: E402
-from core.ttl_forecaster import TtlForecaster, format_ttl  # noqa: E402
+from core.correlator import format_ttl  # noqa: E402
 from core.watermark import (  # noqa: E402
     OOB, PROMETHEUS, IncidentClock, Watermarks, branch_sources, max_propagation,
 )
@@ -115,60 +114,7 @@ class WatermarkTests(unittest.TestCase):
             self.marks.observe("snmp", T0)
 
 
-class FlapTests(unittest.TestCase):
-    def test_third_change_within_ten_minutes_is_flapping(self):
-        flap = FlapDampener()
-        self.assertFalse(flap.record("fp", "firing", T0))
-        self.assertFalse(flap.record("fp", "resolved", T0 + 60))   # change 1
-        self.assertFalse(flap.record("fp", "firing", T0 + 120))    # change 2
-        self.assertFalse(flap.record("fp", "firing", T0 + 130))    # repeat, not a change
-        self.assertTrue(flap.record("fp", "resolved", T0 + 180))   # change 3
-        self.assertEqual(flap.label("fp", T0 + 200), "[FLAPPING]")
-        self.assertFalse(flap.is_flapping("fp", T0 + 60 + 600))   # first change aged out
-        self.assertEqual(flap.label("fp", T0 + 60 + 600), "")
-
-    def test_changes_spread_over_more_than_the_window_do_not_flap(self):
-        flap = FlapDampener()
-        flap.record("fp", "firing", T0)
-        for i, state in enumerate(["resolved", "firing", "resolved", "firing"], 1):
-            self.assertFalse(flap.record("fp", state, T0 + i * 301))
-
-    def test_keys_are_independent(self):
-        flap = FlapDampener(threshold=2)
-        flap.record("a", "firing", T0)
-        flap.record("a", "resolved", T0 + 1)
-        self.assertTrue(flap.record("a", "firing", T0 + 2))
-        self.assertFalse(flap.is_flapping("b", T0 + 2))
-
-
-class TtlForecasterTests(unittest.TestCase):
-    VECTOR = {"status": "success", "data": {"resultType": "vector", "result": [
-        {"metric": {"ups": "ups-a"}, "value": [T0, "1260"]},
-        {"metric": {"ups": "ups-a"}, "value": [T0, "1500"]},
-    ]}}
-
-    def test_smallest_sample_is_the_ttl(self):
-        seen = []
-        forecaster = TtlForecaster("http://prometheus:9090", opener=opener_returning(self.VECTOR, seen))
-        self.assertEqual(forecaster.query('ups_battery_runtime_seconds{ups="ups-a"}'), 1260)
-        self.assertIn("/api/v1/query?query=ups_battery_runtime_seconds", seen[0])
-
-    def test_failures_degrade_to_unknown_ttl(self):
-        cases = [
-            opener_raising(urllib.error.URLError("connection refused")),
-            opener_raising(TimeoutError("timed out")),
-            opener_returning({"status": "error", "error": "parse error"}),
-            opener_returning({"status": "success", "data": {"resultType": "vector", "result": []}}),
-            opener_returning({"status": "success", "data": {"resultType": "vector", "result": [
-                {"value": [T0, "NaN"]}]}}),
-        ]
-        for opener in cases:
-            with self.subTest(opener=opener):
-                self.assertIsNone(TtlForecaster("http://prometheus:9090", opener=opener).query("x"))
-        self.assertIsNone(TtlForecaster("").query("x"))  # not configured
-        node = dagmod.Node(id="pdu-a")
-        self.assertIsNone(TtlForecaster("http://p:9090", opener=opener_returning(self.VECTOR)).ttl_for(node))
-
+class FormatTtlTests(unittest.TestCase):
     def test_format(self):
         self.assertEqual(format_ttl(None), "TTL = ?")
         self.assertEqual(format_ttl(750), "TTL = 12m30s")

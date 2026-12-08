@@ -13,8 +13,8 @@
   (1 message/s, 20 messages/min, edits included) and honours the
   ``retry_after`` of an HTTP 429.
 
-The notifier only raises ``NotifierStoreError`` for a database failure, so
-the Engine can switch that batch to Fail-Open without sending twice.
+The notifier only raises ``NotifierStoreError`` for a database failure; the
+Engine then answers 500 and Alertmanager resends the batch.
 """
 
 from __future__ import annotations
@@ -278,8 +278,6 @@ def render_card(card: dict) -> str:
     else:
         icon = "🔴" if severity == "critical" else "🟠"
         head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {root}"
-    if card.get("flapping"):
-        head += " [FLAPPING]"
     lines = [head]
     radius = card.get("blast_radius") or {}
     ttls = card.get("ttl") or {}
@@ -315,8 +313,6 @@ def _render_anomaly(card: dict, severity: str) -> str:
     else:
         icon = "🟠" if severity == "critical" else "🟡"
         head = f"{icon} [ANOMALY] Bất thường #{card['incident_id']} — tại: {node}"
-    if card.get("flapping"):
-        head += " [FLAPPING]"
     lines = [head, "Chưa có thiết bị hay dịch vụ nào sập; không lan truyền theo sơ đồ phụ thuộc."]
     alerts = card.get("alerts") or []
     if alerts:
@@ -333,7 +329,7 @@ def _render_anomaly(card: dict, severity: str) -> str:
 
 class NotifierStoreError(Exception):
     """The database failed inside the Notifier. ``message_id`` is set when the
-    card had already reached Telegram, so Fail-Open must not send it again."""
+    card had already reached Telegram."""
 
     def __init__(self, incident_id, message_id, cause):
         super().__init__(f"notifier store error for incident {incident_id}: {cause}")
@@ -467,39 +463,19 @@ class Notifier:
     # -- publishing ------------------------------------------------------------
 
     def publish(self, conn, incident_id, text: str, severity: str = "warning",
-                adopt: list | None = None, reuse_from=None, resolved: bool = False,
+                resolved: bool = False,
                 kind: str = "incident") -> str:
         """Bring the incident's card in line with ``text``.
 
-        * no card yet: adopt a Fail-Open message (``adopt``), reuse the card of
-          a flapping predecessor (``reuse_from``), or send a new one at once;
+        * no card yet: send a new one at once;
         * card exists, same hash: nothing to do;
         * card exists, new text: queue a coalesced edit.
 
-        Returns what happened: sent, adopted, reused, queued or unchanged.
+        Returns what happened: sent, queued or unchanged.
         """
         severity = (severity or "warning").lower()
         card = self.card(conn, incident_id)
         if card is None:
-            real = getattr(self.telegram, "real", True)
-            adopt = [m for m in (adopt or []) if m and (is_telegram_id(m) or not real)]
-            if adopt:
-                card = Card(message_id=str(adopt[0]), sent_hash=None, severity=severity)
-                self._edit_now(card, text)
-                with self._lock:
-                    self.cards[incident_id] = card
-                self._persist(conn, incident_id, card)
-                return "adopted"
-            reuse_card = self.card(conn, reuse_from) if reuse_from is not None else None
-            if reuse_card is not None and (is_telegram_id(reuse_card.message_id) or not real):
-                card = Card(message_id=reuse_card.message_id, sent_hash=None, severity=severity)
-                with self._lock:
-                    self.cards[incident_id] = card
-                    self.pending.pop(reuse_from, None)
-                self._clear_pending(conn, reuse_from)
-                self._edit_now(card, text)
-                self._persist(conn, incident_id, card)
-                return "reused"
             message_id = self.telegram.send(self.chat_id, text)
             self.sent += 1
             card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity)
@@ -542,11 +518,6 @@ class Notifier:
         self.telegram.edit(self.chat_id, card.message_id, text)
         self.edits += 1
         card.sent_hash = text_hash(text)
-
-    def edit_message(self, message_id: str, text: str) -> None:
-        """One-off edit of a message the Notifier does not track (merged Fail-Open messages)."""
-        self.telegram.edit(self.chat_id, message_id, text)
-        self.edits += 1
 
     def flush(self, conn_factory=None, force: bool = False) -> int:
         """Send every coalesced edit that is due. Returns how many were sent.

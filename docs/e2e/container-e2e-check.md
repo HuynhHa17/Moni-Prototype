@@ -88,12 +88,9 @@ sudo docker compose --env-file .env -f workload/compose.yaml ps nginx
 ```
 
 Trên VM1, xác nhận `container_last_seen` mới xuất hiện, alert hết firing và
-Alertmanager gửi resolved cùng episode. Xem lịch sử:
-
-```bash
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
-  python history.py episodes --limit 10
-```
+Alertmanager gửi resolved cùng episode. Xem lịch sử bằng cách mở dashboard
+**Sự cố gốc và vùng ảnh hưởng** (`/d/moni-incidents/`), xuất CSV bằng
+**Inspect → Data**.
 
 ## TC-CTN-RESTART — Recreate nhanh không đổi đối tượng alert
 
