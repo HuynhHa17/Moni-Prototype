@@ -55,10 +55,10 @@ services:
       retries: 3
 
   # DC-01/DC-05: simulated Data Center (2 UPS, rack sensor and switch over SNMP;
-  # 2 PDU + 1 server with GPU over Redfish). Faults are flipped with dc-sim/simctl.
+  # 2 PDU + 1 server with GPU over Redfish). Faults are flipped with workload/dc-sim/simctl.
   #   docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
   dc-sim:
-    build: ../dc-sim
+    build: ./dc-sim
     image: moni-dc-sim:local
     profiles: ["sim"]
     restart: unless-stopped
@@ -72,7 +72,7 @@ services:
       - "8002:8002"       # pdu-b  Redfish
       - "8003:8003"       # dc01-srv01 Redfish (BMC)
     volumes:
-      - ../dc-sim/state:/app/state:ro
+      - ./dc-sim/state:/app/state:ro
 
   memory-test:
     image: python:3.13-alpine

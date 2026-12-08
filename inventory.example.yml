@@ -50,7 +50,7 @@ hosts:
 
 
 # Dependency topology for the Correlation Engine (spec v12, section 5.1;
-# docs/correlation-design-v12.md). Optional: without this block render_targets.py
+# docs/designs/correlation-design-v12.md). Optional: without this block render_targets.py
 # behaves exactly as before. With it, the DAG is checked for cycles and written
 # to .runtime/dag.json with its dag_version.
 #

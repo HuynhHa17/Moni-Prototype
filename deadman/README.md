@@ -10,7 +10,7 @@ Thay cho Cloud Sentinel cũ (bảng quyết định 9 dòng, 2 đường nhịp 
 ## Kiểm thử
 
 ```bash
-python3 -m unittest discover -s deadman -v
+python3 -m unittest discover -s deadman/tests -v
 ```
 
 ## Triển khai trên EC2 (`systemd` và `Caddy` HTTPS)

@@ -191,13 +191,13 @@ không còn cách nào biết máy Cloud sống hay chết.
 A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến tủ
 `rack-01-env` (ENTITY-SENSOR-MIB, UDP `1163`) và switch `sw-01` (IF-MIB, UDP
 `1164`); PDU và BMC máy chủ (kèm NIC và GPU0) trả lời Redfish thật (TCP
-`8001`/`8002`/`8003`). Lỗi được gạt bằng `dc-sim/simctl` trên host `VM2`.
+`8001`/`8002`/`8003`). Lỗi được gạt bằng `workload/dc-sim/simctl` trên host `VM2`.
 `snmp-exporter` luôn chạy trên VM1 vì cũng dùng cho `snmpd` thật.
 
 1. **VM2:** bật container (profile `sim`) và mở tường lửa cho `VM1`:
    ```bash
    sudo docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
-   python3 dc-sim/simctl status
+   python3 workload/dc-sim/simctl status
    # nếu bật ufw (thay <IP_VM1>):
    sudo ufw allow from <IP_VM1> to any port 1161:1164 proto udp
    sudo ufw allow from <IP_VM1> to any port 8001:8003 proto tcp
@@ -222,19 +222,19 @@ Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
 
 | Lệnh | Mong đợi trên Telegram (sau ~1 phút) |
 |---|---|
-| `dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
-| `dc-sim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
-| `dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không mở sự cố mới (ENG-09) |
-| `dc-sim/simctl delay 60` rồi `dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
-| `dc-sim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
-| `dc-sim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
-| `dc-sim/simctl temp 38` / `humidity 85` | thẻ "Bất thường" RackTempHigh / RackHumidityOutOfRange tại `rack-01-env` |
-| `dc-sim/simctl gpu-hot` / `gpu-ecc 3` | thẻ "Bất thường" GpuOverheat / GpuEccErrors tại `dc01-srv01` |
-| `dc-sim/simctl normal --couple-start podinfo` | mọi thẻ chuyển ✅ RESOLVED |
+| `workload/dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
+| `workload/dc-sim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
+| `workload/dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không mở sự cố mới (ENG-09) |
+| `workload/dc-sim/simctl delay 60` rồi `workload/dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
+| `workload/dc-sim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
+| `workload/dc-sim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
+| `workload/dc-sim/simctl temp 38` / `humidity 85` | thẻ "Bất thường" RackTempHigh / RackHumidityOutOfRange tại `rack-01-env` |
+| `workload/dc-sim/simctl gpu-hot` / `gpu-ecc 3` | thẻ "Bất thường" GpuOverheat / GpuEccErrors tại `dc01-srv01` |
+| `workload/dc-sim/simctl normal --couple-start podinfo` | mọi thẻ chuyển ✅ RESOLVED |
 
 `--couple-stop`/`--couple-start` gọi `docker compose stop/start` (tự thêm
 `sudo` nếu user không có quyền Docker). Trạng thái lưu ở
-`dc-sim/state/state.json` (gitignored); xóa file này = về bình thường.
+`workload/dc-sim/state/state.json` (gitignored); xóa file này = về bình thường.
 
 ---
 
@@ -342,7 +342,8 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres 
 ```bash
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s monitoring/webhook/tests -v
-python3 -m unittest discover -s deadman -v
+python3 -m unittest discover -s deadman/tests -v
+python3 -m unittest discover -s workload/dc-sim/tests -v
 ```
 
 Các truy vấn SQL của dashboard Sự cố chạy thật trên PostgreSQL khi có

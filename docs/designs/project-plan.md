@@ -1,6 +1,6 @@
 # Kế Hoạch Triển Khai Nâng Cấp Hệ Thống `Moni-Prototype` (Đã Cập Nhật Sau `CLN-01 → CLN-07`)
 
-> **Trạng thái hiện tại (09/12/2026):** Các chặng **Giai đoạn 0, PR 1, PR 2a, PR 2b, PR 3, PR 4** và toàn bộ đợt tinh gọn **`CLN-01 → CLN-07` ([ADR-06](architecture-decision.md))** đã hoàn thành. Các thành phần trùng lặp với Prometheus, Alertmanager và Grafana đã được trả về cho công cụ gốc; danh sách file dưới đây phản ánh đúng các module đang tồn tại trong kho mã. Chặng tiếp theo sau `CLN-07` là bộ đo tự động, `HOST-01` (số liệu lớp vật lý thật từ laptop) và `CLD-AWS` (CloudWatch).
+> **Trạng thái hiện tại (09/12/2026):** Các chặng **Giai đoạn 0, PR 1, PR 2a, PR 2b, PR 3, PR 4** và toàn bộ đợt tinh gọn **`CLN-01 → CLN-07` ([ADR-06](../architecture-decision.md))** đã hoàn thành. Các thành phần trùng lặp với Prometheus, Alertmanager và Grafana đã được trả về cho công cụ gốc; danh sách file dưới đây phản ánh đúng các module đang tồn tại trong kho mã. Chặng tiếp theo sau `CLN-07` là bộ đo tự động, `HOST-01` (số liệu lớp vật lý thật từ laptop) và `CLD-AWS` (CloudWatch).
 
 ---
 
@@ -8,11 +8,11 @@
 
 | Chặng | Nội dung chính (sau tinh gọn ADR-06) | Trạng thái |
 | :--- | :--- | :---: |
-| **Giai đoạn 0** | Merge `HST-01`, đưa đặc tả `v12` vào `docs/correlation-design-v12.md` & `ADR-05` | Đã xong |
+| **Giai đoạn 0** | Merge `HST-01`, đưa đặc tả `v12` vào `docs/designs/correlation-design-v12.md` & `ADR-05` | Đã xong |
 | **PR 1** | Lõi đồ thị `monitoring/webhook/core/dag.py` + `monitoring/webhook/core/correlator.py` (`evaluate`, `attribute`, `format_ttl`) + 3 property tests | Đã xong |
 | **PR 2a** | Nền tảng Engine: `monitoring/webhook/core/clock.py`, schema DB (`incidents`, `incident_episodes`, `dag_snapshots`, `notifications`), `monitoring/webhook/core/watermark.py` | Đã xong |
 | **PR 2b** | Đầu ra & Chịu lỗi: `monitoring/webhook/delivery/notifier.py` (`editMessageText` + `429`), `monitoring/webhook/storage/reconciler.py`, `monitoring/alertmanager/alertmanager.yml` & PromQL rules (`keep_firing_for`, `ttl_seconds`, `EngineFailOpenRelay`) | Đã xong |
-| **PR 3** | Mô phỏng Data Center (`dc-sim/` dưới `--profile sim`, `inventory.sim.example.yml`) & dashboard Grafana `monitoring/grafana/dashboards/incidents.json` | Đã xong |
+| **PR 3** | Mô phỏng Data Center (`workload/dc-sim/` dưới `--profile sim`, `inventory.sim.example.yml`) & dashboard Grafana `monitoring/grafana/dashboards/incidents.json` | Đã xong |
 | **PR 4** | Công tắc người chết ngoài miền lỗi `deadman/deadman.py` trên EC2 (`CLN-03`) & suy luận `observed_via: vpn-tunnel` → `UNKNOWN` | Đã xong |
 | **CLN-01 → 07** | Trả chống nhấp nháy, Fail-Open, tính TTL, công tắc người chết và tra cứu lịch sử về Prometheus / Alertmanager / Grafana; tách `sim` profile; cập nhật kiến trúc | Đã xong |
 | **Bước kế tiếp** | Bộ đo tự động đối chứng với Alertmanager thuần, `HOST-01` (laptop điện / pin / GPU / VM) và `CLD-AWS` (CloudWatch) | Kế tiếp |
@@ -57,10 +57,10 @@ flowchart LR
 
 ### PR 3 — Mô Phỏng Data Center (`--profile sim`) & Dashboard Sự Cố Grafana
 
-- `dc-sim/` (`workload/compose.yaml`, `monitoring/compose.yaml` với `profiles: ["sim"]`, `CLN-06`): Mô phỏng chuỗi nguồn `mains → ups → pdu → dc01-srv01`, switch và cảm biến tủ rack qua giao thức **SNMP UDP** và **DMTF Redfish HTTP**, đi kèm rule `monitoring/prometheus/rules/dc.yml` và test `monitoring/prometheus/tests/dc.test.yml`.
+- `workload/dc-sim/` (`workload/compose.yaml`, `monitoring/compose.yaml` với `profiles: ["sim"]`, `CLN-06`): Mô phỏng chuỗi nguồn `mains → ups → pdu → dc01-srv01`, switch và cảm biến tủ rack qua giao thức **SNMP UDP** và **DMTF Redfish HTTP**, đi kèm rule `monitoring/prometheus/rules/dc.yml` và test `monitoring/prometheus/tests/dc.test.yml`.
 - `monitoring/grafana/dashboards/incidents.json` & `tests/test_dashboard.py`: Dashboard **Sự cố gốc và vùng ảnh hưởng** đọc trực tiếp PostgreSQL 16 và hỗ trợ xuất CSV qua *Inspect → Data* (`CLN-05`).
 
 ### PR 4 — Công Tắc Người Chết `deadman` Trên EC2 & Nhánh Cloud
 
-- `deadman/deadman.py`, `deadman/moni-deadman.service`, `deadman/deadman.env.example`, `deadman/test_deadman.py` & `deadman/README.md`: Dịch vụ nhận `POST /ping` có Bearer token trên EC2 ngoài miền lỗi phòng lab; quá 3 phút mất nhịp `Watchdog` thì gửi cảnh báo Telegram và báo phục hồi khi có nhịp trở lại (`CLN-03`).
+- `deadman/deadman.py`, `deadman/moni-deadman.service`, `deadman/deadman.env.example`, `deadman/tests/test_deadman.py` & `deadman/README.md`: Dịch vụ nhận `POST /ping` có Bearer token trên EC2 ngoài miền lỗi phòng lab; quá 3 phút mất nhịp `Watchdog` thì gửi cảnh báo Telegram và báo phục hồi khi có nhịp trở lại (`CLN-03`).
 - `monitoring/prometheus/rules/cloud.yml` & `monitoring/prometheus/tests/cloud.test.yml`: Rule `VpnTunnelDown` kết hợp cạnh `observed_via: vpn-tunnel` trong DAG để mọi mục tiêu phía sau đường hầm đang đứt được suy luận thành `UNKNOWN`, không báo giả `DOWN`.

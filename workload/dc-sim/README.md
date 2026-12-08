@@ -1,7 +1,7 @@
 # dc-sim — Data Center giả lập (DC-01)
 
 Chạy trên VM2 trong `workload/compose.yaml` (profile `sim`, dữ liệu mô phỏng). Hướng dẫn triển
-khai và kịch bản lỗi: [docs/setup.md mục 4.3](../docs/setup.md).
+khai và kịch bản lỗi: [docs/setup.md mục 4.3](../../docs/setup.md).
 
 | Thiết bị | Giao thức | Cổng VM2 | Node DAG |
 |---|---|---|---|
@@ -22,4 +22,4 @@ khai và kịch bản lỗi: [docs/setup.md mục 4.3](../docs/setup.md).
 - BMC/card mạng của PDU coi như có nguồn standby riêng: khi thiết bị mất điện
   chúng vẫn trả lời và **báo** mất điện (không biến mất).
 
-Kiểm thử: `python -m unittest discover -s dc-sim/tests -v`.
+Kiểm thử: `python -m unittest discover -s workload/dc-sim/tests -v`.

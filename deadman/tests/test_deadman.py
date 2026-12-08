@@ -16,7 +16,7 @@ class DeadmanTests(unittest.TestCase):
             pathlib.Path(tmp, name).write_text("x\n", encoding="utf-8")
         os.environ.update(DEADMAN_TOKEN_FILE=f"{tmp}/token", TELEGRAM_BOT_TOKEN_FILE=f"{tmp}/bot",
                           TELEGRAM_CHAT_ID="-1", DEADMAN_SILENCE="180")
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
         cls.dm = importlib.import_module("deadman")
 
     def setUp(self):

@@ -48,7 +48,7 @@ Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đ
 
 ## Chiến lược cảnh báo nhiều tầng
 
-Kiến trúc chi tiết, phân vai công cụ và lý do phân tách miền lỗi nằm ở [docs/architecture.md](docs/architecture.md), quyết định kiến trúc tại [docs/architecture-decision.md](docs/architecture-decision.md) và đặc tả thuật toán tương quan tại [docs/correlation-design-v12.md](docs/correlation-design-v12.md).
+Kiến trúc chi tiết, phân vai công cụ và lý do phân tách miền lỗi nằm ở [docs/architecture.md](docs/architecture.md), quyết định kiến trúc tại [docs/architecture-decision.md](docs/architecture-decision.md) và đặc tả thuật toán tương quan tại [docs/designs/correlation-design-v12.md](docs/designs/correlation-design-v12.md).
 
 Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng dẫn xử lý tương ứng tại [docs/alerts.md](docs/alerts.md):
 
@@ -81,11 +81,16 @@ Moni-Prototype/
 │       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
 │       └── tests/               # Bộ unit tests & property tests của Engine (7 file test)
 ├── deadman/                     # [Miền 3 — EC2] Công tắc người chết (~90 dòng Python): nhận Watchdog, báo khi VM1 im lặng
-├── workload/                    # [Miền 2 — VM2] Workload thật (Nginx, Podinfo, cAdvisor, Node Exporter)
-├── dc-sim/                      # [Profile sim] Bộ mô phỏng chuỗi nguồn/tủ rack DC qua SNMP & Redfish (--profile sim)
+│   ├── deadman.py               # HTTP server /ping & /healthz (stdlib) + systemd service
+│   └── tests/                   # Unit tests cho deadman
+├── workload/                    # [Miền 2 — VM2] Workload thật & bộ mô phỏng DC
+│   ├── compose.yaml
+│   ├── nginx/                   # Cấu hình reverse proxy sang podinfo
+│   ├── scripts/                 # Công cụ gây tải thử nghiệm an toàn (CPU, RAM container, loopback disk)
+│   └── dc-sim/                  # [Profile sim] Mô phỏng chuỗi nguồn/tủ rack DC qua SNMP & Redfish (--profile sim)
 ├── scripts/                     # Trình biên dịch targets/DAG (render_targets.py) & tạo tải HTTP (http_load.py)
 ├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards
-└── docs/                        # Kiến trúc (architecture.md), ADR, danh mục cảnh báo (alerts.md), designs/ & e2e/
+└── docs/                        # 5 tài liệu cốt lõi (architecture, ADR, alerts, setup, requirements), designs/ & e2e/
 ```
 
 ---
@@ -180,8 +185,8 @@ sudo bash workload/scripts/disktest.sh clean
 # Python unit tests (inventory, topology/DAG, alert runbooks, dashboard, Engine, deadman, dc-sim)
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s monitoring/webhook/tests -v
-python3 -m unittest discover -s deadman -v
-python3 -m unittest discover -s dc-sim/tests -v
+python3 -m unittest discover -s deadman/tests -v
+python3 -m unittest discover -s workload/dc-sim/tests -v
 
 # Kiểm thử cú pháp và kịch bản PromQL bằng promtool
 docker run --rm --entrypoint sh \
