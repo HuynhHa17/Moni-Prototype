@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import pathlib
 import sqlite3
@@ -8,9 +9,8 @@ import time
 from dataclasses import dataclass, field
 
 from core.clock import RealClock, format_time, parse_time
-from core.correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate
+from core.correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate, format_ttl
 from core.dag import Dag, load_json as load_dag_json
-from core.ttl_forecaster import TtlForecaster, format_ttl
 from core.watermark import (
     DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
 )
@@ -32,7 +32,8 @@ log = logging.getLogger("webhook")
 #   1. Ingest       -> episodes / events
 #   2. Correlator   -> evaluate / attribute, incidents,
 #                      incident_episodes
-#   3. TTL          -> Prometheus; a failure only gives "TTL = ?"
+#   3. TTL          -> annotation ttl_seconds of the buffering alert (CLN-04);
+#                      missing or not a number gives "TTL = ?"
 #   4. Notifier     -> Telegram, sent at once, then edited in place
 #
 # CLN-01: no flap step. Prometheus' keep_firing_for holds a flapping alert
@@ -172,9 +173,37 @@ def _alert_name(ep: dict) -> str:
     return f"{ep['alertname']}@{where}" if where else ep["alertname"]
 
 
+
+TTL_ANNOTATION = "ttl_seconds"
+
+
+def _ttl_of(episodes: list, now: float) -> tuple:
+    """(seconds left, has_annotation) of a buffering node (CLN-04).
+
+    Prometheus puts the reserve in the alert's ``ttl_seconds`` annotation;
+    Alertmanager resends it only every repeat_interval, so the time since the
+    payload was received is taken off. Missing or not a number: None (TTL = ?).
+    """
+    left, seen = [], False
+    for ep in episodes:
+        if (ep["labels"].get(STATE_LABEL) or "").lower() != "buffering":
+            continue
+        raw = (ep.get("annotations") or {}).get(TTL_ANNOTATION)
+        if raw is None:
+            continue
+        seen = True
+        try:
+            value = float(str(raw).strip())
+            received = parse_time(ep.get("last_received_at") or ep["starts_at"])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            left.append(max(0.0, value - max(0.0, now - received)))
+    return (min(left) if left else None), seen
+
 class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None,
-                 forecaster=None, watermarks=None,
+                 watermarks=None,
                  metrics=None, recovery_grace=RECOVERY_GRACE,
                  active_sources=None, buffering_hold=BUFFERING_HOLD):
         self.db_target = db_target
@@ -182,7 +211,6 @@ class Engine:
         self.dag = dag or _empty_dag()
         telegram = RateLimitedTelegram(LogOnlyTelegram(), self.clock)
         self.notifier = notifier or Notifier(telegram, "local", self.clock)
-        self.forecaster = forecaster or TtlForecaster()
         lags = dict(DEFAULT_LAGS)
         for node in self.dag.nodes.values():
             lags.setdefault(source_of(node), DEFAULT_LAGS[PROMETHEUS])
@@ -207,6 +235,7 @@ class Engine:
         self._hydrated = False
         self._last_watchdog_at: float | None = None
         self._obs: dict = {}
+        self._ttl: dict = {}     # buffering node -> (seconds left or None, has ttl_seconds)
         self._try_hydrate()
 
     # -- configuration -----------------------------------------------------------
@@ -241,7 +270,7 @@ class Engine:
             log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
         log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
-                     forecaster=TtlForecaster(prometheus), metrics=metrics,
+                     metrics=metrics,
                      active_sources=active & set(DEFAULT_LAGS))
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
@@ -595,6 +624,8 @@ class Engine:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
         obs = {node: self._observe(eps) for node, eps in by_node.items()}
+        self._ttl = {node: _ttl_of(eps, now) for node, eps in by_node.items()
+                     if isinstance(obs[node], Buffering)}
         # CLN-03: a node seen only through an observation channel (cloud-workload
         # observed_via vpn-tunnel) is blind, never DOWN, while that channel is DOWN.
         for src, child in self.dag.observations:
@@ -808,21 +839,21 @@ class Engine:
             view.simulated = simulated
         return list(views.values()), created
 
-    # -- 3. TTL Forecaster -----------------------------------------------------------------
+    # -- 3. TTL -----------------------------------------------------------------------------
 
     def _forecast(self, views) -> None:
-        """Fill TTLs of AT_RISK nodes. Never raises."""
+        """Fill TTLs of AT_RISK nodes from the buffering alerts' ttl_seconds. Never raises."""
         try:
             buffering = [n for n, s in self._obs.items() if isinstance(s, Buffering)]
             if not buffering:
                 return
             ttl_obs = dict(self._obs)
+            reported = set()
             for node in buffering:
-                try:
-                    ttl_obs[node] = Buffering(self.forecaster.ttl_for(self.dag.nodes[node]))
-                except Exception as exc:
-                    log.warning("TTL của %s lỗi, báo TTL = ?: %s", node, exc)
-                    ttl_obs[node] = Buffering(None)
+                ttl, has_annotation = self._ttl.get(node, (None, False))
+                ttl_obs[node] = Buffering(ttl)
+                if has_annotation:
+                    reported.add(node)
             verdicts = evaluate(self.dag, ttl_obs)
             for view in views:
                 if view.status != "open":
@@ -830,10 +861,10 @@ class Engine:
                 at_risk = view.blast_radius.get("at_risk", [])
                 view.ttl = {n: format_ttl(verdicts[n].ttl) for n in at_risk}
                 view.ttl_seconds = {n: verdicts[n].ttl for n in at_risk}
-                if view.root_node in buffering and self.dag.nodes[view.root_node].ttl_query:
+                if view.root_node in reported:
                     view.root_ttl = format_ttl(ttl_obs[view.root_node].ttl)
         except Exception as exc:
-            log.warning("TTL Forecaster bỏ qua vòng này (TTL = ?): %s", exc)
+            log.warning("TTL bỏ qua vòng này (TTL = ?): %s", exc)
 
     def _store_ttl(self, conn, views, now) -> None:
         """Keep the latest AT_RISK TTLs in blast_radius_json (key at_risk_ttl,

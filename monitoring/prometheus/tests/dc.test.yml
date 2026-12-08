@@ -56,10 +56,11 @@ tests:
         host: ups-a
       exp_annotations:
         summary: UPS ups-a mất điện lưới, đang chạy pin
-        description: upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; Engine tính TTL từ ups_battery_runtime_seconds để báo nhóm AT_RISK.
+        description: upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; số giây pin còn lại nằm trong annotation ttl_seconds để Engine báo TTL cho nhóm AT_RISK.
         action: Xác nhận mất điện lưới ở nhánh này; chuẩn bị chuyển tải hoặc tắt có kiểm soát trước khi hết thời gian pin.
         dashboard: /d/moni-overview/
         runbook: docs/alerts.md#upsonbattery
+        ttl_seconds: '600'
   - eval_time: 2m
     alertname: UpsBatteryLow
     exp_alerts:
@@ -75,6 +76,7 @@ tests:
         action: Tắt có kiểm soát tải phía sau UPS hoặc chuyển sang nhánh nguồn còn lại ngay.
         dashboard: /d/moni-overview/
         runbook: docs/alerts.md#upsbatterylow
+        ttl_seconds: '600'
   - eval_time: 1m
     alertname: UpsOutputLost
     exp_alerts:

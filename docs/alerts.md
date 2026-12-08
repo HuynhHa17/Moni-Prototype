@@ -404,9 +404,12 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 - **Quan sát:** `upsOutputSource = battery` liên tục 30 giây: mất điện lưới
   nhưng thiết bị phía sau vẫn có điện.
-- **Engine:** `moni_state=buffering`; TTL đọc từ
+- **Engine:** `moni_state=buffering`; Prometheus tính số giây pin còn lại từ
   `ups_battery_runtime_seconds{ups="<node>"}` (bản ghi trong `rules/dc.yml`,
-  `upsEstimatedMinutesRemaining × 60`) để báo nhóm `AT_RISK` kèm thời gian còn lại.
+  `upsEstimatedMinutesRemaining × 60`) và gắn vào annotation `ttl_seconds`.
+  Engine đọc `TTL = ttl_seconds − (now − last_received_at)` để báo nhóm
+  `AT_RISK` kèm thời gian còn lại (thiếu hoặc không phải số thì `TTL = ?`, node
+  vẫn `AT_RISK` — CLN-04).
 - **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
 - **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
   pin cạn.

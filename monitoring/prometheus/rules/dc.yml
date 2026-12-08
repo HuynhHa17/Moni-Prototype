@@ -4,7 +4,8 @@ groups:
   # Correlation Engine roots each alert at the device and walks the DAG.
   - name: dc_power
     rules:
-      # TTL source of the ups-* nodes (inventory ttl_query). UPS-MIB gives minutes.
+      # Battery reserve of each UPS in seconds (UPS-MIB gives minutes). CLN-04:
+      # buffering alerts copy it into their ttl_seconds annotation for the Engine.
       - record: ups_battery_runtime_seconds
         expr: label_replace(ups_estimated_minutes_remaining{job="snmp"} * 60, "ups", "$1", "host", "(.+)")
 
@@ -58,10 +59,12 @@ groups:
           moni_state: buffering
         annotations:
           summary: "UPS {{ $labels.host }} mất điện lưới, đang chạy pin"
-          description: "upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; Engine tính TTL từ ups_battery_runtime_seconds để báo nhóm AT_RISK."
+          description: "upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; số giây pin còn lại nằm trong annotation ttl_seconds để Engine báo TTL cho nhóm AT_RISK."
           action: "Xác nhận mất điện lưới ở nhánh này; chuẩn bị chuyển tải hoặc tắt có kiểm soát trước khi hết thời gian pin."
           dashboard: "/d/moni-overview/"
           runbook: "docs/alerts.md#upsonbattery"
+          # CLN-04: seconds of battery left; empty when unknown (Engine shows TTL = ?).
+          ttl_seconds: '{{ with query (printf "ups_battery_runtime_seconds{ups=%q}" $labels.host) }}{{ . | first | value | printf "%.0f" }}{{ end }}'
 
       - alert: UpsBatteryLow
         expr: ups_battery_status{job="snmp"} == 3
@@ -75,6 +78,7 @@ groups:
           action: "Tắt có kiểm soát tải phía sau UPS hoặc chuyển sang nhánh nguồn còn lại ngay."
           dashboard: "/d/moni-overview/"
           runbook: "docs/alerts.md#upsbatterylow"
+          ttl_seconds: '{{ with query (printf "ups_battery_runtime_seconds{ups=%q}" $labels.host) }}{{ . | first | value | printf "%.0f" }}{{ end }}'
 
       - alert: PduNoOutput
         expr: |
