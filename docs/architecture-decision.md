@@ -1,8 +1,9 @@
 # Quyết định kiến trúc
 
-Cập nhật ngày 06/12/2026 (thêm ADR-05). Quyết định thiết kế không đồng nghĩa
+Cập nhật ngày 09/12/2026 (thêm ADR-06). Quyết định thiết kế không đồng nghĩa
 đã triển khai trên VM; bằng chứng chạy thật nằm ở docs/acceptance-tests.md và
-các file `docs/e2e/*-e2e-check.md`.
+các file `docs/e2e/` (`container-e2e-check.md`, `container-memory-e2e-check.md`,
+`cpu-e2e-check.md`, `disk-e2e-check.md`, `history-e2e-check.md`).
 
 ## ADR-01 — Hai VM cá nhân, ba VM tích hợp ở M3
 
@@ -65,8 +66,9 @@ mở rộng lên hạ tầng doanh nghiệp, nhóm chốt 6 quyết định bổ
    nội bộ trong Docker network VM1 cho `webhook` (`WEBHOOK_DSN`) và Grafana
    native PostgreSQL datasource (`postgres-history`), bỏ giới hạn khóa file của
    SQLite. Giữ nguyên schema `episodes`/`events` (khóa `fingerprint + starts_at`),
-   CLI `history.py` hỗ trợ cả `--dsn` và `--db`, và giữ backend SQLite nhẹ cho
-   unit test cục bộ không cần dịch vụ ngoài.
+   tra cứu sự cố và xuất CSV qua dashboard **Sự cố gốc và vùng ảnh hưởng**
+   (`Inspect → Data`, thay CLI xuất CSV cũ ở CLN-05), và giữ backend SQLite nhẹ
+   cho unit test cục bộ không cần dịch vụ ngoài.
 3. **ADR-04.3 — Tách Pha A (2 VM lõi) → Pha B (VM Cloud & DC giả lập):** Hoàn
    thiện trọn vẹn toàn bộ lớp lõi trên 2 VM cục bộ (nền, `podinfo` + SLO burn
    rate, Container, Dự báo Disk 4-guard, Alertmanager Telegram + Inhibition +
@@ -111,9 +113,10 @@ triển khai gồm Giai đoạn 0 và các PR 1, 2a, 2b, 3, 4, 5. ADR này ghi c
    `engine`) × 2 đường (`tailscale`, `public`) lên Sentinel, cộng probe VM2 qua
    VPN; bảng suy luận 9 dòng. Thay dịch vụ nhận heartbeat đơn kênh của ADR-04.3.
    Rule `EngineDown`, `EngineLagging`, `EngineFailOpen` đi thẳng
-   `telegram-direct`. Khi PostgreSQL lỗi, Engine chuyển sang Fail-Open (ghi
-   `failopen.wal` kèm `message_id`) nhưng vẫn relay Watchdog và cập nhật
-   `engine_last_processed_timestamp_seconds`.
+   `telegram-direct`. Khi PostgreSQL lỗi, Engine chuyển sang chế độ dự phòng
+   ghi WAL cục bộ kèm `message_id` nhưng vẫn relay Watchdog và cập nhật
+   `engine_last_processed_timestamp_seconds` *(cơ chế Sentinel và Fail-Open WAL
+   này sau đó được tinh gọn ở ADR-06)*.
 6. **ADR-05.6 — Lược đồ lịch sử mở rộng:** giữ nguyên `episodes`/`events`
    (ADR-04.2); thêm `dag_snapshots`, `incidents`, `notifications` và bảng nối
    nhiều–nhiều `incident_episodes(incident_id, episode_id, role)` để một
@@ -129,3 +132,20 @@ Các điểm bổ sung khi triển khai, chưa có trong đặc tả v12:
   `absent(...)` và dùng đúng tên job đang có trong `prometheus.yml`.
 - Nhịp tim `stage=engine` trên đường `public` phải gửi kèm Bearer token như
   Alertmanager, nếu không Sentinel sẽ luôn thấy `engine-public` mất nhịp.
+
+## ADR-06 — Trả grouping / Fail-Open / chống nhấp nháy về Prometheus + Alertmanager (09/12/2026, CLN-01 → CLN-07)
+
+Căn cứ góp ý mentor VNPT (11/11 và 24/11: *"tránh trùng lặp với các chức năng sẵn có của Prometheus, Grafana và Alertmanager"*, *"làm rõ những nội dung nhóm sẽ nghiên cứu và phát triển"*) và góp ý đàn anh (webhook/CSDL làm ở mức vừa đủ, tách bạch dữ liệu mô phỏng), nhóm thực hiện đợt tinh gọn `CLN-01 → CLN-07`:
+
+1. **Nguyên tắc phân vai:** Việc gì Prometheus, Alertmanager hoặc Grafana làm được bằng cấu hình chuẩn thì trả về cho chúng; Engine (`monitoring/webhook`, giảm còn ~3.540 dòng Python / 14 module, riêng `engine.py` 952 dòng) chỉ giữ 4 phần không công cụ sẵn có nào làm được: **DAG + suy luận nhân quả (`IMPACTED` / `DEGRADED` / `AT_RISK` / `UNKNOWN`) + Watermark theo nhánh sự cố + bảng `incidents` + thẻ Telegram tự sửa tại chỗ (`editMessageText`)**.
+2. **Các thành phần đã chuyển giao hoặc tách khỏi luồng chính:**
+   - **CLN-06 (Mô phỏng DC ra profile `sim`):** `dc-sim` và `redfish-exporter` chỉ chạy khi bật `--profile sim` cùng `inventory.sim.example.yml`; mọi node giả gắn `simulated: true` và hiện hậu tố `(mô phỏng)` trên thẻ Telegram. Luồng mặc định (`inventory.example.yml`) chỉ giám sát hạ tầng thật.
+   - **CLN-03 (Bỏ Sentinel & Azure, chuyển sang công tắc người chết chuẩn):** Xoá dịch vụ Sentinel, client Sentinel trong Engine và cấu hình Azure chết; thay bằng Alertmanager gửi `Watchdog` thẳng ra `deadman/deadman.py` trên EC2 (`POST /ping`, quá 3 phút mất nhịp thì báo Telegram). Khi `VpnTunnelDown` firing, node có `observed_via: vpn-tunnel` suy ra `UNKNOWN`, không bao giờ suy ra `DOWN`.
+   - **CLN-02 (Fail-Open bằng rule Prometheus thay cho code Python + WAL):** Xoá toàn bộ nhánh Fail-Open ghi/phát lại WAL trong Engine; thay bằng rule `EngineFailOpenRelay` trên chuỗi `ALERTS` của Prometheus kết hợp route `telegram-direct` của Alertmanager. Lỗi CSDL trong một batch khi Engine còn sống trả HTTP 500 để Alertmanager tự gửi lại.
+   - **CLN-01 (Chống nhấp nháy bằng `keep_firing_for`):** Xoá bộ đếm nhấp nháy và cờ `[FLAPPING]` trong Engine; đặt `keep_firing_for: 1m` cho các rule lỗi cứng/mất thu thập và `5m` cho `HostHighCpu` cùng các rule `*Anomaly` trên Prometheus.
+   - **CLN-04 (Tính TTL ngay trong rule Prometheus):** Xoá module gọi HTTP API Prometheus từ Engine để hỏi TTL; các rule `moni_state: buffering` (`UpsOnBattery`, `UpsBatteryLow`) gắn sẵn annotation `ttl_seconds`, Engine đọc từ payload và trừ lùi thời gian đã trôi.
+   - **CLN-05 (Bỏ CLI tra cứu lịch sử riêng):** Xoá CLI đọc/xuất CSV trong container webhook; người trực xem lịch sử sự cố, vùng ảnh hưởng, cảnh báo thành phần và xuất CSV qua *Inspect → Data* ngay trên dashboard Grafana **Sự cố gốc và vùng ảnh hưởng** (`/d/moni-incidents/`).
+3. **Các đánh đổi kỹ thuật được ghi nhận rõ:**
+   - **Đánh đổi của CLN-01 (`keep_firing_for`):** Thời điểm cảnh báo resolve và báo phục hồi trên thẻ Telegram trễ thêm đúng bằng `keep_firing_for` (`1m` hoặc `5m`). Khi đo KPI *"thời gian ghi nhận phục hồi"*, bộ đo phải trừ khoảng giữ `keep_firing_for` này.
+   - **Đánh đổi của CLN-02 (`EngineFailOpenRelay`):** Khi Engine chết, người trực nhận tin thô `[FAIL-OPEN]` gom mỗi phút một tin qua `telegram-direct` (chưa tương quan gốc). Khi Engine sống lại, Alertmanager gửi lại cảnh báo theo `repeat_interval` (`5m`) và Engine tạo thẻ sự cố mới; tin thô `[FAIL-OPEN]` đã gửi trước đó **không** được sửa tại chỗ thành thẻ sự cố nữa. Đánh đổi này chấp nhận được vì đây là đường dự phòng hiếm khi chạy, đổi lại loại bỏ hoàn toàn rủi ro ghi đĩa `fsync`, phát lại WAL và bộ chống trùng trong RAM.
+   - **Đánh đổi của CLN-04 (`ttl_seconds` trong annotation):** Con số dự phòng từ Prometheus chỉ được cập nhật lại mỗi khi Alertmanager gửi mới hoặc gửi lặp (`repeat_interval: 5m`); khoảng giữa hai lần gửi, Engine đếm lùi tuyến tính `TTL = ttl_seconds − (now − last_received_at)`. Nếu tốc độ xả pin thay đổi giữa chu kỳ, giá trị mới sẽ cập nhật ở lần gửi lặp kế tiếp (hoặc ngay khi `UpsBatteryLow` kích hoạt). Khi annotation thiếu hoặc không phải số, Engine hiển thị `TTL = ?` nhưng node phụ thuộc vẫn giữ nguyên mức `AT_RISK`.

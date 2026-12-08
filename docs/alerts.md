@@ -76,10 +76,11 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## Cách đọc một cảnh báo
 
-- **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Webhook lưu
-  riêng **thời gian nhận**. Xem bằng
-  `docker compose exec webhook python history.py --db /data/history.db episodes`
-  (hiển thị UTC+7; xuất CSV giữ UTC).
+- **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Engine lưu
+  riêng **thời gian nhận** trong PostgreSQL. Tra cứu bằng cách mở dashboard
+  **Sự cố gốc và vùng ảnh hưởng** (`/d/moni-incidents/`), xuất CSV bằng
+  **Inspect → Data** (lịch sử từng alert lẻ cũng có sẵn trong chuỗi `ALERTS`
+  của Prometheus).
 - `dashboard` là đường dẫn tương đối của Grafana: ghép sau địa chỉ Grafana của
   lab, ví dụ `http://<VM1>:3000` + `/d/moni-vm2/?var-host=workload-vm2`. Không
   ghi cố định IP vào cảnh báo.
@@ -349,8 +350,8 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** các alert này độc lập với nhau. Chúng chưa được tương
   quan nên không có gốc chung và không có vùng ảnh hưởng.
 - **Hết cảnh báo:** khi webhook được thu thập lại, hoặc khi alert gốc hết.
-- **Đánh đổi (CLN-02):** thay cho `failopen.py` + `failopen.wal`. Khi Engine
-  chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
+- **Đánh đổi (CLN-02):** thay cho cơ chế Fail-Open ghi WAL cục bộ trong Engine
+  trước đây. Khi Engine chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
   Alertmanager gửi lại theo `repeat_interval` (5 phút) và Engine tạo thẻ sự cố
   mới; tin thô **không** được sửa thành thẻ nữa. Lỗi CSDL khi Engine vẫn sống
   thì `/alerts` trả HTTP 500 (không gửi gì), Alertmanager tự gửi lại; nếu kéo

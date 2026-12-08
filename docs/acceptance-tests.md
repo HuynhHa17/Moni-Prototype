@@ -79,7 +79,7 @@ Kết quả: PASS | FAIL | NOT_RUN
 Ghi chú: sai lệch so với kỳ vọng, giới hạn
 ```
 
-Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; lịch sử CLI hiển thị UTC+7.
+Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; xem lịch sử và xuất CSV trên dashboard *Sự cố gốc và vùng ảnh hưởng* (*Inspect → Data*).
 
 ## 3. Biên bản
 
@@ -96,7 +96,7 @@ Mục chưa chạy ghi `NOT_RUN`. Giờ ghi theo UTC; lịch sử CLI hiển th�
 ```
 Mã TC:            TC-SVC (TST-02)
 Ngày:             23/11/2026
-Commit đang chạy: VM1 87ba02d, VM2 3e2388c (khác nhau chỉ ở docs/disk-e2e-check.md)
+Commit đang chạy: VM1 87ba02d, VM2 3e2388c (khác nhau chỉ ở docs/e2e/disk-e2e-check.md)
 Lab:              VM1 monitoring, VM2 workload-vm2
 Rule:             ServiceHttpDown, probe_success == 0 và up == 1, for 1m;
                   group_wait 30s, group_interval 2m, repeat_interval 15m
