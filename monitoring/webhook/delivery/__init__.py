@@ -1,1 +1,1 @@
-"""Alertmanager payload parsing, Prometheus metrics, Telegram notifier and Sentinel client."""
+"""Alertmanager payload parsing, Prometheus metrics and Telegram notifier."""

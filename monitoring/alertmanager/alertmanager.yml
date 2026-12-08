@@ -4,7 +4,7 @@
 # Secrets are read from files next to this one, mounted at /etc/alertmanager
 # (gitignored, never committed):
 #   telegram_bot_token  Telegram bot token for the bypass route
-#   sentinel_token      Bearer token of Azure Sentinel
+#   deadman_token       Bearer token of the dead man's switch on EC2 (deadman/)
 route:
   receiver: engine
   group_by: ['...']          # one notification per alert: the Engine groups
@@ -13,10 +13,10 @@ route:
   repeat_interval: 5m        # resend every 5 minutes so the Engine can resync
   routes:
     # Two explicit Watchdog routes: without "continue" on the first one,
-    # Alertmanager stops after Sentinel and the Engine never sees Watchdog.
+    # Alertmanager stops after deadman and the Engine never sees Watchdog.
     - matchers:
         - alertname="Watchdog"
-      receiver: sentinel
+      receiver: deadman
       group_wait: 0s
       repeat_interval: 1m
       continue: true
@@ -54,9 +54,10 @@ receivers:
           Xử lý: {{ .Annotations.action }}
           {{ end }}
 
-  # Heartbeat stage=am on both paths (spec v12, section 2). Kept as the last
-  # receiver with no webhook_configs in Git so labs without Cloud Sentinel drop
-  # Watchdog quietly (zero failed notifications). When SENTINEL_TAILSCALE_URL
-  # and/or SENTINEL_URL are set in .env on VM1, monitoring/compose.yaml appends
-  # the Bearer-authenticated webhook_configs into /tmp/alertmanager.yml at start.
-  - name: sentinel
+  # Dead man's switch (CLN-03): Watchdog pings deadman/ on EC2 every minute,
+  # outside VM1's failure domain; deadman tells Telegram when the pings stop.
+  # Kept as the last receiver with no webhook_configs in Git so a lab without
+  # DEADMAN_URL drops Watchdog quietly (zero failed notifications). When
+  # DEADMAN_URL is set in .env on VM1, monitoring/compose.yaml appends the
+  # Bearer-authenticated webhook_configs into /tmp/alertmanager.yml at start.
+  - name: deadman

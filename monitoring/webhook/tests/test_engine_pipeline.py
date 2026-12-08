@@ -22,7 +22,6 @@ from core.ttl_forecaster import TtlForecaster  # noqa: E402
 from delivery.notifier import (  # noqa: E402
     LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
 )
-from delivery.sentinel_client import SentinelClient  # noqa: E402
 from storage import store  # noqa: E402
 from storage.failopen import FailOpen, read_wal  # noqa: E402
 from storage.reconciler import Reconciler  # noqa: E402
@@ -100,7 +99,7 @@ class FakeResponse(io.BytesIO):
 class Rig:
     """One Engine on a temporary SQLite database with fake outside world."""
 
-    def __init__(self, test, dag=None, ttl_opener=None, sentinel=None, db=None, telegram=None,
+    def __init__(self, test, dag=None, ttl_opener=None, db=None, telegram=None,
                  clock=None, wal=None):
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
@@ -115,9 +114,8 @@ class Rig:
             self.db, clock=self.clock, dag=dag or topology(),
             notifier=Notifier(limited, CHAT, self.clock),
             failopen=FailOpen(limited, CHAT, self.wal, self.clock),
-            sentinel=sentinel or SentinelClient(),
             forecaster=TtlForecaster("http://prometheus:9090" if ttl_opener else "", opener=ttl_opener),
-            metrics=self.metrics, async_heartbeat=False,
+            metrics=self.metrics,
         )
         self.engine.reconciler = Reconciler(self.engine, app.normalize_alert)
 
@@ -342,17 +340,8 @@ class FailOpenTests(unittest.TestCase):
         self.assertEqual((records[0]["fingerprint"], records[0]["starts_at"]), ("fp-srv", at(30)))
         self.assertEqual(rig.metrics.failopen["ingest"], 2)
 
-    def test_watchdog_and_heartbeat_keep_running_in_fail_open(self):
-        seen = []
-
-        def opener(request, timeout=None):
-            seen.append(request)
-            return FakeResponse(b"{}")
-        token = pathlib.Path(tempfile.mkdtemp()) / "token"
-        token.write_text("s3cret\n", encoding="utf-8")
-        sentinel = SentinelClient(url="https://sentinel.example", tailscale_url="http://100.64.0.9:9095",
-                                  token_file=token, opener=opener)
-        rig = Rig(self, sentinel=sentinel)
+    def test_watchdog_keeps_running_in_fail_open(self):
+        rig = Rig(self)
         watchdog = app.normalize_alert({"status": "firing", "fingerprint": "wd", "startsAt": at(0),
                                         "labels": {"alertname": "Watchdog"}}, 0)
         with mock.patch.object(rig.engine, "connect", side_effect=db_down):
@@ -363,10 +352,6 @@ class FailOpenTests(unittest.TestCase):
         self.assertEqual(rig.metrics.last_processed, parse_time(at(90)))
         self.assertIn(f"engine_last_processed_timestamp_seconds {parse_time(at(90)):.3f}",
                       rig.metrics.render())
-        urls = sorted(r.full_url for r in seen)
-        self.assertEqual(urls, ["http://100.64.0.9:9095/heartbeat?path=tailscale&stage=engine",
-                                "https://sentinel.example/heartbeat?path=public&stage=engine"])
-        self.assertTrue(all(r.get_header("Authorization") == "Bearer s3cret" for r in seen))
         self.assertTrue(rig.engine.failopen_active)
 
     def test_correlator_exception_goes_fail_open_but_keeps_the_episode(self):
@@ -1610,8 +1595,9 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             self.assertEqual(reply_cnt, base_reply_cnt)
 
 
-class CloudVpnSentinelPipelineTests(unittest.TestCase):
-    """CLD-03 / TST-21: VPN-cut vs Cloud-down vs full Cloud VM outage correlation."""
+class CloudVpnPipelineTests(unittest.TestCase):
+    """CLN-03: a node seen only through vpn-tunnel is UNKNOWN, never DOWN, while
+    VpnTunnelDown fires; it rides on the tunnel's incident."""
 
     @staticmethod
     def _cloud_dag():
@@ -1621,82 +1607,44 @@ class CloudVpnSentinelPipelineTests(unittest.TestCase):
             {"id": "workload-vm2", "kind": "vm"},
         ]})
 
-    def _sentinel_client(self, responder):
-        def opener(request, timeout=None):
-            payload = responder()
-            raw = io.BytesIO(json.dumps(payload).encode("utf-8"))
-            raw.status = 200
-            raw.__enter__ = lambda s=raw: s
-            raw.__exit__ = lambda *a: False
-            return raw
-
-        return SentinelClient(url="https://sentinel.example", opener=opener)
-
-    def test_vpn_cut_with_sentinel_up_opens_only_vpn_tunnel_incident(self):
-        sentinel = self._sentinel_client(lambda: {"cloud-workload": "up"})
-        rig = Rig(self, dag=self._cloud_dag(), sentinel=sentinel)
-        # Tunnel ExporterDown arrives 15 s before VpnTunnelDown: no false cloud incident opens.
-        rig.send(alert("ExporterDown", "fp-cld-exp", at(0), host="cloud-workload",
-                       job="node", path="tailscale", moni_state="unknown"))
-        self.assertEqual(rig.incidents(), [])
-        rig.clock.advance(15)
-        rig.send(alert("VpnTunnelDown", "fp-vpn", at(15), node="vpn-tunnel", moni_state="down"))
-        rig.send(alert("HostDown", "fp-cld-icmp", at(15), host="cloud-workload",
+    def test_vpn_cut_makes_cloud_node_unknown_under_the_tunnel_incident(self):
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(30), node="vpn-tunnel", moni_state="down"))
+        rig.send(alert("HostDown", "fp-cld-icmp", at(30), host="cloud-workload",
                        path="tailscale", severity="critical", moni_state="down"))
         incidents = rig.incidents()
-        self.assertEqual(len(incidents), 1)
+        self.assertEqual(len(incidents), 1, "no separate cloud-workload card")
         self.assertEqual(incidents[0]["root_cause"], "vpn-tunnel")
+        self.assertEqual(incidents[0]["blast_radius"]["unknown"], ["cloud-workload"])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
-        self.assertEqual(incidents[0]["blast_radius"]["unknown"], [])
-        text = rig.tg.of("send")[0][2]
+        rig.clock.advance(4)
+        rig.engine.tick()
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        text = rig.tg.of("edit")[-1][2]
         self.assertIn("gốc: vpn-tunnel", text)
-        self.assertIn("IMPACTED: —", text)
+        self.assertIn("UNKNOWN: cloud-workload", text)
+        self.assertNotIn("gốc: cloud-workload", text)
 
-    def test_cloud_service_down_while_vpn_up_opens_cloud_workload_incident(self):
-        sentinel = self._sentinel_client(lambda: {"cloud-workload": "down"})
-        rig = Rig(self, dag=self._cloud_dag(), sentinel=sentinel)
-        rig.send(alert("ExporterDown", "fp-cld-exp", at(0), host="cloud-workload",
-                       job="node", path="tailscale", moni_state="unknown"))
+    def test_cloud_down_while_vpn_up_opens_cloud_workload_incident(self):
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("HostDown", "fp-cld-icmp", at(30), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
         incidents = rig.incidents()
         self.assertEqual(len(incidents), 1)
         self.assertEqual(incidents[0]["root_cause"], "cloud-workload")
         self.assertIn("gốc: cloud-workload", rig.tg.of("send")[0][2])
 
-    def test_full_cloud_outage_starts_unknown_then_edits_same_card_on_public_api_down(self):
-        def unreachable():
-            raise OSError("sentinel timed out")
-
-        sentinel = self._sentinel_client(unreachable)
-        rig = Rig(self, dag=self._cloud_dag(), sentinel=sentinel)
-        rig.send(alert("VpnTunnelDown", "fp-vpn", at(0), node="vpn-tunnel", moni_state="down"))
-        rig.send(alert("HostDown", "fp-cld-icmp", at(0), host="cloud-workload",
-                       path="tailscale", severity="warning", moni_state="down"))
-        incidents = rig.incidents()
-        self.assertEqual(len(incidents), 1, "must not open duplicate vpn-tunnel + cloud-workload cards")
-        self.assertEqual(incidents[0]["root_cause"], "cloud-workload")
-        self.assertEqual(incidents[0]["blast_radius"]["unknown"], ["cloud-workload"])
-        self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
-        msg_id = rig.tg.of("send")[0][1]
+    def test_cloud_incident_folds_into_the_tunnel_when_vpn_drops_later(self):
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("HostDown", "fp-cld-icmp", at(30), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
+        rig.clock.advance(15)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(45), node="vpn-tunnel", moni_state="down"))
         rig.clock.advance(4)
         rig.engine.tick()
-        self.assertEqual(len(rig.tg.of("edit")), 1)
-        self.assertIn("gốc: cloud-workload", rig.tg.of("edit")[0][2])
-        self.assertIn("UNKNOWN: cloud-workload", rig.tg.of("edit")[0][2])
-
-        # 2 minutes later, Control Plane (path=public_api) confirms the Cloud VM is stopped.
-        rig.clock.advance(120)
-        rig.send(alert("CloudVmUnavailable", "fp-cld-api", at(120), host="cloud-workload",
-                       path="public_api", severity="critical", moni_state="down"))
-        rig.clock.advance(4)
-        rig.engine.tick()
-        self.assertEqual(len(rig.incidents()), 1)
-        self.assertEqual(len(rig.tg.of("send")), 1, "same card edited in-place via editMessageText")
-        edits = rig.tg.of("edit")
-        self.assertEqual(len(edits), 2)
-        self.assertEqual(edits[-1][1], msg_id)
-        self.assertIn("[CRITICAL]", edits[-1][2])
-        self.assertIn("UNKNOWN: —", edits[-1][2])
-        self.assertEqual(len(rig.tg.of("reply")), 1, "warning -> critical rings once")
+        open_ = [i for i in rig.incidents() if i["status"] != "RESOLVED"]
+        self.assertEqual([i["root_cause"] for i in open_], ["vpn-tunnel"])
+        self.assertEqual(open_[0]["blast_radius"]["unknown"], ["cloud-workload"])
 
 
 if __name__ == "__main__":

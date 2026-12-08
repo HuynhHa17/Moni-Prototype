@@ -1,6 +1,6 @@
 # Kiến trúc và luồng dữ liệu
 
-> Sơ đồ dưới đây là hiện trạng đã triển khai (ADR-04). Kiến trúc đích với DAG Compiler, Correlation Engine và Azure Sentinel nằm ở [correlation-design-v12.md](correlation-design-v12.md) và ADR-05; Pha B triển khai theo [kế hoạch](project-plan.md) (PR 3, PR 4).
+> Sơ đồ dưới đây là hiện trạng đã triển khai (ADR-04). Kiến trúc đích với DAG Compiler, Correlation Engine và công tắc người chết (deadman) nằm ở [correlation-design-v12.md](correlation-design-v12.md) và ADR-05; Pha B triển khai theo [kế hoạch](project-plan.md) (PR 3, PR 4).
 
 Tài liệu cập nhật theo **ADR-04 (28/11/2026)**: hoàn thiện trọn vẹn **Pha A** trên 2 máy ảo cục bộ (`VM1 Monitoring` + `VM2 Workload`) trước, sau đó mở rộng sang **Pha B** (`VM Cloud` qua VPN + `External Heartbeat` ngoài miền lỗi và `DC giả lập` SNMP/Redfish). Thành phần đã triển khai thực tế trên nhánh `main` gồm: Prometheus (`60d / 5GB`), Blackbox, Node Exporter tự giám sát `VM1`, Alertmanager, Python Webhook (`/alerts`, `/health`, `/metrics`), **PostgreSQL 16**, Grafana (`Host Overview v6` + native PostgreSQL datasource), Nginx, Node Exporter `VM2`, cAdvisor và `disktest.sh`.
 
@@ -28,7 +28,7 @@ flowchart LR
   end
   subgraph phaseb[Pha B - Mở rộng Cloud và DC]
     cloud[VM Cloud - Node Exporter qua VPN]
-    hb[Azure Sentinel - ADR-05]
+    hb[deadman trên EC2 - CLN-03]
     dcsim[DC giả lập - SNMP UPS/PDU và Redfish BMC]
   end
   inv -->|file_sd và expected.rules| prometheus
@@ -77,4 +77,4 @@ Mũi tên nét liền là luồng **Pha A**, nét đứt (`-.->`) là luồng **
 | Container Up nhưng `/app/healthz` hoặc 5xx lỗi | Tiến trình container chạy chưa chứng minh dịch vụ backend hoạt động đúng |
 | Alert hết firing do mất series metric | Chưa chứng minh dịch vụ đã phục hồi; cần phép đo mới với `up = 1` |
 
-Không dùng `inhibit_rules` tĩnh (ADR-05.2): gom cảnh báo về nguyên nhân gốc do Correlation Engine đảm nhận, kể cả khi cảnh báo gốc đến muộn. Vì `VM1` không thể tự gửi cảnh báo khi chính nó hoặc máy vật lý chứa `VM1` tắt, `Azure Sentinel` được đặt trên Azure, thuộc miền lỗi vật lý độc lập (ADR-05.5).
+Không dùng `inhibit_rules` tĩnh (ADR-05.2): gom cảnh báo về nguyên nhân gốc do Correlation Engine đảm nhận, kể cả khi cảnh báo gốc đến muộn. Vì `VM1` không thể tự gửi cảnh báo khi chính nó hoặc máy vật lý chứa `VM1` tắt, `deadman` (`deadman/deadman.py`) được đặt trên EC2, thuộc miền lỗi vật lý độc lập (ADR-05.5, CLN-03).

@@ -109,9 +109,9 @@ groups:
         labels:
           severity: none
         annotations:
-          summary: "Watchdog: nhịp tim của chuỗi Prometheus → Alertmanager → Engine/Sentinel"
-          description: "Cảnh báo này luôn firing có chủ đích. Alertmanager gửi nó mỗi phút tới Sentinel (stage=am) và Engine; Engine chuyển tiếp lên Sentinel (stage=engine) và cập nhật engine_last_processed_timestamp_seconds. Mất nhịp này mới là sự cố."
-          action: "Không cần xử lý khi nhận được. Nếu Sentinel báo mất nhịp, kiểm tra Prometheus, Alertmanager và route Watchdog trong alertmanager.yml."
+          summary: "Watchdog: nhịp tim của chuỗi Prometheus → Alertmanager → Engine và deadman"
+          description: "Cảnh báo này luôn firing có chủ đích. Alertmanager gửi nó mỗi phút tới deadman trên EC2 (nếu đặt DEADMAN_URL) và tới Engine; Engine cập nhật engine_last_processed_timestamp_seconds. Mất nhịp này mới là sự cố."
+          action: "Không cần xử lý khi nhận được. Nếu deadman báo \"Lõi giám sát im lặng\", kiểm tra VM1, Prometheus, Alertmanager và route Watchdog trong alertmanager.yml."
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#watchdog"
 

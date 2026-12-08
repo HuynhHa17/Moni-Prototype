@@ -5,8 +5,6 @@ Each telemetry source s has a maximum lag L_s. Its watermark is
     W_s(t) = (latest event time received from s) - L_s
 
 or ``t - L_s`` while s is quiet but alive (Watchdog flowing and up == 1).
-Azure Monitor is the exception: an alive Azure source advances only with the
-timestamp of the newest data point the API returned.
 
 An incident I that started at t0(I) only waits for the sources of its own
 branch S(I):
@@ -28,14 +26,12 @@ from dataclasses import dataclass, field
 
 PROMETHEUS = "prometheus"
 OOB = "oob"          # SNMP / Redfish
-AZURE = "azure"      # Azure Monitor API
 
-DEFAULT_LAGS = {PROMETHEUS: 30.0, OOB: 90.0, AZURE: 300.0}
+DEFAULT_LAGS = {PROMETHEUS: 30.0, OOB: 90.0}
 MAX_TIMEOUT = 600.0
 
 _KIND_SOURCES = {
     "ups": OOB, "pdu": OOB, "bmc": OOB, "server": OOB,
-    "cloud-vm": AZURE, "cloud": AZURE,
 }
 
 
@@ -81,7 +77,6 @@ class SourceState:
     lag: float
     latest_event: float | None = None
     alive: bool = False
-    data_time: float | None = None  # Azure: newest data point returned by the API
 
 
 class Watermarks:
@@ -106,12 +101,9 @@ class Watermarks:
         if state.latest_event is None or event_time > state.latest_event:
             state.latest_event = event_time
 
-    def set_alive(self, source: str, alive: bool, data_time: float | None = None) -> None:
-        """Liveness from Watchdog + up == 1. Azure also reports its newest data time."""
-        state = self._state(source)
-        state.alive = alive
-        if data_time is not None and (state.data_time is None or data_time > state.data_time):
-            state.data_time = data_time
+    def set_alive(self, source: str, alive: bool) -> None:
+        """Liveness from Watchdog + up == 1."""
+        self._state(source).alive = alive
 
     def source_mark(self, source: str, now: float) -> float | None:
         """W_s(now), or None when nothing is known about the source yet."""
@@ -120,11 +112,7 @@ class Watermarks:
         if state.latest_event is not None:
             candidates.append(state.latest_event)
         if state.alive:
-            if source == AZURE:
-                if state.data_time is not None:
-                    candidates.append(state.data_time)
-            else:
-                candidates.append(now)
+            candidates.append(now)
         if not candidates:
             return None
         return max(candidates) - state.lag

@@ -26,8 +26,8 @@ tests:
               node: vpn-tunnel
             exp_annotations:
               summary: "Mất hoàn toàn kết nối qua đường hầm Tailscale VPN tới các target từ xa"
-              description: "100% target mang nhãn path=tailscale đều không phản hồi liên tục ít nhất 1 phút. Engine sẽ đối chiếu endpoint /status công cộng của Cloud Sentinel để phân biệt đứt riêng VPN với sập hẳn máy ảo Cloud."
-              action: "Kiểm tra tailscale status và tailscaled trên VM1 cùng máy Cloud; xem kết quả /state của Sentinel qua tên miền công cộng."
+              description: "100% target mang nhãn path=tailscale đều không phản hồi liên tục ít nhất 1 phút. Engine coi các node quan sát qua đường hầm (observed_via: vpn-tunnel) là UNKNOWN, không phải DOWN, cho tới khi đường hầm thông lại."
+              action: "Kiểm tra tailscale status và tailscaled trên VM1 cùng máy Cloud; muốn biết máy Cloud còn sống hay không thì xem bảng điều khiển của nhà cung cấp Cloud."
               dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#vpntunneldown"
       - eval_time: 2m
@@ -62,41 +62,3 @@ tests:
         alertname: VpnTunnelDown
         exp_alerts: []
 
-  - name: Cloud control-plane availability and low CPU credits fire with public_api path
-    interval: 15s
-    input_series:
-      - series: 'azure_compute_virtualmachines_vm_availability_metric_average{host="cloud-workload",environment="lab"}'
-        values: '0x28'
-      - series: 'azure_compute_virtualmachines_cpu_credits_remaining_average{host="cloud-workload",environment="lab"}'
-        values: '20x28'
-    alert_rule_test:
-      - eval_time: 2m
-        alertname: CloudVmUnavailable
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              moni_state: down
-              path: public_api
-              host: cloud-workload
-              environment: lab
-            exp_annotations:
-              summary: "Control Plane xác nhận máy ảo Cloud cloud-workload không sẵn sàng"
-              description: "Chỉ số sẵn sàng từ API nhà cung cấp Cloud (path=public_api) xuống dưới ngưỡng 1 liên tục ít nhất 1 phút, xác nhận máy ảo đã dừng hoặc gặp sự cố nền tảng thay vì chỉ mất đường VPN."
-              action: "Đăng nhập bảng điều khiển nhà cung cấp Cloud (AWS EC2 hoặc Azure Portal) để kiểm tra trạng thái nguồn instance, sự kiện bảo trì vùng và hạn mức tài khoản."
-              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
-              runbook: "docs/alerts.md#cloudvmunavailable"
-      - eval_time: 6m
-        alertname: CloudCpuCreditsLow
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              moni_state: anomaly
-              path: public_api
-              host: cloud-workload
-              environment: lab
-            exp_annotations:
-              summary: "Quỹ CPU Credits còn lại của máy ảo Cloud cloud-workload xuống thấp"
-              description: "Số CPU Credits tích lũy của dòng máy burstable (B-series hoặc T-series) còn 20.0 (< 30) liên tục 5 phút; máy có nguy cơ bị bóp xung CPU về mức nền nếu tải tiếp tục cao."
-              action: "Kiểm tra tiến trình ngốn CPU trên cloud-workload, tắt tác vụ nền không cần thiết hoặc nâng cấu hình máy ảo nếu nhu cầu tải kéo dài."
-              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
-              runbook: "docs/alerts.md#cloudcpucreditslow"
