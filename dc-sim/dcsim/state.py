@@ -1,10 +1,13 @@
-"""State model of the simulated Data Center power chain (DC-01).
+"""State model of the simulated Data Center (DC-01 power chain, DC-05 extras).
 
 Devices (ids match ``topology.nodes`` of inventory.example.yml):
 
-    ups-a ──► pdu-a ──┐
-                      ├──► dc01-srv01   (two PSUs, runs on either feed)
-    ups-b ──► pdu-b ──┘
+            ups-a ──► pdu-a ──┬──► dc01-srv01-power ──┐
+    mains ─┤                  ├──► sw-01 ─────────────┼──► dc01-srv01 (+ GPU0)
+            ups-b ──► pdu-b ──┘    (two PSUs each)     │
+                                                       rack-01-env (temp, humidity)
+
+``mains`` has no agent of its own: it is lost when every UPS runs on battery.
 
 One JSON file holds the *commands* (what the operator switched), never the
 measured values: readers derive every reading (battery runtime, PDU power,
@@ -33,6 +36,18 @@ from pathlib import Path
 UPS_IDS = ("ups-a", "ups-b")
 PDU_FEEDS = {"pdu-a": "ups-a", "pdu-b": "ups-b"}           # pdu -> upstream ups
 SERVER_PSUS = {"dc01-srv01": (("PSU A", "pdu-a"), ("PSU B", "pdu-b"))}
+SWITCH_ID = "sw-01"              # dual PSU on pdu-a / pdu-b, SNMP IF-MIB
+ENV_ID = "rack-01-env"           # rack sensor, SNMP ENTITY-SENSOR-MIB
+# ifIndex -> (ifDescr, admin up). Ports 1 and 2 are the two bonded NICs of
+# dc01-srv01; 3 is an unused port, admin down. ``port-down`` breaks the link
+# (cable / transceiver), it does not change the admin status.
+SWITCH_PORTS = {1: ("Gi1/0/1 dc01-srv01 NIC1", True), 2: ("Gi1/0/2 dc01-srv01 NIC2", True),
+                3: ("Gi1/0/3 unused", False), 24: ("Gi1/0/24 uplink", True)}
+SERVER_NICS = {"dc01-srv01": (("NIC1", 1), ("NIC2", 2))}   # NIC -> switch ifIndex
+DEFAULT_TEMP_C, DEFAULT_HUMIDITY = 24, 45
+GPU_TEMP_NORMAL, GPU_TEMP_HOT = 58, 93
+GPU_POWER_W = 240
+IF_UP, IF_DOWN = 1, 2            # IF-MIB ifOperStatus / ifAdminStatus
 
 DEFAULT_RUNTIME = 1800          # seconds a full battery lasts
 LOW_BATTERY_SECONDS = 300       # upsBatteryStatus = batteryLow below this
@@ -53,7 +68,9 @@ def default_devices() -> dict:
     for pdu in PDU_FEEDS:
         devices[pdu] = {"switch": "on"}
     for server in SERVER_PSUS:
-        devices[server] = {"power": "on"}
+        devices[server] = {"power": "on", "gpu_hot": False, "gpu_ecc": 0}
+    devices[SWITCH_ID] = {"power": "on", **{f"port_{i}": "up" for i in SWITCH_PORTS}}
+    devices[ENV_ID] = {"temp": DEFAULT_TEMP_C, "humidity": DEFAULT_HUMIDITY}
     return devices
 
 
@@ -145,6 +162,34 @@ def cmd_pdu(pdu: str, on: bool) -> dict:
     return {pdu: {"switch": "on" if on else "off"}}
 
 
+def cmd_env(temp: float | None = None, humidity: float | None = None) -> dict:
+    fields = {}
+    if temp is not None:
+        fields["temp"] = float(temp)
+    if humidity is not None:
+        fields["humidity"] = float(humidity)
+    return {ENV_ID: fields}
+
+
+def cmd_gpu(server: str = "dc01-srv01", hot: bool | None = None, ecc: int | None = None) -> dict:
+    fields: dict = {}
+    if hot is not None:
+        fields["gpu_hot"] = bool(hot)
+    if ecc is not None:
+        fields["gpu_ecc"] = int(ecc)
+    return {server: fields}
+
+
+def cmd_switch(on: bool) -> dict:
+    return {SWITCH_ID: {"power": "on" if on else "off"}}
+
+
+def cmd_port(index: int, up: bool) -> dict:
+    if index not in SWITCH_PORTS:
+        raise KeyError(f"unknown switch port {index}; ports: {sorted(SWITCH_PORTS)}")
+    return {SWITCH_ID: {f"port_{index}": "up" if up else "down"}}
+
+
 # -- readings (reader side) ----------------------------------------------------------
 
 def effective_devices(state: dict, now: float) -> dict:
@@ -193,8 +238,36 @@ def snapshot(state: dict, now: float | None = None) -> dict:
         out[pdu] = {"switch_on": devices[pdu].get("switch") == "on",
                     "input_ok": out[ups]["has_output"],
                     "powered": devices[pdu].get("switch") == "on" and out[ups]["has_output"]}
+    sw = devices.get(SWITCH_ID, {})
+    sw_alive = sw.get("power", "on") == "on" and any(out[p]["powered"] for p in PDU_FEEDS)
+    ports = {}
+    server_ports = {i for nics in SERVER_NICS.values() for _, i in nics}
+    for index, (descr, admin) in SWITCH_PORTS.items():
+        cable = sw.get(f"port_{index}", "up") == "up"
+        # a server port also needs the server NIC powered: set below
+        oper = sw_alive and admin and cable and index not in server_ports
+        ports[index] = {"descr": descr, "admin": IF_UP if admin else IF_DOWN,
+                        "oper": IF_UP if oper else IF_DOWN, "cable": cable}
+    out[SWITCH_ID] = {"alive": sw_alive, "ports": ports}
     for server, psus in SERVER_PSUS.items():
         psu_ok = {name: out[pdu]["powered"] for name, pdu in psus}
-        out[server] = {"psu_ok": psu_ok,
-                       "power_on": devices[server].get("power") == "on" and any(psu_ok.values())}
+        dev = devices[server]
+        power_on = dev.get("power") == "on" and any(psu_ok.values())
+        nics = {}
+        for nic, index in SERVER_NICS.get(server, ()):
+            port = ports[index]
+            link = power_on and sw_alive and port["admin"] == IF_UP and port["cable"]
+            nics[nic] = link
+            if link:
+                port["oper"] = IF_UP
+        out[server] = {
+            "psu_ok": psu_ok, "power_on": power_on, "nic_link": nics,
+            "gpu": {"temp": (GPU_TEMP_HOT if dev.get("gpu_hot") else GPU_TEMP_NORMAL) if power_on else 0,
+                    "power_w": GPU_POWER_W if power_on else 0,
+                    "ecc_uncorrectable": int(dev.get("gpu_ecc", 0)),
+                    "health": "Critical" if dev.get("gpu_ecc") else ("Warning" if dev.get("gpu_hot") else "OK")},
+        }
+    env = devices.get(ENV_ID, {})
+    out[ENV_ID] = {"temp": float(env.get("temp", DEFAULT_TEMP_C)),
+                   "humidity": float(env.get("humidity", DEFAULT_HUMIDITY))}
     return out

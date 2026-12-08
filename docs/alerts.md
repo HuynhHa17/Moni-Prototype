@@ -10,7 +10,7 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 | `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
 | `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | UpsOnBattery, UpsBatteryLow |
-| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | ServerPsuRedundancyLost, RackTempHigh, RackHumidityOutOfRange, Gpu*, SwitchPortDown, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
 Rule nào không có nhãn sẽ bị Engine coi là `down`; `tests/test_alert_rules.py`
 bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
@@ -34,7 +34,14 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | PduNoOutput | critical | `redfish_pdu_power_on == 0` hoặc điện áp đầu vào PDU = 0 V | 30s | host (= node PDU), instance, pdu |
 | ServerPowerOff | critical | `redfish_system_power_on == 0` | 30s | host (= node máy chủ), instance, system |
 | ServerPsuRedundancyLost | warning | `redfish_psu_input_ok == 0` khi máy chủ vẫn bật | 30s | host, instance, chassis, psu |
-| DcTelemetryMissing | warning | thiết bị `snmp`/`redfish` trong inventory không có số liệu nguồn | 2m | job, host, target_id |
+| DcTelemetryMissing | warning | thiết bị `snmp` (UPS, cảm biến) / `redfish` trong inventory không có số liệu | 2m | job, host, target_id |
+| RackTempHigh | warning | `rack_temperature_celsius > 32` (ENTITY-SENSOR-MIB) | 1m | host, sensor |
+| RackHumidityOutOfRange | warning | `rack_humidity_percent` < 20 hoặc > 80 | 1m | host, sensor |
+| GpuOverheat | warning | `redfish_gpu_temperature_celsius > 85` | 1m | host, gpu |
+| GpuEccErrors | critical | `redfish_gpu_ecc_uncorrectable_total > 0` | 30s | host, gpu |
+| SwitchPortDown | warning | `if_oper_status != 1` khi `if_admin_status == 1` (IF-MIB) | 30s | host, ifIndex, ifDescr |
+| SwitchUnreachable | warning | switch trong inventory không trả bảng cổng IF-MIB | 30s | job, host, target_id |
+| ServerNetworkLinkDown | critical | mọi NIC của máy chủ `LinkDown` khi máy chủ vẫn bật | 90s | host |
 | ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
 | ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
 | TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
@@ -399,7 +406,8 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Quan sát:** UPS báo `upsOutputSource = none` (UPS-MIB) liên tục 30 giây,
   tức UPS hỏng hoặc pin đã cạn sau một lần chạy pin.
 - **Engine:** `moni_state=down` tại node UPS; PDU cùng nhánh thành `IMPACTED`,
-  `dc01-srv01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia còn điện.
+  `dc01-srv01-power` và `sw-01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia
+  còn điện, nên `dc01-srv01` vẫn chạy.
 - **Kiểm tra đầu tiên:** trên lab, `dc-sim/simctl status` ở VM2; với UPS
   thật, màn hình/nhật ký UPS và aptomat đầu vào.
 - **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
@@ -473,6 +481,69 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
   phải đã mất điện.
 - **Kiểm tra đầu tiên:** container `dc-sim` trên VM2
   (`docker compose -f workload/compose.yaml --profile dc ps`), `snmp-exporter`
-  và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1162 và TCP
+  và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1164 và TCP
   8001-8003 từ VM1.
 - **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.
+
+## RackTempHigh
+
+- **Quan sát:** cảm biến tủ `rack-01-env` (ENTITY-SENSOR-MIB, sensor 1,
+  `entPhySensorType = celsius`) báo trên 32 °C liên tục 1 phút.
+- **Engine:** `anomaly` trên node `rack-01-env`: thẻ "Bất thường" riêng, không
+  lan truyền.
+- **Kiểm tra đầu tiên:** điều hòa, quạt, cửa tủ; nhiệt độ GPU của `dc01-srv01`.
+- **Hết cảnh báo:** khi nhiệt độ về dưới 32 °C (lab: `simctl temp 24`).
+
+## RackHumidityOutOfRange
+
+- **Quan sát:** độ ẩm tương đối (sensor 2, `percentRH`) dưới 20% hoặc trên 80%
+  liên tục 1 phút.
+- **Kiểm tra đầu tiên:** máy tạo/hút ẩm, điều hòa phòng máy.
+- **Hết cảnh báo:** khi độ ẩm về trong khoảng 20–80% (lab: `simctl humidity 45`).
+
+## GpuOverheat
+
+- **Quan sát:** Redfish `Processors/GPU0/ProcessorMetrics.TemperatureCelsius`
+  của `dc01-srv01` trên 85 °C liên tục 1 phút.
+- **Engine:** `anomaly` trên `dc01-srv01`; gộp vào sự cố đang mở nếu máy chủ
+  nằm trong nhánh của gốc (ví dụ đang mất điện một nhánh).
+- **Kiểm tra đầu tiên:** quạt máy chủ, RackTempHigh, tải GPU.
+- **Hết cảnh báo:** khi nhiệt độ GPU về dưới 85 °C (lab: `simctl gpu-cool`).
+
+## GpuEccErrors
+
+- **Quan sát:** `CacheMetricsTotal.LifeTime.UncorrectableECCErrorCount` của
+  GPU lớn hơn 0.
+- **Kiểm tra đầu tiên:** nhật ký driver GPU; rút GPU khỏi lịch chạy job.
+- **Không kết luận:** máy chủ sập — máy chủ vẫn chạy, chỉ GPU không còn tin cậy.
+- **Hết cảnh báo:** khi bộ đếm về 0 (GPU được thay; lab: `simctl gpu-cool`).
+
+## SwitchPortDown
+
+- **Quan sát:** cổng của `sw-01` đang bật (`ifAdminStatus = up`) nhưng
+  `ifOperStatus` không phải up, liên tục 30 giây. Nhãn `ifDescr` cho biết thiết
+  bị cắm vào cổng (ví dụ `Gi1/0/1 dc01-srv01 NIC1`).
+- **Engine:** `anomaly` trên node `sw-01`. Máy chủ còn NIC thứ hai nên chưa mất mạng.
+- **Kiểm tra đầu tiên:** cáp, module quang, card mạng phía máy chủ.
+- **Hết cảnh báo:** khi cổng có link trở lại (lab: `simctl port-up <cổng>`).
+
+## SwitchUnreachable
+
+- **Quan sát:** `sw-01` có trong inventory (module `if_mib`) nhưng không trả
+  bảng cổng IF-MIB ít nhất 30 giây.
+- **Engine:** `moni_state=unknown` tại `sw-01`. Nếu đồng thời
+  `dc01-srv01` mất hết mạng (ServerNetworkLinkDown), Engine mở **một** sự cố gốc
+  `sw-01` với máy chủ IMPACTED. Rule này chờ 30 giây, ServerNetworkLinkDown chờ
+  90 giây, để switch luôn tới Engine trước.
+- **Kiểm tra đầu tiên:** nguồn, đèn và cổng console của switch.
+- **Hết cảnh báo:** khi switch trả lời SNMP trở lại (lab: `simctl switch-up`).
+
+## ServerNetworkLinkDown
+
+- **Quan sát:** máy chủ vẫn bật (Redfish `PowerState On`) nhưng mọi
+  `EthernetInterfaces` báo `LinkDown`, liên tục 90 giây.
+- **Engine:** `moni_state=down` tại `dc01-srv01`. Node này cần cả
+  `dc01-srv01-power` và `sw-01` (cổng `ALL`, DC-05); nếu `sw-01` đang chưa xác
+  định thì sự cố gốc là `sw-01`.
+- **Kiểm tra đầu tiên:** SwitchUnreachable / SwitchPortDown, cáp của cả hai NIC.
+- **Hết cảnh báo:** khi ít nhất một NIC có link trở lại.

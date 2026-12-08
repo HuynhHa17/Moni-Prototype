@@ -187,8 +187,10 @@ giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí vượt
 ### 4.3. Data Center giả lập (DC-01) trên `VM2`
 
 `dc-sim` giả lập chuỗi nguồn `ups-a → pdu-a`, `ups-b → pdu-b` → `dc01-srv01`
-(PSU A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), PDU và BMC máy
-chủ trả lời Redfish thật (TCP `8001`/`8002`/`8003`). Lỗi được gạt bằng
+(PSU A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến tủ
+`rack-01-env` (ENTITY-SENSOR-MIB, UDP `1163`) và switch `sw-01` (IF-MIB, UDP
+`1164`); PDU và BMC máy chủ (kèm NIC và GPU0) trả lời Redfish thật (TCP
+`8001`/`8002`/`8003`). Lỗi được gạt bằng
 `dc-sim/simctl` trên host `VM2`.
 
 1. **VM2:** bật container (profile `dc`) và mở tường lửa cho `VM1`:
@@ -196,27 +198,32 @@ chủ trả lời Redfish thật (TCP `8001`/`8002`/`8003`). Lỗi được gạ
    sudo docker compose --env-file .env -f workload/compose.yaml --profile dc up -d --build dc-sim
    dc-sim/simctl status
    # nếu bật ufw (thay <IP_VM1>):
-   sudo ufw allow from <IP_VM1> to any port 1161:1162 proto udp
+   sudo ufw allow from <IP_VM1> to any port 1161:1164 proto udp
    sudo ufw allow from <IP_VM1> to any port 8001:8003 proto tcp
    ```
-2. **VM1:** thêm 5 host `ups-a`, `ups-b`, `pdu-a`, `pdu-b`, `dc01-srv01`
+2. **VM1:** thêm 7 host `ups-a`, `ups-b`, `pdu-a`, `pdu-b`, `dc01-srv01`,
+   `rack-01-env`, `sw-01` và các node DC trong `topology:`
    (xem `inventory.example.yml`, `address` = IP của `VM2`) vào `inventory.yml`, rồi:
    ```bash
    python3 scripts/render_targets.py --inventory-file inventory.yml
    sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build snmp-exporter redfish-exporter
    sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate prometheus webhook
    ```
-3. **Kiểm tra:** Prometheus → Status → Targets có job `snmp` (2 target) và
+3. **Kiểm tra:** Prometheus → Status → Targets có job `snmp` (4 target) và
    `redfish` (3 target) đều `UP`; truy vấn `ups_output_source` trả 2 dòng giá trị 3.
 
 Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
 
 | Lệnh | Mong đợi trên Telegram (sau ~1 phút) |
 |---|---|
-| `dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01` DEGRADED |
+| `dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
 | `dc-sim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
 | `dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không có `[FLAPPING]` (ENG-09) |
 | `dc-sim/simctl delay 60` rồi `dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
+| `dc-sim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
+| `dc-sim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
+| `dc-sim/simctl temp 38` / `humidity 85` | thẻ "Bất thường" RackTempHigh / RackHumidityOutOfRange tại `rack-01-env` |
+| `dc-sim/simctl gpu-hot` / `gpu-ecc 3` | thẻ "Bất thường" GpuOverheat / GpuEccErrors tại `dc01-srv01` |
 | `dc-sim/simctl normal --couple-start podinfo` | mọi thẻ chuyển ✅ RESOLVED |
 
 `--couple-stop`/`--couple-start` gọi `docker compose stop/start` (tự thêm

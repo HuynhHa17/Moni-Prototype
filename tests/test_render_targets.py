@@ -297,9 +297,12 @@ class TopologyRenderingTests(unittest.TestCase):
             dag = json.loads((directory / "dag.json").read_text(encoding="utf-8"))
         self.assertRegex(dag["dag_version"], r"^[0-9a-f]{12}$")
         nodes = {node["id"]: node for node in dag["nodes"]}
-        self.assertEqual(nodes["dc01-srv01"]["gate"], "K_OF_N")
-        self.assertEqual(nodes["dc01-srv01"]["k"], 1)
-        self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["pdu-a", "pdu-b"])
+        # DC-05: the server needs power (either feed, K_OF_N k=1) and the switch.
+        self.assertEqual(nodes["dc01-srv01-power"]["gate"], "K_OF_N")
+        self.assertEqual(nodes["dc01-srv01-power"]["k"], 1)
+        self.assertEqual([p["id"] for p in nodes["dc01-srv01-power"]["depends_on"]], ["pdu-a", "pdu-b"])
+        self.assertEqual(nodes["dc01-srv01"]["gate"], "ALL")
+        self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["dc01-srv01-power", "sw-01"])
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
         self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')

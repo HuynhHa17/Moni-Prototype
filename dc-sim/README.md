@@ -9,7 +9,9 @@ khai và kịch bản lỗi: [docs/setup.md mục 4.3](../docs/setup.md).
 | UPS B | SNMP v2c UPS-MIB | UDP 1162 | `ups-b` |
 | PDU A | Redfish `PowerEquipment/RackPDUs/1` | TCP 8001 | `pdu-a` |
 | PDU B | Redfish | TCP 8002 | `pdu-b` |
-| Máy chủ | Redfish `Systems/1`, `Chassis/1/Power` | TCP 8003 | `dc01-srv01` |
+| Máy chủ | Redfish `Systems/1` (+ `EthernetInterfaces`, `Processors/GPU0`), `Chassis/1/Power` | TCP 8003 | `dc01-srv01` |
+| Cảm biến tủ | SNMP ENTITY-SENSOR-MIB (nhiệt độ, độ ẩm) | UDP 1163 | `rack-01-env` |
+| Switch | SNMP IF-MIB (4 cổng) | UDP 1164 | `sw-01` |
 
 - `dcsim/state.py`: mô hình chuỗi nguồn; file `state/state.json` chỉ chứa
   **lệnh** (ai tắt, chạy pin từ lúc nào), số đo được tính theo thời gian thực.
