@@ -1,6 +1,6 @@
 """PR 2b: the whole Engine pipeline with a SimulatedClock.
 
-1. Ingest -> 2. Correlator & Blast Radius -> 3. TTL -> 4. Flap -> 5. Notifier,
+1. Ingest -> 2. Correlator & Blast Radius -> 3. TTL -> 4. Notifier,
 the watermark beside it, HTTP 500 on database errors (CLN-02), the
 Reconciler and Telegram rate limits (spec v12, section 3).
 """
@@ -154,10 +154,10 @@ def db_down(*_args, **_kwargs):
 
 
 class PipelineOrderTests(unittest.TestCase):
-    def test_five_steps_run_in_order_and_watermark_comes_after_the_notifier(self):
+    def test_four_steps_run_in_order_and_watermark_comes_after_the_notifier(self):
         rig = Rig(self)
         order = []
-        for name in ("_ingest", "_correlate", "_forecast", "_dampen", "_notify", "_watermark"):
+        for name in ("_ingest", "_correlate", "_forecast", "_notify", "_watermark"):
             original = getattr(rig.engine, name)
 
             def spy(*args, _name=name, _original=original, **kwargs):
@@ -166,7 +166,7 @@ class PipelineOrderTests(unittest.TestCase):
             setattr(rig.engine, name, spy)
         outcomes, code = rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
         self.assertEqual((outcomes, code), (["new"], 200))
-        self.assertEqual(order, ["_ingest", "_correlate", "_forecast", "_dampen", "_notify", "_watermark"])
+        self.assertEqual(order, ["_ingest", "_correlate", "_forecast", "_notify", "_watermark"])
 
     def test_first_card_goes_out_with_zero_buffer(self):
         rig = Rig(self)
@@ -256,7 +256,7 @@ class RetroactiveRootTests(unittest.TestCase):
         self.assertIn("gốc đã chốt", rig.tg.of("edit")[-1][2])
 
 
-class TtlAndFlapTests(unittest.TestCase):
+class TtlTests(unittest.TestCase):
     def test_ttl_api_failure_degrades_to_question_mark(self):
         def broken(*_a, **_k):
             raise OSError("connection refused")
@@ -298,22 +298,18 @@ class TtlAndFlapTests(unittest.TestCase):
         rig.send(alert("HostDown", "fp-srv", at(0), severity="critical", host="dc01-srv01"))
         self.assertNotIn("at_risk_ttl", rig.incidents()[0]["blast_radius"])
 
-    def test_flapping_root_folds_into_one_card(self):
+    def test_reopened_root_gets_a_card_each_time(self):
+        """CLN-01: the Engine does not dampen; keep_firing_for holds the alert at the source."""
         rig = Rig(self)
-        starts = [at(0), at(60), at(120)]
-        for index, start in enumerate(starts):
+        for index, start in enumerate([at(0), at(60), at(120)]):
             rig.send(alert("Disk", "fp-disk", start, host="web-1"))
             rig.clock.advance(30)
             rig.send(alert("Disk", "fp-disk", start, status="resolved", ends=at(60 * index + 30),
                            host="web-1"))
             rig.clock.advance(30)
             rig.engine.notifier.flush(rig.engine.connect, force=True)
-        incidents = rig.incidents()
-        self.assertEqual(len(incidents), 3)
-        self.assertTrue(incidents[-1]["flapping"])
-        self.assertEqual(len(rig.tg.of("send")), 2, "the 3rd opening reuses the card of the 2nd")
-        self.assertEqual(rig.notification(incidents[2]["id"])[0], rig.notification(incidents[1]["id"])[0])
-        self.assertIn("[FLAPPING]", rig.tg.calls[-1][2])
+        self.assertEqual(len(rig.incidents()), 3)
+        self.assertEqual(len(rig.tg.of("send")), 3)
 
 
 class DatabaseErrorTests(unittest.TestCase):
@@ -712,9 +708,7 @@ class BufferingToDownTests(unittest.TestCase):
                          [(first["id"], "ups-a", "open")])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["pdu-a"])
         self.assertEqual(incidents[0]["blast_radius"]["at_risk"], [])
-        self.assertFalse(incidents[0]["flapping"])
         self.assertEqual(len(rig.tg.of("send")), 1, "one card from start to end")
-        self.assertNotIn("FLAPPING", rig.tg.calls[-1][2])
         self.assertIn("UpsOutputLost@ups-a", rig.tg.calls[-1][2])
 
     def test_events_show_buffering_then_down_on_one_incident(self):
@@ -807,7 +801,6 @@ class BufferingToDownTests(unittest.TestCase):
         self.assertEqual(sorted((i["root_cause"], i["status"]) for i in incidents),
                          [("ups-a", "open"), ("ups-b", "open")])
         self.assertEqual(len(rig.tg.of("send")), 2)
-        self.assertFalse(any(i["flapping"] for i in incidents))
 
 
 def mains_topology():
@@ -853,7 +846,6 @@ class MainsRootTests(unittest.TestCase):
         self.assertEqual([(i["root_cause"], i["status"]) for i in incidents], [("mains", "open")])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"],
                          ["dc01-srv01", "pdu-a", "pdu-b", "ups-a", "ups-b"])
-        self.assertFalse(incidents[0]["flapping"])
         self.assertEqual(len(rig.tg.of("send")), 1, "one card for the whole blackout")
 
     def test_ups_alert_a_moment_before_mains_moves_to_mains_on_the_same_card(self):
@@ -1352,27 +1344,6 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             "W_oob must come from event-time starts_at (t=0), never last_received_at (t=150)",
         )
 
-    def test_flap_reconstructs_from_incidents_by_root_cause(self):
-        rig = Rig(self, dag=vm2_topology())
-        for idx, start in enumerate((at(0), at(60))):
-            rig.send(http_down("moni-nginx", f"fp-ng-{idx}", start))
-            rig.clock.advance(20)
-            rig.send(http_down("moni-nginx", f"fp-ng-{idx}", start)
-                     | {"status": "resolved", "ends_at": at(60 * idx + 20)})
-            rig.clock.advance(10)
-            rig.engine.tick()
-        sends_before = len(rig.tg.of("send"))
-
-        restarted = self._restart_rig(rig)
-        restarted.send(http_down("moni-nginx", "fp-ng-2", at(120)))
-        incs = restarted.incidents()
-        self.assertEqual(len(incs), 3)
-        self.assertTrue(incs[-1]["flapping"])
-        self.assertEqual(len(restarted.tg.of("send")), sends_before,
-                         "3rd opening after restart reuses the 2nd incident's card")
-        self.assertEqual(restarted.notification(incs[2]["id"])[0],
-                         restarted.notification(incs[1]["id"])[0])
-
     def test_grace_reconstructs_via_symptom_join_across_restart(self):
         rig = Rig(self, dag=vm2_topology())
         rig.send(http_down("moni-nginx", "fp-ng", at(30)), http_down("podinfo", "fp-pod", at(30)))
@@ -1411,7 +1382,7 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
 
     def _run_scenario(self, restart_after_steps: set[int]):
         """16-step lab scenario: nginx outage + recovery stagger, Postgres outage (HTTP 500,
-        Alertmanager resends) + recovery, 3x flapping card reuse, warning->critical escalation, and dag_version change."""
+        Alertmanager resends) + recovery, a 3rd reopening, warning->critical escalation, and dag_version change."""
         vm2 = vm2_topology()
         flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm"}]})
         clock = SimulatedClock(at(10))
@@ -1459,7 +1430,7 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
                               | {"status": "resolved", "ends_at": at(138)})),
             # 11. Flush RESOLVED edit of 2nd cycle (3 transitions on moni-nginx now recorded).
             lambda r: (r.clock.advance(5), r.engine.tick()),
-            # 12. 3rd outage within 10m -> [FLAPPING] triggers and reuses incident #2's card.
+            # 12. 3rd outage within 10m -> its own card (no Engine-side dampening, CLN-01).
             lambda r: (r.clock.advance(15), r.send(http_down("moni-nginx", "fp-ng3", at(158)))),
             # 13. 3rd outage resolves + flushes.
             lambda r: (r.clock.advance(15),
@@ -1489,7 +1460,7 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             (
                 inc["id"], inc["root_cause"], inc["dag_version"], inc["status"],
                 inc["severity"], inc["t0"], inc["root_locked_at"], inc["impact_locked_at"],
-                inc["stabilized_by_timeout"], inc["flapping"], inc["blast_radius"],
+                inc["stabilized_by_timeout"], inc["blast_radius"],
                 inc["resolved_at"],
             )
             for inc in rig.incidents()
@@ -1512,7 +1483,6 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
     def test_restart_after_any_step_k_produces_identical_incidents_and_telegram_state(self):
         n_steps, base_inc, base_cards, base_replies, base_sends, base_reply_cnt = self._run_scenario(set())
         self.assertGreaterEqual(n_steps, 15)
-        self.assertTrue(any(inc[9] for inc in base_inc), "scenario must exercise [FLAPPING]")
         self.assertGreaterEqual(base_reply_cnt, 1, "scenario must exercise CRITICAL escalation reply")
 
         for k in range(1, n_steps + 1):

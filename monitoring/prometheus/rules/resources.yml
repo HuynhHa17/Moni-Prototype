@@ -48,6 +48,7 @@ groups:
           )
           and on(job, instance, host) (up{job="node"} == 1)
         for: 3m
+        keep_firing_for: 5m
         labels:
           severity: warning
           moni_state: anomaly

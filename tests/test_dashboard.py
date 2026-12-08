@@ -325,7 +325,7 @@ class IncidentsDashboardTests(unittest.TestCase):
         sql = self.panels[10]["targets"][0]["rawSql"]
         for column in ("i.id", "i.status", "i.root_cause", "i.severity", "i.t0", "i.resolved_at",
                        "i.dag_version", "i.root_locked_at", "i.impact_locked_at",
-                       "i.stabilized_by_timeout", "i.flapping"):
+                       "i.stabilized_by_timeout"):
             self.assertIn(column, sql)
         for level in ("impacted", "degraded", "at_risk", "unknown"):
             self.assertIn(f"blast_radius_json -> '{level}'", sql)
@@ -483,7 +483,8 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         self.assertEqual(rows["900002"][degraded], "dc01-srv01")
         self.assertEqual(rows["900003"][at_risk], "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)")
         self.assertEqual(rows["900004"][unknown], "cadvisor, node-exporter")
-        self.assertEqual(rows["900005"][12:14], ["hết giờ chờ", "FLAPPING"])
+        self.assertEqual(rows["900005"][12], "hết giờ chờ")
+        self.assertNotIn("FLAPPING", rows["900005"], "CLN-01: no Flapping column")
         self.assertEqual(rows["900006"][impacted:unknown + 1], ["—", "—", "—", "—"], "anomaly: no blast radius")
         self.assertEqual(rows["900001"][degraded], "—")
         self.assertEqual(rows["900001"][5], "", "open: NULL, shown as 'Đang mở' by the column override")

@@ -66,6 +66,14 @@ Khi gốc của một sự cố vừa khôi phục, các triệu chứng của n
 `anomaly` đã gộp vào) chờ 30 giây (`RECOVERY_GRACE`) trước khi được mở thẻ
 riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma" vài giây.
 
+**Chống nhấp nháy tại nguồn (CLN-01).** `HostDown`, `ContainerDown`,
+`ServiceHttpDown`, `ExporterDown`, `ProbeScrapeFailed` và `VpnTunnelDown` có
+`keep_firing_for: 1m`; `HostHighCpu`, `CpuUsageAnomaly`, `HttpTrafficAnomaly`
+và `HttpLatencyAnomaly` có `keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
+trong khoảng đó vẫn là **một** cảnh báo, nên Engine không mở/đóng sự cố liên
+tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ thêm đúng bằng
+`keep_firing_for`; khi đo KPI "thời gian ghi nhận phục hồi" phải trừ khoảng này.
+
 ## Cách đọc một cảnh báo
 
 - **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Webhook lưu
@@ -405,7 +413,7 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Pin cạn (ENG-09):** UpsOnBattery hết ngay khi pin cạn, còn UpsOutputLost
   phải đủ 30 giây mới bật. Engine giữ sự cố của gốc đang chạy pin thêm 90 giây
   (`BUFFERING_HOLD`) chờ tín hiệu sập: cùng sự cố, cùng thẻ được nâng mức,
-  `AT_RISK` thành `IMPACTED`, không có `[FLAPPING]`. Đổi lại, khi UPS về điện
+  `AT_RISK` thành `IMPACTED`, không mở sự cố mới. Đổi lại, khi UPS về điện
   lưới thật thì thẻ chuyển ✅ RESOLVED chậm tối đa 90 giây. Dấu vết trong CSDL:
 
   ```sql

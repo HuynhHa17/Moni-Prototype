@@ -61,8 +61,9 @@ tests:
         exp_samples:
           - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
             value: 1
+      # keep_firing_for: 5m (CLN-01) holds it five more minutes.
       - expr: 'ALERTS{alertname="HostHighCpu"}'
-        eval_time: 16m
+        eval_time: 22m
         exp_samples: []
     alert_rule_test:
       - eval_time: 10m
@@ -137,9 +138,9 @@ tests:
     interval: 15s
     input_series:
       - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
-        values: '0+0.75x24 18+13.5x24'
+        values: '0+0.75x24 18+13.5x44'
       - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
-        values: '1x48'
+        values: '1x68'
     promql_expr_test:
       - expr: 'count by(host) (ALERTS{alertname="HostHighCpu",alertstate="firing"})'
         eval_time: 5m
@@ -147,7 +148,7 @@ tests:
           - labels: '{host="alpha"}'
             value: 1
       - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
-        eval_time: 8m
+        eval_time: 14m
         exp_samples: []
 
   - name: Test filesystem above threshold fires only for its mountpoint

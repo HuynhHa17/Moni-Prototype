@@ -81,6 +81,7 @@ groups:
           )
           and on(job, instance, host) (up{job="node"} == 1)
         for: 10m
+        keep_firing_for: 5m
         labels:
           severity: warning
           moni_state: anomaly
@@ -103,6 +104,7 @@ groups:
           )
           and on(job, instance, host) (up{job="podinfo"} == 1)
         for: 10m
+        keep_firing_for: 5m
         labels:
           severity: warning
           moni_state: anomaly
@@ -124,6 +126,7 @@ groups:
           )
           and on(job, instance, host) (up{job="podinfo"} == 1)
         for: 10m
+        keep_firing_for: 5m
         labels:
           severity: warning
           moni_state: anomaly

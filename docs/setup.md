@@ -224,7 +224,7 @@ Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
 |---|---|
 | `dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
 | `dc-sim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
-| `dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không có `[FLAPPING]` (ENG-09) |
+| `dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không mở sự cố mới (ENG-09) |
 | `dc-sim/simctl delay 60` rồi `dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
 | `dc-sim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
 | `dc-sim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
@@ -294,7 +294,7 @@ bảng `incidents`, `incident_episodes`, `episodes` qua datasource
 
 - **Ô thống kê:** số sự cố đang mở, số cảnh báo thô và số sự cố trong khoảng
   thời gian, tỷ lệ gom (cảnh báo thô / sự cố), % chốt do hết giờ chờ.
-- **Bảng sự cố:** gốc, mức độ, trạng thái chốt, flapping, và 4 cột IMPACTED,
+- **Bảng sự cố:** gốc, mức độ, trạng thái chốt và 4 cột IMPACTED,
   DEGRADED, AT_RISK (kèm TTL), UNKNOWN bóc từ `blast_radius_json`. TTL là giá trị
   Engine tính ở lần cập nhật cuối (khóa `at_risk_ttl`, đơn vị giây).
 - **Sự cố đang chọn:** bấm số sự cố (hoặc chọn biến `Sự cố` ở đầu trang) để xem

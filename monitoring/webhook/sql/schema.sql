@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     root_locked_at        TEXT,
     impact_locked_at      TEXT,
     stabilized_by_timeout INTEGER NOT NULL DEFAULT 0 CHECK (stabilized_by_timeout IN (0, 1)),
-    flapping              INTEGER NOT NULL DEFAULT 0 CHECK (flapping IN (0, 1)),
+    flapping              INTEGER NOT NULL DEFAULT 0 CHECK (flapping IN (0, 1)),  -- deprecated (CLN-01): no longer written
     blast_radius_json     TEXT    NOT NULL DEFAULT '{}',
     resolved_at           TEXT,
     created_at            TEXT    NOT NULL,

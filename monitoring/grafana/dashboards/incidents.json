@@ -558,44 +558,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Flapping"
-            },
-            "properties": [
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "FLAPPING": {
-                        "text": "FLAPPING",
-                        "color": "purple",
-                        "index": 0
-                      }
-                    }
-                  }
-                ]
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-background",
-                  "mode": "basic"
-                }
-              },
-              {
-                "id": "custom.width",
-                "value": 90
-              },
-              {
-                "id": "noValue",
-                "value": "—"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "Chốt do"
             },
             "properties": [
@@ -734,7 +696,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n || ' (' || CASE WHEN x.ttl IS NULL THEN 'TTL = ?' WHEN x.ttl >= 3600 THEN 'TTL = ' || x.ttl / 3600 || 'h' || lpad(((x.ttl % 3600) / 60)::text, 2, '0') || 'm' WHEN x.ttl >= 60 THEN 'TTL = ' || x.ttl / 60 || 'm' || lpad((x.ttl % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || x.ttl || 's' END || ')', ', ' ORDER BY x.n) FROM (SELECT a.n, (i.blast_radius_json -> 'at_risk_ttl' ->> a.n)::int AS ttl FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'at_risk', '[]'::jsonb)) AS a(n)) AS x), '—') AS \"AT_RISK (TTL)\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", CASE WHEN i.flapping = 1 THEN 'FLAPPING' END AS \"Flapping\", i.dag_version AS \"dag_version\" FROM incidents i WHERE $__timeFilter(i.t0) OR i.status = 'open' ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
+          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n || ' (' || CASE WHEN x.ttl IS NULL THEN 'TTL = ?' WHEN x.ttl >= 3600 THEN 'TTL = ' || x.ttl / 3600 || 'h' || lpad(((x.ttl % 3600) / 60)::text, 2, '0') || 'm' WHEN x.ttl >= 60 THEN 'TTL = ' || x.ttl / 60 || 'm' || lpad((x.ttl % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || x.ttl || 's' END || ')', ', ' ORDER BY x.n) FROM (SELECT a.n, (i.blast_radius_json -> 'at_risk_ttl' ->> a.n)::int AS ttl FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'at_risk', '[]'::jsonb)) AS a(n)) AS x), '—') AS \"AT_RISK (TTL)\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", i.dag_version AS \"dag_version\" FROM incidents i WHERE $__timeFilter(i.t0) OR i.status = 'open' ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
         }
       ]
     },

@@ -278,8 +278,6 @@ def render_card(card: dict) -> str:
     else:
         icon = "🔴" if severity == "critical" else "🟠"
         head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {root}"
-    if card.get("flapping"):
-        head += " [FLAPPING]"
     lines = [head]
     radius = card.get("blast_radius") or {}
     ttls = card.get("ttl") or {}
@@ -315,8 +313,6 @@ def _render_anomaly(card: dict, severity: str) -> str:
     else:
         icon = "🟠" if severity == "critical" else "🟡"
         head = f"{icon} [ANOMALY] Bất thường #{card['incident_id']} — tại: {node}"
-    if card.get("flapping"):
-        head += " [FLAPPING]"
     lines = [head, "Chưa có thiết bị hay dịch vụ nào sập; không lan truyền theo sơ đồ phụ thuộc."]
     alerts = card.get("alerts") or []
     if alerts:
@@ -467,31 +463,19 @@ class Notifier:
     # -- publishing ------------------------------------------------------------
 
     def publish(self, conn, incident_id, text: str, severity: str = "warning",
-                reuse_from=None, resolved: bool = False,
+                resolved: bool = False,
                 kind: str = "incident") -> str:
         """Bring the incident's card in line with ``text``.
 
-        * no card yet: reuse the card of a flapping predecessor
-          (``reuse_from``), or send a new one at once;
+        * no card yet: send a new one at once;
         * card exists, same hash: nothing to do;
         * card exists, new text: queue a coalesced edit.
 
-        Returns what happened: sent, reused, queued or unchanged.
+        Returns what happened: sent, queued or unchanged.
         """
         severity = (severity or "warning").lower()
         card = self.card(conn, incident_id)
         if card is None:
-            real = getattr(self.telegram, "real", True)
-            reuse_card = self.card(conn, reuse_from) if reuse_from is not None else None
-            if reuse_card is not None and (is_telegram_id(reuse_card.message_id) or not real):
-                card = Card(message_id=reuse_card.message_id, sent_hash=None, severity=severity)
-                with self._lock:
-                    self.cards[incident_id] = card
-                    self.pending.pop(reuse_from, None)
-                self._clear_pending(conn, reuse_from)
-                self._edit_now(card, text)
-                self._persist(conn, incident_id, card)
-                return "reused"
             message_id = self.telegram.send(self.chat_id, text)
             self.sent += 1
             card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity)
