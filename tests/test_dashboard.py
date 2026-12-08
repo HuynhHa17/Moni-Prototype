@@ -150,7 +150,20 @@ class ServiceDashboardTests(unittest.TestCase):
     def test_uid_and_host_variable(self):
         self.assertEqual(self.dashboard["uid"], "moni-service")
         host_var = self.dashboard["templating"]["list"][0]
-        self.assertEqual(host_var["definition"], "label_values(up, host)")
+        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|podinfo"}, host)')
+        self.assertEqual(host_var["query"]["query"], host_var["definition"])
+
+    def test_collection_panels_tell_missing_target_from_not_installed(self):
+        """DSH-14: -2 = no such target for the host in the inventory, -1 = expected but lost."""
+        for pid, job, text in ((8, "http", "Host này không có kiểm tra HTTP"),
+                               (9, "podinfo", "Host này không chạy podinfo")):
+            with self.subTest(panel=pid):
+                expr = self.panels[pid]["targets"][0]["expr"]
+                self.assertIn(f'moni:target_expected{{job="{job}",host="$host"}}', expr)
+                self.assertTrue(expr.endswith("or on() vector(-2)"), expr)
+                mapping = self.panels[pid]["fieldConfig"]["defaults"]["mappings"][0]["options"]
+                self.assertEqual(mapping["-2"]["text"], text)
+                self.assertEqual(mapping["-1"]["text"], "CHƯA XÁC ĐỊNH")
 
     def test_probes_separate_nginx_and_podinfo_with_unknown_fallback(self):
         nginx_expr = self.panels[1]["targets"][0]["expr"]
@@ -183,6 +196,32 @@ class ServiceDashboardTests(unittest.TestCase):
             for target in panel.get("targets", []):
                 self.assertNotIn("{{instance}}", target.get("legendFormat", ""))
 
+
+
+class ContainerDashboardTests(unittest.TestCase):
+    """DSH-14: only hosts with cAdvisor, and a clear text for a host without it."""
+
+    def setUp(self):
+        path = ROOT / "monitoring/grafana/dashboards/container.json"
+        self.dashboard = json.loads(path.read_text(encoding="utf-8"))
+        self.panels = {panel["id"]: panel for panel in self.dashboard["panels"]}
+
+    def test_host_variable_lists_only_cadvisor_hosts(self):
+        host_var = self.dashboard["templating"]["list"][0]
+        self.assertEqual(host_var["definition"], 'label_values(up{job="cadvisor"}, host)')
+        self.assertEqual(host_var["query"]["query"], host_var["definition"])
+
+    def test_collection_panel_says_when_the_host_has_no_cadvisor(self):
+        panel = self.panels[1]
+        self.assertEqual(panel["title"], "Thu thập · cAdvisor")
+        expr = panel["targets"][0]["expr"]
+        self.assertTrue(expr.startswith('max(up{job="cadvisor",host="$host"})'), expr)
+        self.assertIn('moni:target_expected{job="cadvisor",host="$host"}', expr)
+        self.assertTrue(expr.endswith("or on() vector(-2)"), expr)
+        mapping = panel["fieldConfig"]["defaults"]["mappings"][0]["options"]
+        self.assertEqual({k: v["text"] for k, v in mapping.items()},
+                         {"-2": "Host này không cài cAdvisor", "-1": "CHƯA XÁC ĐỊNH",
+                          "0": "MẤT", "1": "ĐANG THU"})
 
 
 class AllDashboardsSuiteTests(unittest.TestCase):
@@ -322,6 +361,19 @@ class IncidentsDashboardTests(unittest.TestCase):
                     self.assertNotIn((x, y), cells, panel["title"])
                     cells[(x, y)] = panel["title"]
 
+    def test_empty_cells_have_their_own_text(self):
+        """DSH-12b: "Chưa có sự cố" only for a table without rows, not for every empty cell."""
+        table = self.panels[10]
+        self.assertEqual(table["fieldConfig"]["defaults"]["noValue"], "Chưa có sự cố")
+        per_column = {o["matcher"]["options"]: p["value"]
+                      for o in table["fieldConfig"]["overrides"] for p in o["properties"] if p["id"] == "noValue"}
+        self.assertEqual(per_column["Đóng lúc"], "Đang mở")
+        self.assertEqual(per_column["Chốt gốc"], "chưa chốt")
+        self.assertEqual(per_column["Chốt ảnh hưởng"], "chưa chốt")
+        sql = table["targets"][0]["rawSql"]
+        self.assertEqual(sql.count("'—') AS"), 4, "IMPACTED/DEGRADED/AT_RISK/UNKNOWN show — when empty")
+        self.assertNotIn("ELSE '' END AS", sql, "no blank strings that look like missing data")
+
     def test_seed_follows_foreign_key_order_and_covers_every_case(self):
         seed = SEED.read_text(encoding="utf-8")
         order = [seed.index(f"INSERT INTO {table} ")
@@ -331,6 +383,16 @@ class IncidentsDashboardTests(unittest.TestCase):
                        '"at_risk_ttl"', "'open'", "'resolved'", "'root'", "'symptom'", "anomaly:"):
             self.assertIn(needle, seed)
         self.assertEqual(seed.count("\nON CONFLICT DO NOTHING;"), 4, "safe to load twice")
+        self.assertLess(seed.index("RAISE EXCEPTION"), seed.index("INSERT INTO dag_snapshots "),
+                        "the guard runs before any insert")
+        self.assertIn("moni.allow_seed", seed)
+
+    def test_unseed_deletes_seed_rows_in_foreign_key_order(self):
+        unseed = (SEED.parent / "unseed_incidents.sql").read_text(encoding="utf-8")
+        tables = re.findall(r"^DELETE FROM (\w+)", unseed, flags=re.M)
+        self.assertEqual(tables, ["notifications", "incident_episodes", "incidents", "episodes", "dag_snapshots"])
+        for line in re.findall(r"^DELETE FROM .*(?:\n .*)*", unseed, flags=re.M):
+            self.assertTrue("seed-dsh12" in line or "'seed-'" in line, line)
 
 
 @unittest.skipUnless(os.environ.get("MONI_TEST_PG_DSN"),
@@ -378,6 +440,34 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
                 self.run_sql(expand_macros(sql))
                 self.run_sql(expand_macros(sql, incident=""))  # no incident chosen yet
 
+    def test_seed_refuses_a_database_with_real_incidents_and_unseed_keeps_them(self):
+        """DSH-12b on its own schema: one real incident (id 1) next to the seed."""
+        schema = f"dsh12b_{uuid.uuid4().hex[:8]}"
+        cls = type(self)
+        saved, cls.schema = cls.schema, schema
+        try:
+            cls.run_sql(f"CREATE SCHEMA {schema}", search_path=False)
+            cls.run_sql(SCHEMA_PG.read_text(encoding="utf-8"))
+            cls.run_sql("INSERT INTO dag_snapshots VALUES ('real', '{}', now());"
+                        " INSERT INTO incidents (root_cause, dag_version, t0, created_at, updated_at)"
+                        " VALUES ('moni-nginx', 'real', now(), now(), now());")
+            seed = SEED.read_text(encoding="utf-8")
+            with self.assertRaises(AssertionError) as refused:
+                cls.run_sql(seed)
+            self.assertIn("moni.allow_seed", str(refused.exception))
+            self.assertEqual(cls.run_sql("SELECT count(*) FROM incidents"), [["1"]], "nothing loaded")
+
+            cls.run_sql("SET moni.allow_seed = 'on';\n" + seed)
+            self.assertEqual(cls.run_sql("SELECT count(*) FROM incidents"), [["8"]])
+
+            cls.run_sql((SEED.parent / "unseed_incidents.sql").read_text(encoding="utf-8"))
+            self.assertEqual(cls.run_sql("SELECT id, root_cause FROM incidents"), [["1", "moni-nginx"]])
+            self.assertEqual(cls.run_sql("SELECT count(*) FROM episodes"), [["0"]])
+            self.assertEqual(cls.run_sql("SELECT dag_version FROM dag_snapshots"), [["real"]])
+        finally:
+            cls.run_sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE", search_path=False)
+            cls.schema = saved
+
     def test_stats_on_the_seed(self):
         self.assertEqual(self.query("Sự cố đang mở"), [["4"]])
         self.assertEqual(self.query("Sự cố"), [["7"]])
@@ -394,13 +484,15 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         self.assertEqual(rows["900003"][at_risk], "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)")
         self.assertEqual(rows["900004"][unknown], "cadvisor, node-exporter")
         self.assertEqual(rows["900005"][12:14], ["hết giờ chờ", "FLAPPING"])
-        self.assertEqual(rows["900006"][impacted:unknown + 1], ["", "", "", ""], "anomaly: no blast radius")
+        self.assertEqual(rows["900006"][impacted:unknown + 1], ["—", "—", "—", "—"], "anomaly: no blast radius")
+        self.assertEqual(rows["900001"][degraded], "—")
+        self.assertEqual(rows["900001"][5], "", "open: NULL, shown as 'Đang mở' by the column override")
 
     def test_selected_incident_levels_and_episodes(self):
         levels = self.query("Vùng ảnh hưởng của sự cố #${incident}", incident="900003")
-        self.assertEqual(levels, [["IMPACTED", "0", ""], ["DEGRADED", "0", ""],
+        self.assertEqual(levels, [["IMPACTED", "0", "—"], ["DEGRADED", "0", "—"],
                                   ["AT_RISK", "2", "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)"],
-                                  ["UNKNOWN", "0", ""]])
+                                  ["UNKNOWN", "0", "—"]])
         episodes = self.query("Cảnh báo thành phần của sự cố #${incident}", incident="900001")
         self.assertEqual([(r[0], r[1], r[2], r[4]) for r in episodes],
                          [("root", "ServiceHttpDown", "moni-nginx", "down"),

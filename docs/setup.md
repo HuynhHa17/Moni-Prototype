@@ -245,7 +245,9 @@ bảng `incidents`, `incident_episodes`, `episodes` qua datasource
 - **Sự cố đang chọn:** bấm số sự cố (hoặc chọn biến `Sự cố` ở đầu trang) để xem
   4 lớp và các cảnh báo thành phần (`root`/`symptom`).
 
-Chưa có sự cố thật thì nạp dữ liệu mẫu (id từ 900001, nạp lại không sao):
+**Dữ liệu mẫu chỉ dành cho DB demo hoặc DB kiểm thử.** File
+`seed_incidents.sql` nạp sự cố mẫu (id từ 900001, `dag_version = 'seed-dsh12'`,
+episode có fingerprint bắt đầu bằng `seed-`); nạp lại nhiều lần không sao:
 
 ```bash
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
@@ -253,8 +255,34 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres 
   < monitoring/webhook/tests/fixtures/seed_incidents.sql
 ```
 
-Lệnh xóa dữ liệu mẫu nằm ở đầu file `seed_incidents.sql`. Nhớ xóa trước khi đo
-KPI thật, vì các ô thống kê đếm cả dữ liệu mẫu.
+- **Chốt chặn:** nếu DB đã có sự cố thật (id < 900001), file seed dừng lại
+  và không ghi gì. Muốn nạp vào DB đó (ví dụ để chụp màn hình), phải bật cờ
+  một cách tường minh:
+
+  ```bash
+  (echo "SET moni.allow_seed = 'on';"; cat monitoring/webhook/tests/fixtures/seed_incidents.sql) | \
+    sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+    sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+  ```
+
+- **Engine bỏ qua dữ liệu mẫu:** các truy vấn mà Engine dùng để dựng lại trạng
+  thái đều loại episode `seed-*` và sự cố `seed-dsh12`. Vì vậy dữ liệu mẫu
+  không sinh thẻ Telegram, và một cảnh báo thật trùng gốc với sự cố mẫu vẫn
+  được mở thành sự cố riêng.
+- **Dọn dữ liệu mẫu:** chạy `unseed_incidents.sql`. File này xóa theo thứ tự
+  khóa ngoại (notifications → incident_episodes → incidents → episodes →
+  dag_snapshots) và chỉ đụng tới hàng mẫu:
+
+  ```bash
+  sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+    sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+    < monitoring/webhook/tests/fixtures/unseed_incidents.sql
+  ```
+
+  Nhớ dọn trước khi đo KPI thật, vì các ô thống kê đếm cả dữ liệu mẫu. Nếu đã
+  nạp seed khi webhook còn chạy bản cũ (trước DSH-12b), Engine cũ có thể đã
+  coi episode mẫu là đang firing và gửi thẻ. Sau khi dọn, các sự cố do nó tạo
+  sẽ tự đóng.
 
 ## 7. Chạy bộ kiểm thử tự động trong mã nguồn
 

@@ -13,17 +13,35 @@
 -- every insert is ON CONFLICT DO NOTHING: loading it twice changes nothing.
 -- Times are relative to now(), so the rows fall in the dashboard's default range.
 --
--- Load on VM1:
+-- FOR A DEMO OR TEST DATABASE ONLY. The script refuses to run on a database
+-- that already holds real incidents (id < 900001): the dashboard figures would
+-- mix demo and real data. The Engine itself never reads these rows back
+-- (dag_version seed-dsh12, fingerprints seed-*), so they never reach Telegram.
+--
+-- Load into an empty / demo database:
 --   sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
 --     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
 --     < monitoring/webhook/tests/fixtures/seed_incidents.sql
--- Remove again (seed rows only):
---   DELETE FROM incident_episodes WHERE incident_id BETWEEN 900001 AND 900999;
---   DELETE FROM incidents WHERE id BETWEEN 900001 AND 900999;
---   DELETE FROM episodes WHERE id BETWEEN 900001 AND 900999;
---   DELETE FROM dag_snapshots WHERE dag_version = 'seed-dsh12';
+-- Load anyway next to real incidents (you know the figures will be mixed):
+--   (echo "SET moni.allow_seed = 'on';"; cat monitoring/webhook/tests/fixtures/seed_incidents.sql) \
+--     | sudo docker compose ... exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+-- Remove: monitoring/webhook/tests/fixtures/unseed_incidents.sql
 
 BEGIN;
+
+-- 0. Guard: never mix demo rows into a database with real incidents.
+DO $guard$
+DECLARE
+    real_incidents bigint;
+BEGIN
+    SELECT count(*) INTO real_incidents FROM incidents WHERE id < 900001;
+    IF real_incidents > 0 AND COALESCE(current_setting('moni.allow_seed', true), '') <> 'on' THEN
+        RAISE EXCEPTION 'seed_incidents.sql: database already has % real incident(s); demo data would '
+                        'mix into the dashboard figures. Nothing was loaded. Override with '
+                        'SET moni.allow_seed = ''on''; before this script.', real_incidents;
+    END IF;
+END
+$guard$;
 
 -- 1. dag_snapshots ----------------------------------------------------------------
 INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES

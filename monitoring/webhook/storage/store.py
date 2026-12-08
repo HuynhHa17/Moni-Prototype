@@ -324,6 +324,7 @@ def open_incident(conn, root_cause, dag_version, t0, created_at=None, severity=N
     """The open incident of a root, created if there is none yet."""
     row = _run(conn,
                "SELECT id FROM incidents WHERE root_cause = ? AND status = 'open'"
+               f" AND {NOT_SEED_INCIDENT}"   # never adopt a demo incident of the same root
                " ORDER BY id DESC LIMIT 1",
                (root_cause,), fetch="one")
     if row is not None:
@@ -515,11 +516,20 @@ def _as_json(value):
     return value if value is not None else {}
 
 
+# Demo rows of monitoring/webhook/tests/fixtures/seed_incidents.sql (DSH-12b).
+# The Engine never reads them back: no correlation, no hydration, no Telegram.
+# Alertmanager fingerprints are hex, so the "seed-" prefix cannot clash.
+SEED_DAG_VERSION = "seed-dsh12"
+NOT_SEED_EPISODE = "substr(fingerprint, 1, 5) <> 'seed-'"
+NOT_SEED_INCIDENT = f"dag_version <> '{SEED_DAG_VERSION}'"
+
+
 def firing_episodes(conn) -> list[dict]:
     """Every episode still firing, oldest first."""
     rows = _run(conn,
                 "SELECT id, fingerprint, starts_at, alertname, host, service, severity,"
                 " labels_json, annotations_json, forced_unknown FROM episodes WHERE status = 'firing'"
+                f" AND {NOT_SEED_EPISODE}"
                 " ORDER BY starts_at, id",
                 fetch="all")
     out = []
@@ -544,7 +554,8 @@ def set_forced_unknown(conn, fingerprints) -> None:
 
 def forced_unknown_fingerprints(conn) -> set[str]:
     rows = _run(conn,
-                "SELECT DISTINCT fingerprint FROM episodes WHERE status = 'firing' AND forced_unknown = 1",
+                "SELECT DISTINCT fingerprint FROM episodes WHERE status = 'firing' AND forced_unknown = 1"
+                f" AND {NOT_SEED_EPISODE}",
                 fetch="all")
     return {str(r[0]) for r in rows}
 
@@ -552,7 +563,8 @@ def forced_unknown_fingerprints(conn) -> set[str]:
 def episode_watermark_rows(conn) -> list[dict]:
     """Event-time fields of every stored episode, to rebuild per-source watermarks."""
     rows = _run(conn,
-                "SELECT alertname, status, starts_at, ends_at, labels_json FROM episodes ORDER BY id",
+                f"SELECT alertname, status, starts_at, ends_at, labels_json FROM episodes WHERE {NOT_SEED_EPISODE}"
+                " ORDER BY id",
                 fetch="all")
     return [{
         "alertname": r[0],
@@ -567,7 +579,7 @@ def recent_incidents_for_flap(conn, since_iso: str) -> list[dict]:
     """Incidents of any root_cause active since ``since_iso``, ordered chronologically."""
     rows = _run(conn,
                 "SELECT id, root_cause, status, t0, created_at, resolved_at FROM incidents"
-                " WHERE root_cause IN ("
+                f" WHERE {NOT_SEED_INCIDENT} AND root_cause IN ("
                 "     SELECT DISTINCT root_cause FROM incidents"
                 "     WHERE t0 >= ? OR created_at >= ? OR (resolved_at IS NOT NULL AND resolved_at >= ?)"
                 " ) ORDER BY id ASC",
@@ -588,6 +600,7 @@ def active_symptom_graces(conn, cutoff_iso: str) -> list[tuple[int, str]]:
                 "SELECT ie.episode_id, i.resolved_at FROM incident_episodes ie"
                 " JOIN incidents i ON i.id = ie.incident_id"
                 " WHERE ie.role = 'symptom' AND i.status = 'resolved'"
+                f" AND i.{NOT_SEED_INCIDENT}"
                 "   AND i.resolved_at IS NOT NULL AND i.resolved_at > ?"
                 " ORDER BY i.id ASC",
                 (cutoff_iso,), fetch="all")
@@ -645,7 +658,8 @@ def linked_episodes(conn, incident_id) -> list[dict]:
 
 
 def open_incidents(conn) -> list[dict]:
-    rows = _run(conn, "SELECT id FROM incidents WHERE status = 'open' ORDER BY id", fetch="all")
+    rows = _run(conn, f"SELECT id FROM incidents WHERE status = 'open' AND {NOT_SEED_INCIDENT} ORDER BY id",
+                fetch="all")
     return [get_incident(conn, int(r[0])) for r in rows]
 
 

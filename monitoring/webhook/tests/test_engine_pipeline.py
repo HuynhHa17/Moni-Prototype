@@ -573,6 +573,49 @@ class ServiceNodeTests(unittest.TestCase):
         self.assertEqual(dagmod.load_json(dag.to_json()).resolve("nginx"), "moni-nginx")
 
 
+def load_seed_rows(rig):
+    """What seed_incidents.sql leaves in a database: a firing demo alert on pdu-a
+    and its open demo incident (dag_version seed-dsh12)."""
+    conn = store.connect(rig.db)
+    try:
+        conn.execute("INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES (?, ?, ?)",
+                     (store.SEED_DAG_VERSION, '{"seed": "DSH-12"}', at(0)))
+        store.record_alerts(conn, "seed", [alert("PduOutletDown", "seed-pdu-a", at(0), severity="critical",
+                                                 node="pdu-a", moni_state="down")])
+        incident = store.open_incident(conn, "pdu-a", store.SEED_DAG_VERSION, at(0), severity="critical")
+        conn.commit()
+        return incident
+    finally:
+        conn.close()
+
+
+class SeedDataTests(unittest.TestCase):
+    """DSH-12b: demo rows of seed_incidents.sql never reach the Engine or Telegram."""
+
+    def test_engine_ignores_seed_rows(self):
+        rig = Rig(self)
+        seed = load_seed_rows(rig)
+        rig.engine.tick()
+        rig.clock.advance(60)
+        rig.engine.tick()
+        self.assertEqual(rig.tg.calls, [], "no card for demo data")
+        self.assertEqual([(i["id"], i["status"]) for i in rig.incidents()], [(seed, "open")],
+                         "the demo incident is neither adopted nor resolved")
+        self.assertEqual(rig.links(seed), [])
+
+    def test_real_alert_on_the_same_root_gets_its_own_incident(self):
+        rig = Rig(self)
+        seed = load_seed_rows(rig)
+        rig.send(alert("PduOutletDown", "fp-real", at(30), severity="critical", node="pdu-a", moni_state="down"))
+        incidents = rig.incidents()
+        real = [i for i in incidents if i["id"] != seed]
+        self.assertEqual(len(real), 1)
+        self.assertEqual(real[0]["root_cause"], "pdu-a")
+        self.assertEqual(rig.incident(seed)["status"], "open")
+        self.assertEqual(len(rig.links(real[0]["id"])), 1, "only the real alert, not the demo one")
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+
 class LabTuningTests(unittest.TestCase):
     """Findings of the 2-VM lab run: cards #14/#15, #16 and #17."""
 
