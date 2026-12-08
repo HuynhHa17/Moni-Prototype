@@ -37,8 +37,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Run webhook tests
         run: python -m unittest discover -s monitoring/webhook/tests -v
-      - name: Run sentinel tests
-        run: python -m unittest discover -s sentinel/tests -v
+      - name: Run deadman tests
+        run: python -m unittest discover -s deadman -v
       - name: Run dc-sim tests
         run: python -m unittest discover -s dc-sim/tests -v
 
@@ -64,7 +64,6 @@ jobs:
           # CLN-06: without --profile sim neither simulator nor redfish-exporter starts.
           ! docker compose -f workload/compose.yaml config --services | grep -qx dc-sim
           ! docker compose -f monitoring/compose.yaml config --services | grep -qx redfish-exporter
-          docker compose -f sentinel/compose.yaml config -q
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \
@@ -81,7 +80,7 @@ jobs:
         run: |
           # Real tokens live only on VM1 (gitignored); CI needs the files to exist.
           printf '000000000:ci-placeholder-telegram-token\n' > monitoring/alertmanager/telegram_bot_token
-          printf 'ci-placeholder-sentinel-token\n' > monitoring/alertmanager/sentinel_token
+          printf 'ci-placeholder-deadman-token\n' > monitoring/alertmanager/deadman_token
       - name: Validate Alertmanager config with amtool
         run: |
           docker run --rm --entrypoint amtool \
@@ -91,14 +90,11 @@ jobs:
           docker run --rm --entrypoint /bin/sh \
             -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
             -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
-            -e AM_SENTINEL_TAILSCALE_URL=http://100.64.0.10:9095/ \
-            -e AM_SENTINEL_URL=https://sentinel.example.com/ \
+            -e AM_DEADMAN_URL=https://deadman.example.com/ \
             prom/alertmanager:v0.28.1 \
             -c '
               sed "s/chat_id: -1000000000000\$/chat_id: ${AM_TELEGRAM_CHAT_ID:--1000000000000}/" /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
-              printf "    webhook_configs:\n" >> /tmp/alertmanager.yml
-              printf "      - url: %s/heartbeat?path=tailscale&stage=am\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/sentinel_token\n" "${AM_SENTINEL_TAILSCALE_URL%/}" >> /tmp/alertmanager.yml
-              printf "      - url: %s/heartbeat?path=public&stage=am\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/sentinel_token\n" "${AM_SENTINEL_URL%/}" >> /tmp/alertmanager.yml
+              printf "    webhook_configs:\n      - url: %s/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token\n" "${AM_DEADMAN_URL%/}" >> /tmp/alertmanager.yml
               amtool check-config /tmp/alertmanager.yml
             '
       - name: Verify Alertmanager routing (Watchdog on both routes, Engine bypass)
@@ -110,7 +106,7 @@ jobs:
               config routes test --config.file=/etc/alertmanager/alertmanager.yml \
               --verify.receivers="$1" "${@:2}"
           }
-          route sentinel,engine alertname=Watchdog
+          route deadman,engine alertname=Watchdog
           route telegram-direct alertname=EngineDown
           route telegram-direct alertname=EngineLagging
           route telegram-direct alertname=EngineFailOpen stage=ingest

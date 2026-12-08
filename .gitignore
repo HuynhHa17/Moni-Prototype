@@ -10,7 +10,7 @@ venv/
 !.env.example
 inventory.yml
 monitoring/alertmanager/telegram_bot_token
-monitoring/alertmanager/sentinel_token
+monitoring/alertmanager/deadman_token
 
 # Runtime data
 *.db

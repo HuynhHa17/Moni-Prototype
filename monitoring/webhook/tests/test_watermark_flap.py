@@ -1,29 +1,26 @@
-"""PR 2a: clock, watermark, flap dampener, TTL forecaster and Sentinel client."""
+"""PR 2a: clock, watermark, flap dampener and TTL forecaster."""
 
 import io
 import json
 import pathlib
 import sys
-import tempfile
 import unittest
 import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from core import dag as dagmod  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from core.correlator import DOWN, UNKNOWN, UP  # noqa: E402
 from core.flap import FlapDampener  # noqa: E402
 from core.ttl_forecaster import TtlForecaster, format_ttl  # noqa: E402
 from core.watermark import (  # noqa: E402
-    AZURE, OOB, PROMETHEUS, IncidentClock, Watermarks, branch_sources, max_propagation,
+    OOB, PROMETHEUS, IncidentClock, Watermarks, branch_sources, max_propagation,
 )
-from delivery.sentinel_client import SentinelClient, vpn_tunnel_obs  # noqa: E402
 
 T0 = parse_time("2026-12-10T09:00:00Z")
 
 
 def topology():
-    """DC branch (SNMP/Redfish) beside an unrelated cloud branch (Azure)."""
+    """DC branch (SNMP/Redfish) beside an unrelated cloud branch (Prometheus via the tunnel)."""
     return dagmod.load_topology({"nodes": [
         {"id": "ups-a", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"], "propagation_delay": 10},
@@ -75,16 +72,15 @@ class WatermarkTests(unittest.TestCase):
 
     def test_branch_sources_and_max_propagation(self):
         self.assertEqual(branch_sources(self.dag, "ups-a"), {OOB, PROMETHEUS})
-        self.assertEqual(branch_sources(self.dag, "cloud-workload"), {AZURE})
+        self.assertEqual(branch_sources(self.dag, "cloud-workload"), {PROMETHEUS})
         self.assertEqual(max_propagation(self.dag, "ups-a"), 30)
 
-    def test_dc_incident_does_not_wait_for_azure(self):
-        """Section 3.2: a lab incident waits at most the 90 s SNMP lag, never Azure's 5 minutes."""
+    def test_dc_incident_waits_for_the_snmp_lag(self):
+        """Section 3.2: a lab incident waits at most the 90 s SNMP lag."""
         incident = IncidentClock.for_root(self.dag, "ups-a", T0, self.marks)
         self.assertEqual(incident.timeout, 180)  # 2 x max L over {prometheus 30, oob 90}
-        for source in (PROMETHEUS, OOB, AZURE):
+        for source in (PROMETHEUS, OOB):
             self.marks.set_alive(source, True)
-        self.marks.set_alive(AZURE, True, data_time=T0 - 600)  # Azure far behind
         self.marks.observe(OOB, T0)
 
         lock = incident.check(self.marks, T0 + 60)
@@ -95,14 +91,6 @@ class WatermarkTests(unittest.TestCase):
         lock = incident.check(self.marks, T0 + 120)
         self.assertTrue(lock.impact_locked)
         self.assertFalse(lock.stabilized_by_timeout)
-
-    def test_cloud_incident_follows_the_azure_data_time(self):
-        incident = IncidentClock.for_root(self.dag, "cloud-workload", T0, self.marks)
-        self.assertEqual(incident.timeout, 600)
-        self.marks.set_alive(AZURE, True, data_time=T0 + 200)
-        self.assertFalse(incident.check(self.marks, T0 + 400).root_locked)  # mark = T0 - 100
-        self.marks.set_alive(AZURE, True, data_time=T0 + 300)
-        self.assertTrue(incident.check(self.marks, T0 + 410).root_locked)
 
     def test_stuck_source_locks_by_timeout_after_t_max(self):
         incident = IncidentClock.for_root(self.dag, "ups-a", T0, self.marks)
@@ -117,8 +105,8 @@ class WatermarkTests(unittest.TestCase):
         self.assertTrue(incident.check(self.marks, T0 + 30 + 180).impact_locked)
 
     def test_timeout_is_capped_at_ten_minutes(self):
-        marks = Watermarks({PROMETHEUS: 30, OOB: 90, AZURE: 900})
-        incident = IncidentClock.for_root(self.dag, "cloud-workload", T0, marks)
+        marks = Watermarks({PROMETHEUS: 30, OOB: 900})
+        incident = IncidentClock.for_root(self.dag, "ups-a", T0, marks)
         self.assertEqual(incident.timeout, 600)
 
     def test_unknown_source_is_never_assumed_caught_up(self):
@@ -186,42 +174,6 @@ class TtlForecasterTests(unittest.TestCase):
         self.assertEqual(format_ttl(750), "TTL = 12m30s")
         self.assertEqual(format_ttl(3900), "TTL = 1h05m")
         self.assertEqual(format_ttl(42), "TTL = 42s")
-
-
-class SentinelClientTests(unittest.TestCase):
-    def test_not_configured_means_unknown(self):
-        status = SentinelClient("").status()
-        self.assertFalse(status.reachable)
-        self.assertEqual(status.state("cloud-workload"), UNKNOWN)
-
-    def test_unreachable_means_unknown(self):
-        client = SentinelClient("https://sentinel.example", opener=opener_raising(
-            urllib.error.URLError("timed out")))
-        status = client.status()
-        self.assertFalse(status.reachable)
-        self.assertEqual(status.state("cloud-workload"), UNKNOWN)
-
-    def test_status_is_parsed_and_sent_with_bearer_token(self):
-        with tempfile.TemporaryDirectory() as raw:
-            token = pathlib.Path(raw) / "sentinel_token"
-            token.write_text("s3cret\n", encoding="utf-8")
-            seen = []
-            client = SentinelClient("https://sentinel.example/", token_file=token,
-                                    opener=opener_returning({"cloud-workload": "up", "other": "down",
-                                                             "odd": "maybe"}, seen))
-            status = client.status()
-        self.assertTrue(status.reachable)
-        self.assertEqual(status.state("cloud-workload"), UP)
-        self.assertEqual(status.state("other"), DOWN)
-        self.assertEqual(status.state("odd"), UNKNOWN)
-        self.assertEqual(seen[0].full_url, "https://sentinel.example/status")
-        self.assertEqual(seen[0].get_header("Authorization"), "Bearer s3cret")
-
-    def test_vpn_tunnel_observation(self):
-        self.assertEqual(vpn_tunnel_obs(1, 3, sentinel_reachable=False), UP)
-        self.assertEqual(vpn_tunnel_obs(0, 3, sentinel_reachable=True), DOWN)
-        self.assertEqual(vpn_tunnel_obs(0, 3, sentinel_reachable=False), UNKNOWN)
-        self.assertEqual(vpn_tunnel_obs(0, 0, sentinel_reachable=True), UNKNOWN)
 
 
 if __name__ == "__main__":

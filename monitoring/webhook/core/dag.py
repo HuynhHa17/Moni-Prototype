@@ -210,7 +210,7 @@ def load_topology(topology: dict) -> Dag:
 
     Each entry of ``topology.nodes`` has an ``id``, optional ``kind``,
     ``gate`` (ALL by default), ``k`` (K_OF_N only), ``ttl_query``,
-    ``source`` (telemetry source for the watermark: prometheus, oob, azure),
+    ``source`` (telemetry source for the watermark: prometheus or oob),
     ``aliases`` (other names alerts use for the node, such as the Compose
     service ``nginx`` of the node ``moni-nginx``), ``simulated`` (true for
     nodes fed by dc-sim; cards mark them "(mô phỏng)"),
@@ -261,7 +261,7 @@ def load_topology(topology: dict) -> Dag:
                           for a_idx, a in enumerate(_as_list(raw.get("aliases"), f"{where}.aliases"))),
         )
         if nodes[nid].source and not _ID_RE.fullmatch(nodes[nid].source):
-            raise DagError(f"{where}.source must be a label such as prometheus, oob or azure")
+            raise DagError(f"{where}.source must be a label such as prometheus or oob")
         default_delay = _delay(raw.get("propagation_delay", 0), f"{where}.propagation_delay")
         pending.append((
             nid,

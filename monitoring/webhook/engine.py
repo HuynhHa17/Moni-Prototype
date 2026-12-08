@@ -13,7 +13,7 @@ from core.dag import Dag, load_json as load_dag_json
 from core.flap import FlapDampener
 from core.ttl_forecaster import TtlForecaster, format_ttl
 from core.watermark import (
-    AZURE, DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
+    DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
 )
 from delivery.metrics import METRICS, _FAILOPEN_STAGES
 from delivery.notifier import (
@@ -21,7 +21,6 @@ from delivery.notifier import (
     TelegramError, is_telegram_id, render_card,
 )
 from delivery.payload import normalize_alert
-from delivery.sentinel_client import SentinelClient, SentinelStatus, vpn_tunnel_obs
 from storage import store
 from storage.failopen import FailOpen, read_wal
 from storage.reconciler import Reconciler
@@ -33,7 +32,7 @@ log = logging.getLogger("webhook")
 # Correlation & Blast Radius Engine (spec v12, section 3).
 #
 #   1. Ingest       -> episodes / events
-#   2. Correlator   -> evaluate / attribute (+ Sentinel /status), incidents,
+#   2. Correlator   -> evaluate / attribute, incidents,
 #                      incident_episodes
 #   3. TTL          -> Prometheus; a failure only gives "TTL = ?"
 #   4. Flap         -> incidents.flapping
@@ -177,8 +176,8 @@ def _alert_name(ep: dict) -> str:
 
 class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None, failopen=None,
-                 sentinel=None, forecaster=None, flap=None, watermarks=None,
-                 metrics=None, async_heartbeat=True, recovery_grace=RECOVERY_GRACE,
+                 forecaster=None, flap=None, watermarks=None,
+                 metrics=None, recovery_grace=RECOVERY_GRACE,
                  active_sources=None, buffering_hold=BUFFERING_HOLD):
         self.db_target = db_target
         self.clock = clock or RealClock()
@@ -187,7 +186,6 @@ class Engine:
         self.notifier = notifier or Notifier(telegram, "local", self.clock)
         self.failopen = failopen or FailOpen(self.notifier.telegram, self.notifier.chat_id,
                                              _default_wal(db_target), self.clock)
-        self.sentinel = sentinel or SentinelClient()
         self.forecaster = forecaster or TtlForecaster()
         self.flap = flap or FlapDampener()
         lags = dict(DEFAULT_LAGS)
@@ -195,12 +193,11 @@ class Engine:
             lags.setdefault(source_of(node), DEFAULT_LAGS[PROMETHEUS])
         self.watermarks = watermarks or Watermarks(lags)
         self.metrics = metrics or METRICS
-        self.async_heartbeat = async_heartbeat
         self.recovery_grace = float(recovery_grace)
         self.buffering_hold = float(buffering_hold)
         # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
-        # topology that nothing scrapes yet (oob before DC-01, azure before
-        # CLD-03) never reports, so a watermark waiting for it could only end
+        # topology that nothing scrapes yet (oob without SNMP/Redfish targets)
+        # never reports, so a watermark waiting for it could only end
         # by timeout. It is left out of S(I) until it is deployed.
         # None (tests, library use) keeps every source of the spec.
         self.active_sources = (set(DEFAULT_LAGS) if active_sources is None
@@ -250,11 +247,6 @@ class Engine:
         wal = os.environ.get("WEBHOOK_FAILOPEN_WAL") or _default_wal(
             os.environ.get("WEBHOOK_DB", "history.db"))
         failopen = FailOpen(telegram, chat_id, wal, clock)
-        sentinel = SentinelClient(
-            url=os.environ.get("SENTINEL_URL", ""),
-            tailscale_url=os.environ.get("SENTINEL_TAILSCALE_URL", ""),
-            token_file=os.environ.get("SENTINEL_TOKEN_FILE") or None,
-        )
         prometheus = os.environ.get("PROMETHEUS_URL", "")
         active = {s.strip() for s in os.environ.get("ENGINE_SOURCES", PROMETHEUS).split(",") if s.strip()}
         unknown = active - set(DEFAULT_LAGS)
@@ -262,7 +254,7 @@ class Engine:
             log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
         log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier, failopen=failopen,
-                     sentinel=sentinel, forecaster=TtlForecaster(prometheus), metrics=metrics,
+                     forecaster=TtlForecaster(prometheus), metrics=metrics,
                      active_sources=active & set(DEFAULT_LAGS))
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
@@ -598,19 +590,8 @@ class Engine:
                     conn.close()
             except Exception:
                 pass
-        body = json.dumps({
-            "version": "4", "status": "firing", "receiver": "engine",
-            "alerts": [{
-                "status": a["status"], "labels": a["labels"], "annotations": a["annotations"],
-                "startsAt": a["starts_at"], "fingerprint": a["fingerprint"],
-            } for a in alerts],
-        }, ensure_ascii=False).encode("utf-8")
-        if not self.sentinel.heartbeat_targets():
-            return
-        if self.async_heartbeat:
-            threading.Thread(target=self.sentinel.send_heartbeat, args=(body,), daemon=True).start()
-        else:
-            self.sentinel.send_heartbeat(body)
+        # CLN-03: "is VM1 alive" is Alertmanager's job (Watchdog -> deadman on
+        # EC2), not the Engine's; nothing is forwarded from here.
 
     # -- 1. Ingest ---------------------------------------------------------------------
 
@@ -663,7 +644,7 @@ class Engine:
         """Nodes whose anomalies belong with the incident of ``root``."""
         return {root} | affected | descendants(self.dag, root)
 
-    def _observe(self, node: str, episodes: list, sentinel: SentinelStatus | None):
+    def _observe(self, episodes: list):
         states = []
         for ep in episodes:
             if ep.get("forced_unknown") or ep["fingerprint"] in self._unknown:
@@ -677,13 +658,6 @@ class Engine:
             state = Buffering(None)
         else:
             state = UNKNOWN
-        if node in self._observers and state == DOWN:
-            # The tunnel itself (spec 5.1): DOWN only while Sentinel still answers on the public path.
-            return vpn_tunnel_obs(0, 1, bool(sentinel and sentinel.reachable))
-        if self._source(node) == AZURE and state in (DOWN, UNKNOWN) and not any(
-                ep["labels"].get("path") == "public_api" for ep in episodes):
-            # Seen through the tunnel only: ask Sentinel from inside the Cloud VM.
-            return sentinel.state(node) if sentinel and sentinel.reachable else UNKNOWN
         return state
 
     def _held_roots(self, conn, open_incs, obs, now) -> dict[str, list]:
@@ -734,10 +708,12 @@ class Engine:
             else:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
-        sentinel = None
-        if any(n in self._observers or self._source(n) == AZURE for n in by_node):
-            sentinel = self.sentinel.status()
-        obs = {node: self._observe(node, eps, sentinel) for node, eps in by_node.items()}
+        obs = {node: self._observe(eps) for node, eps in by_node.items()}
+        # CLN-03: a node seen only through an observation channel (cloud-workload
+        # observed_via vpn-tunnel) is blind, never DOWN, while that channel is DOWN.
+        for src, child in self.dag.observations:
+            if obs.get(src) == DOWN and obs.get(child) in (DOWN, UNKNOWN):
+                obs[child] = UNKNOWN
         open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
         held = self._held_roots(conn, open_incs.values(), obs, now)
         for root in held:
@@ -755,7 +731,13 @@ class Engine:
                                        if src == r and child in raw_root_set)
                 if watched_roots:
                     observer_folded_into[r] = watched_roots[0]
-        roots = [r for r in raw_roots if r not in observer_folded_into]
+        # ...and such a blinded node belongs to the incident of the channel.
+        blinded_into: dict[str, str] = {}
+        for src, child in self.dag.observations:
+            if (src in raw_root_set and obs.get(src) == DOWN
+                    and child in raw_root_set and obs.get(child) == UNKNOWN):
+                blinded_into.setdefault(child, src)
+        roots = [r for r in raw_roots if r not in observer_folded_into and r not in blinded_into]
         root_set = set(roots)
 
         by_root = {inc["root_cause"]: inc for inc in open_incs.values()}
@@ -830,6 +812,9 @@ class Engine:
             radius = {k: v for k, v in impact.items() if k != "root_cause"}
             if obs.get(root) == UNKNOWN:
                 radius["unknown"] = sorted(set(radius.get("unknown", [])) | {root})
+            blinded = {child for child, src in blinded_into.items() if src == root}
+            if blinded:
+                radius["unknown"] = sorted(set(radius.get("unknown", [])) | blinded)
             affected = {n for n, _ in attribution.impact[root]}
             watched = {child for src, child in self.dag.observations if src == root}
             watched_symptoms = watched - root_set

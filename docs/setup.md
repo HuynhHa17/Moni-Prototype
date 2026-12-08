@@ -106,7 +106,7 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build
 sudo docker compose --env-file .env -f monitoring/compose.yaml ps
 ```
 
-### 4.1. Secret của Alertmanager (đường đi vòng và Sentinel)
+### 4.1. Secret của Alertmanager (đường đi vòng và deadman)
 
 Alertmanager đọc token từ file trong thư mục `monitoring/alertmanager/`, được
 mount vào `/etc/alertmanager`. Hai file này đã nằm trong `.gitignore`, **không
@@ -116,31 +116,29 @@ commit**:
 # Token bot Telegram (cùng bot với TELEGRAM_BOT_TOKEN trong .env)
 install -m 600 /dev/null monitoring/alertmanager/telegram_bot_token
 nano monitoring/alertmanager/telegram_bot_token      # dán token, một dòng
-# Bearer token chung của Cloud Sentinel (CLD-02/CLD-03)
-install -m 600 /dev/null monitoring/alertmanager/sentinel_token
-nano monitoring/alertmanager/sentinel_token
-# Container alertmanager chạy user nobody (65534); container webhook chạy uid 10001
-sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmanager/sentinel_token
-install -m 600 /dev/null .runtime/sentinel_token
-cp monitoring/alertmanager/sentinel_token .runtime/sentinel_token
-sudo chown 10001 .runtime/sentinel_token
+# Bearer token của deadman trên EC2 (CLN-03), chỉ cần khi đặt DEADMAN_URL
+install -m 600 /dev/null monitoring/alertmanager/deadman_token
+nano monitoring/alertmanager/deadman_token
+# Container alertmanager chạy user nobody (65534)
+sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmanager/deadman_token
 ```
 
-**Không sửa tay `alertmanager.yml` trên VM1** (OPS-03 & CLD-03):
+**Không sửa tay `alertmanager.yml` trên VM1** (OPS-03):
 
 - `telegram-direct` → `chat_id`: Git giữ giá trị giữ chỗ `-1000000000000`.
   Lúc khởi động, `compose.yaml` thay nó bằng `TELEGRAM_CHAT_ID` của `.env` và
   ghi ra `/tmp/alertmanager.yml` trong container, nên `EngineDown`,
   `EngineLagging` và `EngineFailOpen` vào cùng nhóm với thẻ sự cố của Engine.
   Thiếu `TELEGRAM_CHAT_ID` thì giá trị giữ chỗ được giữ nguyên.
-- `sentinel`: Git giữ `- name: sentinel` trống để các phòng lab chưa dựng máy
-  Cloud tự bỏ qua `Watchdog` lặng lẽ (không sinh lỗi gửi thất bại). Khi `.env`
-  khai báo `SENTINEL_TAILSCALE_URL` và/hoặc `SENTINEL_URL`, `compose.yaml` tự
-  sinh khối `webhook_configs:` kèm `credentials_file: /etc/alertmanager/sentinel_token`
-  vào `/tmp/alertmanager.yml` lúc khởi động.
+- `deadman`: Git giữ `- name: deadman` trống để phòng lab chưa dựng deadman
+  bỏ qua `Watchdog` lặng lẽ (`alertmanager_notifications_failed_total` vẫn
+  bằng 0). Khi `.env` có `DEADMAN_URL`, `compose.yaml` tự sinh khối
+  `webhook_configs:` trỏ tới `<DEADMAN_URL>/ping` kèm
+  `credentials_file: /etc/alertmanager/deadman_token` vào `/tmp/alertmanager.yml`
+  lúc khởi động. Cách dựng deadman: [../deadman/README.md](../deadman/README.md).
 
 Alertmanager đọc bản trong `/tmp`, nên sau mỗi lần `git pull` đổi
-`alertmanager.yml` hoặc đổi `TELEGRAM_CHAT_ID` / `SENTINEL_*` phải **restart** /
+`alertmanager.yml` hoặc đổi `TELEGRAM_CHAT_ID` / `DEADMAN_URL` phải **restart** /
 `--force-recreate` (không dùng `/-/reload`). Kiểm tra rồi nạp lại:
 
 ```bash
@@ -148,41 +146,36 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager
   amtool check-config /tmp/alertmanager.yml
 sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate alertmanager
 sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
-  grep -E 'chat_id|heartbeat' /tmp/alertmanager.yml
+  grep -E 'chat_id|/ping' /tmp/alertmanager.yml
 ```
 
 `ENGINE_SOURCES` trong `.env` (ENG-05) liệt kê các nguồn số liệu đã triển khai
-mà watermark của Engine chờ. Mặc định là `prometheus`; thêm `azure` khi có
-CLD-03, ví dụ `ENGINE_SOURCES=prometheus,azure`, rồi recreate `webhook`. DC-01
+mà watermark của Engine chờ. Mặc định là `prometheus`, đủ cho cả máy Cloud
+(số liệu Cloud đi qua Prometheus theo đường hầm Tailscale). DC-01
 **không** cần `oob`: số liệu SNMP/Redfish đi qua Prometheus (job `snmp`,
 `redfish`) nên watermark `prometheus` đã bao phủ; Engine chưa có tín hiệu sống
 riêng cho nguồn `oob`, bật `oob` sẽ khiến sự cố nhánh DC chờ tới timeout.
 
-### 4.2. Triển khai Miền Cloud (`Cloud Sentinel` + `cloud-workload` qua Tailscale)
+### 4.2. Triển khai Miền Cloud (`cloud-workload` qua Tailscale và deadman)
 
-Miền thứ 3 chạy trên 1 máy ảo Cloud Free Tier (AWS EC2 Free Tier `750 giờ/tháng`
-trong 12 tháng đầu hoặc Azure `B1s` `750 giờ/tháng` trong 12 tháng đầu — luôn
-giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí vượt hạn mức):
+Miền thứ 3 chạy trên 1 máy EC2 Free Tier (`750 giờ/tháng` trong 12 tháng đầu,
+luôn giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí vượt hạn mức):
 
-1. **Mạng & Tường lửa Cloud (Security Group / NSG):** chỉ mở cổng `22/tcp` (giới
-   hạn IP quản trị), `80/tcp` + `443/tcp` (cho Caddy cấp chứng chỉ Let's Encrypt
-   và phục vụ HTTPS công cộng của Sentinel) và `41641/udp` (Tailscale direct).
-   **Tuyệt đối không mở cổng `9095`, `9096` hay `9100` ra Internet công cộng.**
-2. **Cài đặt `Tailscale`, `Caddy`, `moni-sentinel` và `prometheus-node-exporter`:**
-   làm theo hướng dẫn chi tiết tại [../sentinel/README.md](../sentinel/README.md).
-   Cấu hình `prometheus-node-exporter` chỉ lắng nghe trên giao diện nội bộ /
-   Tailscale hoặc khóa cổng `9100` ngoài Security Group, và trỏ
-   `SENTINEL_STATUS_CHECKS=cloud-workload=http://127.0.0.1:9100/metrics` trong
-   `/etc/moni-sentinel/sentinel.env`.
+1. **Security Group:** chỉ mở `22/tcp` (giới hạn IP quản trị), `80/tcp` và
+   `443/tcp` (Caddy cấp chứng chỉ Let's Encrypt cho deadman) và `41641/udp`
+   (Tailscale direct). **Không mở `9097` hay `9100` ra Internet công cộng.**
+2. **Cài `Tailscale`, `prometheus-node-exporter` và deadman:** node-exporter chỉ
+   lắng nghe trên giao diện Tailscale; deadman làm theo
+   [../deadman/README.md](../deadman/README.md).
 3. **Khai báo `cloud-workload` trên `VM1`:** bỏ comment mục `cloud-workload`
    (`path: tailscale`, `profiles: [node, icmp]`) trong `inventory.yml` với IP
-   Tailscale của máy Cloud, chạy lại `python3 scripts/render_targets.py --inventory-file inventory.yml`
-   và cập nhật `SENTINEL_URL`, `SENTINEL_TAILSCALE_URL`, `SENTINEL_TOKEN_FILE=/etc/moni/sentinel_token`
-   trong `.env`. Nếu dùng Azure `B1s` kèm Service Principal để lấy thêm chỉ số
-   Control Plane (`VmAvailabilityMetric`, `CPU Credits Remaining`), bật thêm
-   profile `--profile azure` và tạo `.runtime/prometheus/targets/cloud_api.json`
-   trỏ tới `azure-exporter:9276` với nhãn `host="cloud-workload"`, `path="public_api"`.
+   Tailscale của máy Cloud (topology đã có `observed_via: [vpn-tunnel]`), chạy lại
+   `python3 scripts/render_targets.py --inventory-file inventory.yml` và đặt
+   `DEADMAN_URL` trong `.env`.
 
+Khi đường hầm đứt, Prometheus bắn `VpnTunnelDown`; Engine mở **một** sự cố gốc
+`vpn-tunnel` và xếp `cloud-workload` vào UNKNOWN (không phải DOWN), vì từ VM1
+không còn cách nào biết máy Cloud sống hay chết.
 
 ### 4.3. Chạy kèm mô phỏng DC (tùy chọn, profile `sim`)
 
@@ -351,7 +344,7 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres 
 ```bash
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s monitoring/webhook/tests -v
-python3 -m unittest discover -s sentinel/tests -v
+python3 -m unittest discover -s deadman -v
 ```
 
 Các truy vấn SQL của dashboard Sự cố chạy thật trên PostgreSQL khi có
