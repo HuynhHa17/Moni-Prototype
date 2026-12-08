@@ -196,3 +196,51 @@ tests:
         action: Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1162 / TCP 8001-8003.
         dashboard: /d/moni-overview/
         runbook: docs/alerts.md#dctelemetrymissing
+- name: Mains is lost only when every UPS of the site runs on battery (DC-04)
+  interval: 30s
+  input_series:
+  # Site without a site label (the lab): normal, ups-a alone on battery,
+  # both on battery, low, depleted (output none), back to mains.
+  - series: ups_output_source{job="snmp",instance="vm2:1161",host="ups-a"}
+    values: 3 5 5 5 2 2 3 3
+  - series: ups_battery_status{job="snmp",instance="vm2:1161",host="ups-a"}
+    values: 2 2 2 3 4 4 2 2
+  - series: ups_output_source{job="snmp",instance="vm2:1162",host="ups-b"}
+    values: 3 3 5 5 2 2 3 3
+  - series: ups_battery_status{job="snmp",instance="vm2:1162",host="ups-b"}
+    values: 2 2 2 3 4 4 2 2
+  # Site dc2: both UPS failed (no output, battery unknown): two UPS faults, not a blackout.
+  - series: ups_output_source{job="snmp",instance="dc2:161",host="ups-c",site="dc2"}
+    values: 2x7
+  - series: ups_battery_status{job="snmp",instance="dc2:161",host="ups-c",site="dc2"}
+    values: 1x7
+  - series: ups_output_source{job="snmp",instance="dc2:162",host="ups-d",site="dc2"}
+    values: 2x7
+  - series: ups_battery_status{job="snmp",instance="dc2:162",host="ups-d",site="dc2"}
+    values: 1x7
+  alert_rule_test:
+  - eval_time: 0s
+    alertname: MainsPowerLost
+    exp_alerts: []
+  - eval_time: 30s
+    alertname: MainsPowerLost
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: MainsPowerLost
+    exp_alerts: &mains
+    - exp_labels:
+        severity: critical
+        moni_state: down
+        node: mains
+      exp_annotations:
+        summary: 'Mất điện lưới: mọi UPS đang chạy pin hoặc đã ngắt nguồn ra'
+        description: Không còn UPS nào của site được cấp điện lưới, nên nguyên nhân chung nằm ở nguồn lưới chứ không ở từng UPS. Thiết bị phía sau chỉ còn chạy bằng pin; khi pin cạn chúng sẽ lần lượt mất điện.
+        action: Kiểm tra điện lưới/aptomat tổng và máy phát (nếu có); theo dõi thời gian pin còn lại trên thẻ sự cố và chuẩn bị tắt có kiểm soát.
+        dashboard: /d/moni-overview/
+        runbook: docs/alerts.md#mainspowerlost
+  - eval_time: 2m
+    alertname: MainsPowerLost
+    exp_alerts: *mains
+  - eval_time: 3m
+    alertname: MainsPowerLost
+    exp_alerts: []

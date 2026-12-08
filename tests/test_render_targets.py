@@ -303,6 +303,10 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
         self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')
+        # DC-04: utility mains is the common parent of both UPS.
+        for ups in ("ups-a", "ups-b"):
+            self.assertEqual([p["id"] for p in nodes[ups]["depends_on"]], ["mains"])
+        self.assertLess(dag["order"].index("mains"), dag["order"].index("ups-a"))
         self.assertLess(dag["order"].index("pdu-a"), dag["order"].index("dc01-srv01"))
         # COR-03: services of workload-vm2 are nodes of their own.
         self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["workload-vm2"])

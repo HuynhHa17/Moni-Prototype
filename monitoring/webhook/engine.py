@@ -69,6 +69,14 @@ BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpen"})
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
 RECOVERY_GRACE = 30.0
+# ENG-09: a UPS that runs out of battery stops matching UpsOnBattery at once,
+# while UpsOutputLost needs its own `for: 30s` (+ one evaluation, + the resolve
+# riding Alertmanager's group_interval). Inside that gap the root has no firing
+# episode at all. A root whose last root episode was `buffering` and resolved
+# less than this long ago is therefore held as still buffering: the incident
+# and its card stay put and are upgraded in place when the down alert lands.
+# A genuine return to mains costs this much delay on the RESOLVED card.
+BUFFERING_HOLD = 90.0
 
 
 @dataclass
@@ -169,7 +177,7 @@ class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None, failopen=None,
                  sentinel=None, forecaster=None, flap=None, watermarks=None,
                  metrics=None, async_heartbeat=True, recovery_grace=RECOVERY_GRACE,
-                 active_sources=None):
+                 active_sources=None, buffering_hold=BUFFERING_HOLD):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
@@ -187,6 +195,7 @@ class Engine:
         self.metrics = metrics or METRICS
         self.async_heartbeat = async_heartbeat
         self.recovery_grace = float(recovery_grace)
+        self.buffering_hold = float(buffering_hold)
         # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
         # topology that nothing scrapes yet (oob before DC-01, azure before
         # CLD-03) never reports, so a watermark waiting for it could only end
@@ -675,6 +684,31 @@ class Engine:
             return sentinel.state(node) if sentinel and sentinel.reachable else UNKNOWN
         return state
 
+    def _held_roots(self, conn, open_incs, obs, now) -> dict[str, list]:
+        """ENG-09: roots of open incidents still inside their buffering hold.
+
+        Returns root -> its (resolved) root episodes. Read from the database,
+        so a restart inside the hold keeps it.
+        """
+        held: dict[str, list] = {}
+        if self.buffering_hold <= 0:
+            return held
+        for inc in open_incs:
+            root = inc["root_cause"]
+            if root not in self.dag.nodes or root in obs or root in held:
+                continue
+            eps = store.root_episodes(conn, inc["id"])
+            if not eps or any(ep["status"] != "resolved" or not ep["resolved_at"] for ep in eps):
+                continue
+            try:
+                last = max(eps, key=lambda ep: parse_time(ep["resolved_at"]))
+                since = now - parse_time(last["resolved_at"])
+            except (TypeError, ValueError):
+                continue
+            if str(last["labels"].get(STATE_LABEL, "")).lower() == "buffering" and since < self.buffering_hold:
+                held[root] = eps
+        return held
+
     @property
     def _observers(self) -> set:
         return {source for source, _ in self.dag.observations}
@@ -702,6 +736,12 @@ class Engine:
         if any(n in self._observers or self._source(n) == AZURE for n in by_node):
             sentinel = self.sentinel.status()
         obs = {node: self._observe(node, eps, sentinel) for node, eps in by_node.items()}
+        open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
+        held = self._held_roots(conn, open_incs.values(), obs, now)
+        for root in held:
+            obs[root] = Buffering(None)
+            log.info("%s: hết tín hiệu chạy pin, giữ sự cố tới %.0fs chờ tín hiệu sập (ENG-09)",
+                     root, self.buffering_hold)
         self._obs = obs
         attribution = attribute(self.dag, obs)
         raw_roots = list(attribution.roots)
@@ -716,7 +756,6 @@ class Engine:
         roots = [r for r in raw_roots if r not in observer_folded_into]
         root_set = set(roots)
 
-        open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
         by_root = {inc["root_cause"]: inc for inc in open_incs.values()}
         views: dict[int, IncidentView] = {}
         created: set[int] = set()
@@ -753,10 +792,11 @@ class Engine:
                     anomaly_home[node] = root
                     break
 
-        def build(inc_id, root, node, eps_root, symptoms, radius, t0):
+        def build(inc_id, root, node, eps_root, symptoms, radius, t0, held_eps=()):
             inc = store.get_incident(conn, inc_id)
             linked = list(eps_root) + list(symptoms)
-            severity = _max_severity([ep.get("severity") for ep in linked])
+            severity = _max_severity([ep.get("severity") for ep in linked]
+                                     + ([inc["severity"]] if held_eps else []))
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep in eps_root:
@@ -766,7 +806,7 @@ class Engine:
             view = IncidentView(
                 incident_id=inc_id, root_cause=root, root_node=node, t0=inc["t0"],
                 severity=severity, blast_radius=radius,
-                alerts=sorted({_alert_name(ep) for ep in linked}),
+                alerts=sorted({_alert_name(ep) for ep in list(linked) + list(held_eps)}),
                 keys=[episode_key(ep["fingerprint"], ep["starts_at"]) for ep in linked],
                 episode_ids=[ep["id"] for ep in linked],
                 root_locked=inc["root_locked_at"] is not None,
@@ -797,7 +837,10 @@ class Engine:
                         for ep in by_node.get(n, [])]
             symptoms += [ep for n in sorted(anomalies) if anomaly_home.get(n) == root
                          for ep in anomalies[n]]
-            t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
+            if eps_root:
+                t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
+            else:  # held (ENG-09): only an open incident can be held
+                t0 = by_root[root]["t0"]
             relocated_from = None
             inc = by_root.get(root)
             if inc is None:
@@ -818,7 +861,8 @@ class Engine:
                 created.add(inc_id)
             else:
                 inc_id = inc["id"]
-            view = build(inc_id, root, root, eps_root, symptoms, radius, t0)
+            view = build(inc_id, root, root, eps_root, symptoms, radius, t0,
+                         held_eps=held.get(root, ()) if not eps_root else ())
             view.created = inc_id in created
             view.relocated_from = relocated_from
 

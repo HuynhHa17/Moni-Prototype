@@ -91,11 +91,18 @@ hosts:
 #   propagation_delay: seconds added to a parent's battery TTL on the way down
 topology:
   nodes:
+    # DC-04: utility mains feeding both UPS. No exporter of its own: the
+    # MainsPowerLost rule (rules/dc.yml) infers it from the UPS and carries
+    # node=mains, so a blackout is one incident rooted here, not one per UPS.
+    - id: mains
+      kind: mains
     - id: ups-a
       kind: ups
+      depends_on: [mains]
       ttl_query: 'ups_battery_runtime_seconds{ups="ups-a"}'
     - id: ups-b
       kind: ups
+      depends_on: [mains]
       ttl_query: 'ups_battery_runtime_seconds{ups="ups-b"}'
     - id: pdu-a
       kind: pdu

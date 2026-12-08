@@ -8,6 +8,35 @@ groups:
       - record: ups_battery_runtime_seconds
         expr: label_replace(ups_estimated_minutes_remaining{job="snmp"} * 60, "ups", "$1", "host", "(.+)")
 
+      # DC-04: mains lost = every UPS of a site on battery or without output,
+      # and at least one of them actually on battery or with a depleted battery
+      # (two UPS that simply failed are two UPS faults, not a blackout).
+      # The condition stays true when the batteries run out (5 -> 2), so the
+      # incident rooted at mains is never interrupted (ENG-09).
+      # for: 0s and placed first on purpose: it must reach the Engine no later
+      # than UpsOnBattery (for: 30s) of the UPS scraped first, so the blackout
+      # opens one incident at mains instead of one per UPS. The UPS readings
+      # are already 30 s scrapes, so this adds no real flapping.
+      - alert: MainsPowerLost
+        expr: |
+          (
+            count by (site) ((ups_output_source{job="snmp"} == 2) or (ups_output_source{job="snmp"} == 5))
+            == count by (site) (ups_output_source{job="snmp"})
+          )
+          and on(site)
+          (count by (site) ((ups_output_source{job="snmp"} == 5) or (ups_battery_status{job="snmp"} == 4)) > 0)
+        for: 0s
+        labels:
+          severity: critical
+          moni_state: down
+          node: mains
+        annotations:
+          summary: "Mất điện lưới: mọi UPS{{ if $labels.site }} của site {{ $labels.site }}{{ end }} đang chạy pin hoặc đã ngắt nguồn ra"
+          description: "Không còn UPS nào của site được cấp điện lưới, nên nguyên nhân chung nằm ở nguồn lưới chứ không ở từng UPS. Thiết bị phía sau chỉ còn chạy bằng pin; khi pin cạn chúng sẽ lần lượt mất điện."
+          action: "Kiểm tra điện lưới/aptomat tổng và máy phát (nếu có); theo dõi thời gian pin còn lại trên thẻ sự cố và chuẩn bị tắt có kiểm soát."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#mainspowerlost"
+
       - alert: UpsOutputLost
         expr: ups_output_source{job="snmp"} == 2
         for: 30s
