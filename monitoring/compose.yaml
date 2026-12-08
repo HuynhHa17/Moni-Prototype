@@ -97,17 +97,30 @@ services:
     cpus: "0.25"
     ports:
       - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
-    # TELEGRAM_CHAT_ID comes from .env: Alertmanager 0.28 cannot read chat_id from
-    # the environment or a file, so the placeholder chat_id of the committed
-    # alertmanager.yml is replaced at start into /tmp (no hand edit on VM1, no
-    # git stash before each pull). Without TELEGRAM_CHAT_ID the placeholder stays.
+    # TELEGRAM_CHAT_ID, SENTINEL_TAILSCALE_URL and SENTINEL_URL come from .env:
+    # Alertmanager 0.28 cannot read chat_id or webhook URLs from environment
+    # variables, so compose renders /tmp/alertmanager.yml at container start
+    # (zero hand edits to alertmanager.yml on VM1).
+    environment:
+      AM_TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:--1000000000000}"
+      AM_SENTINEL_TAILSCALE_URL: "${SENTINEL_TAILSCALE_URL:-}"
+      AM_SENTINEL_URL: "${SENTINEL_URL:-}"
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - >-
-        sed 's/chat_id: -1000000000000$$/chat_id: ${TELEGRAM_CHAT_ID:--1000000000000}/'
-        /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml &&
-        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml
-        --storage.path=/alertmanager --cluster.listen-address=
+      - |
+        sed "s/chat_id: -1000000000000$$/chat_id: $${AM_TELEGRAM_CHAT_ID:--1000000000000}/" \
+          /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
+        if [ -n "$$AM_SENTINEL_TAILSCALE_URL$$AM_SENTINEL_URL" ]; then
+          printf '    webhook_configs:\n' >> /tmp/alertmanager.yml
+          if [ -n "$$AM_SENTINEL_TAILSCALE_URL" ]; then
+            printf '      - url: %s/heartbeat?path=tailscale&stage=am\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/sentinel_token\n' "$${AM_SENTINEL_TAILSCALE_URL%/}" >> /tmp/alertmanager.yml
+          fi
+          if [ -n "$$AM_SENTINEL_URL" ]; then
+            printf '      - url: %s/heartbeat?path=public&stage=am\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/sentinel_token\n' "$${AM_SENTINEL_URL%/}" >> /tmp/alertmanager.yml
+          fi
+        fi
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml \
+          --storage.path=/alertmanager --cluster.listen-address=
     volumes:
       # alertmanager.yml plus the gitignored secret files telegram_bot_token
       # and sentinel_token (see docs/setup.md).
@@ -145,6 +158,25 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  # Optional Azure Monitor control-plane exporter (CLD-03, enabled via --profile azure).
+  # Scraped with path=public_api when .runtime/prometheus/targets/cloud_api.json is present.
+  azure-exporter:
+    image: webdevops/azure-metrics-exporter:24.2.0
+    profiles: ["azure"]
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.25"
+    environment:
+      AZURE_TENANT_ID: "${AZURE_TENANT_ID:-}"
+      AZURE_CLIENT_ID: "${AZURE_CLIENT_ID:-}"
+      AZURE_CLIENT_SECRET: "${AZURE_CLIENT_SECRET:-}"
+      AZURE_SUBSCRIPTION_ID: "${AZURE_SUBSCRIPTION_ID:-}"
+    volumes:
+      - ./prometheus/azure-metrics.yml:/config/config.yaml:ro
+    command:
+      - --config.file=/config/config.yaml
+      - --bind=:9276
 
 volumes:
   prometheus-data:

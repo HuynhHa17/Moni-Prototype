@@ -19,6 +19,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Run webhook tests
         run: python -m unittest discover -s monitoring/webhook/tests -v
+      - name: Run sentinel tests
+        run: python -m unittest discover -s sentinel/tests -v
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks
@@ -35,6 +37,7 @@ jobs:
           cp .env.example .env
           docker compose -f monitoring/compose.yaml config -q
           docker compose -f workload/compose.yaml config -q
+          docker compose -f sentinel/compose.yaml config -q
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \
@@ -58,6 +61,19 @@ jobs:
             -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
             prom/alertmanager:v0.28.1 \
             check-config /etc/alertmanager/alertmanager.yml
+          docker run --rm --entrypoint /bin/sh \
+            -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+            -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
+            -e AM_SENTINEL_TAILSCALE_URL=http://100.64.0.10:9095/ \
+            -e AM_SENTINEL_URL=https://sentinel.example.com/ \
+            prom/alertmanager:v0.28.1 \
+            -c '
+              sed "s/chat_id: -1000000000000\$/chat_id: ${AM_TELEGRAM_CHAT_ID:--1000000000000}/" /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
+              printf "    webhook_configs:\n" >> /tmp/alertmanager.yml
+              printf "      - url: %s/heartbeat?path=tailscale&stage=am\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/sentinel_token\n" "${AM_SENTINEL_TAILSCALE_URL%/}" >> /tmp/alertmanager.yml
+              printf "      - url: %s/heartbeat?path=public&stage=am\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/sentinel_token\n" "${AM_SENTINEL_URL%/}" >> /tmp/alertmanager.yml
+              amtool check-config /tmp/alertmanager.yml
+            '
       - name: Verify Alertmanager routing (Watchdog on both routes, Engine bypass)
         run: |
           route() {

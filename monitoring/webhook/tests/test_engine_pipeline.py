@@ -1226,6 +1226,95 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             self.assertEqual(reply_cnt, base_reply_cnt)
 
 
+class CloudVpnSentinelPipelineTests(unittest.TestCase):
+    """CLD-03 / TST-21: VPN-cut vs Cloud-down vs full Cloud VM outage correlation."""
+
+    @staticmethod
+    def _cloud_dag():
+        return dagmod.load_topology({"nodes": [
+            {"id": "vpn-tunnel", "kind": "tunnel"},
+            {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+            {"id": "workload-vm2", "kind": "vm"},
+        ]})
+
+    def _sentinel_client(self, responder):
+        def opener(request, timeout=None):
+            payload = responder()
+            raw = io.BytesIO(json.dumps(payload).encode("utf-8"))
+            raw.status = 200
+            raw.__enter__ = lambda s=raw: s
+            raw.__exit__ = lambda *a: False
+            return raw
+
+        return SentinelClient(url="https://sentinel.example", opener=opener)
+
+    def test_vpn_cut_with_sentinel_up_opens_only_vpn_tunnel_incident(self):
+        sentinel = self._sentinel_client(lambda: {"cloud-workload": "up"})
+        rig = Rig(self, dag=self._cloud_dag(), sentinel=sentinel)
+        # Tunnel ExporterDown arrives 15 s before VpnTunnelDown: no false cloud incident opens.
+        rig.send(alert("ExporterDown", "fp-cld-exp", at(0), host="cloud-workload",
+                       job="node", path="tailscale", moni_state="unknown"))
+        self.assertEqual(rig.incidents(), [])
+        rig.clock.advance(15)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(15), node="vpn-tunnel", moni_state="down"))
+        rig.send(alert("HostDown", "fp-cld-icmp", at(15), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "vpn-tunnel")
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
+        self.assertEqual(incidents[0]["blast_radius"]["unknown"], [])
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("gốc: vpn-tunnel", text)
+        self.assertIn("IMPACTED: —", text)
+
+    def test_cloud_service_down_while_vpn_up_opens_cloud_workload_incident(self):
+        sentinel = self._sentinel_client(lambda: {"cloud-workload": "down"})
+        rig = Rig(self, dag=self._cloud_dag(), sentinel=sentinel)
+        rig.send(alert("ExporterDown", "fp-cld-exp", at(0), host="cloud-workload",
+                       job="node", path="tailscale", moni_state="unknown"))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "cloud-workload")
+        self.assertIn("gốc: cloud-workload", rig.tg.of("send")[0][2])
+
+    def test_full_cloud_outage_starts_unknown_then_edits_same_card_on_public_api_down(self):
+        def unreachable():
+            raise OSError("sentinel timed out")
+
+        sentinel = self._sentinel_client(unreachable)
+        rig = Rig(self, dag=self._cloud_dag(), sentinel=sentinel)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(0), node="vpn-tunnel", moni_state="down"))
+        rig.send(alert("HostDown", "fp-cld-icmp", at(0), host="cloud-workload",
+                       path="tailscale", severity="warning", moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1, "must not open duplicate vpn-tunnel + cloud-workload cards")
+        self.assertEqual(incidents[0]["root_cause"], "cloud-workload")
+        self.assertEqual(incidents[0]["blast_radius"]["unknown"], ["cloud-workload"])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
+        msg_id = rig.tg.of("send")[0][1]
+        rig.clock.advance(4)
+        rig.engine.tick()
+        self.assertEqual(len(rig.tg.of("edit")), 1)
+        self.assertIn("gốc: cloud-workload", rig.tg.of("edit")[0][2])
+        self.assertIn("UNKNOWN: cloud-workload", rig.tg.of("edit")[0][2])
+
+        # 2 minutes later, Control Plane (path=public_api) confirms the Cloud VM is stopped.
+        rig.clock.advance(120)
+        rig.send(alert("CloudVmUnavailable", "fp-cld-api", at(120), host="cloud-workload",
+                       path="public_api", severity="critical", moni_state="down"))
+        rig.clock.advance(4)
+        rig.engine.tick()
+        self.assertEqual(len(rig.incidents()), 1)
+        self.assertEqual(len(rig.tg.of("send")), 1, "same card edited in-place via editMessageText")
+        edits = rig.tg.of("edit")
+        self.assertEqual(len(edits), 2)
+        self.assertEqual(edits[-1][1], msg_id)
+        self.assertIn("[CRITICAL]", edits[-1][2])
+        self.assertIn("UNKNOWN: —", edits[-1][2])
+        self.assertEqual(len(rig.tg.of("reply")), 1, "warning -> critical rings once")
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()

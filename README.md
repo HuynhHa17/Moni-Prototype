@@ -58,6 +58,7 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 | **2. Mất dữ liệu & Self-Health** | Ngăn lỗi chết trong im lặng | `ExporterDown`, `ProbeScrapeFailed`, `TargetMissing` *(khớp theo `job, host, target_id`)*, `PrometheusConfigReloadFailed`, `PrometheusRuleEvaluationFailures`, `AlertmanagerNotificationFailed`, `PrometheusTSDBNearCap` |
 | **3. Triệu chứng dịch vụ (M2b)** | Chất lượng trải nghiệm người dùng | `ServiceSloFastBurn` & `ServiceSloSlowBurn` (đa cửa sổ + low-traffic guard), `ContainerDown`, `ContainerHighMemory` |
 | **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly`, `HttpTrafficAnomaly`, `HttpLatencyAnomaly` (z-score 5m so với nền 6h) |
+| **5. Cloud & Trạm canh ngoài miền (CLD-02/CLD-03)** | Tách đứt hầm VPN với sập máy Cloud & giám sát chéo ngoài vùng lỗi `VM1` | `VpnTunnelDown`, `CloudVmUnavailable` (`path=public_api`), `CloudCpuCreditsLow` + bảng quyết định 9 dòng của `sentinel/app.py` |
 
 ---
 
@@ -80,6 +81,11 @@ Moni-Prototype/
 │       ├── delivery/            # Chuẩn hóa payload, metrics, Telegram Notifier & Sentinel client
 │       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
 │       └── tests/               # Bộ unit tests & property tests của Engine
+├── sentinel/                    # [Miền 3 — Cloud VM] Trạm canh độc lập Cloud Sentinel (stdlib Python)
+│   ├── app.py                   # 2 listener (Tailscale + Public HTTPS), bảng quyết định 9 dòng, /status, /state
+│   ├── compose.yaml             # Cấu hình chạy container tùy chọn
+│   ├── deploy/                  # Unit systemd, Caddyfile HTTPS & sentinel.env.example
+│   └── tests/                   # Kiểm thử 32 tổ hợp 5-bit, ngưỡng 180s, giữ dòng 4 5m & xác thực token
 ├── workload/                    # [Miền 2 — VM2 & DC] Workload mẫu (Nginx, Podinfo, cAdvisor, Node Exporter)
 ├── scripts/                     # Công cụ biên dịch targets/DAG (render_targets.py) & tạo tải kiểm thử
 ├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards

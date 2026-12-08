@@ -121,11 +121,12 @@ class EngineStateLabelTests(unittest.TestCase):
 
     # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
     EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpen"}
-    OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown"}
+    OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown", "CloudVmUnavailable"}
     LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
     ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
                  "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
+                 "CloudCpuCreditsLow",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
                  "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap"}
 

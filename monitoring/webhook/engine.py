@@ -666,9 +666,9 @@ class Engine:
         if node in self._observers and state == DOWN:
             # The tunnel itself (spec 5.1): DOWN only while Sentinel still answers on the public path.
             return vpn_tunnel_obs(0, 1, bool(sentinel and sentinel.reachable))
-        if self._source(node) == AZURE and state == DOWN and not any(
+        if self._source(node) == AZURE and state in (DOWN, UNKNOWN) and not any(
                 ep["labels"].get("path") == "public_api" for ep in episodes):
-            # Seen through the tunnel only: ask Sentinel from inside Azure.
+            # Seen through the tunnel only: ask Sentinel from inside the Cloud VM.
             return sentinel.state(node) if sentinel and sentinel.reachable else UNKNOWN
         return state
 
@@ -701,7 +701,16 @@ class Engine:
         obs = {node: self._observe(node, eps, sentinel) for node, eps in by_node.items()}
         self._obs = obs
         attribution = attribute(self.dag, obs)
-        roots = list(attribution.roots)
+        raw_roots = list(attribution.roots)
+        raw_root_set = set(raw_roots)
+        observer_folded_into: dict[str, str] = {}
+        for r in raw_roots:
+            if r in self._observers and obs.get(r) == UNKNOWN:
+                watched_roots = sorted(child for src, child in self.dag.observations
+                                       if src == r and child in raw_root_set)
+                if watched_roots:
+                    observer_folded_into[r] = watched_roots[0]
+        roots = [r for r in raw_roots if r not in observer_folded_into]
         root_set = set(roots)
 
         open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
@@ -774,17 +783,22 @@ class Engine:
                 continue
             impact = attribution.incident(root)
             radius = {k: v for k, v in impact.items() if k != "root_cause"}
+            if obs.get(root) == UNKNOWN:
+                radius["unknown"] = sorted(set(radius.get("unknown", [])) | {root})
             affected = {n for n, _ in attribution.impact[root]}
             watched = {child for src, child in self.dag.observations if src == root}
+            watched_symptoms = watched - root_set
+            folded_observers = {obs_node for obs_node, target in observer_folded_into.items() if target == root}
             eps_root = by_node.get(root, [])
-            symptoms = [ep for n in sorted(affected | watched) for ep in by_node.get(n, [])]
+            symptoms = [ep for n in sorted(affected | watched_symptoms | folded_observers)
+                        for ep in by_node.get(n, [])]
             symptoms += [ep for n in sorted(anomalies) if anomaly_home.get(n) == root
                          for ep in anomalies[n]]
             t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
             relocated_from = None
             inc = by_root.get(root)
             if inc is None:
-                below = affected | descendants(self.dag, root)
+                below = affected | descendants(self.dag, root) | watched | folded_observers
                 for cand in sorted(open_incs.values(), key=lambda i: i["id"]):
                     if (cand["id"] in claimed or cand["root_cause"] in root_set
                             or cand["root_cause"] not in below or cand["root_locked_at"] is not None):

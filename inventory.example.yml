@@ -37,13 +37,14 @@ hosts:
         path: /app/api/info
         module: http_app
 
-  # Phase B (uncomment when expanding to VM Cloud and simulated DC):
-  # - host: cloud-vm1
-  #   address: 10.10.0.2
+  # Phase B (uncomment when expanding to Cloud VM over Tailscale and simulated DC):
+  # - host: cloud-workload
+  #   address: 100.64.0.10
   #   site: cloud-trial
   #   rack: cloud
   #   team: infra
-  #   profiles: [node]
+  #   path: tailscale
+  #   profiles: [node, icmp]
   #   node_port: 9100
   #
   # - host: dc-ups-01

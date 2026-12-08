@@ -328,3 +328,40 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Hết cảnh báo:** sau 5 phút không còn lượt Fail-Open mới. Khi PostgreSQL
   sống lại, Engine phát lại `failopen.wal` và sửa chính tin `[FAIL-OPEN]` thành
   thẻ sự cố (không gửi tin mới).
+
+## VpnTunnelDown
+
+- **Quan sát:** toàn bộ target mang nhãn `path="tailscale"` (`moni:path_target_up`)
+  đều mất phản hồi liên tục ít nhất 1 phút.
+- **Kiểm tra đầu tiên:** `tailscale status`, dịch vụ `tailscaled` trên `VM1` và
+  máy Cloud; gọi `GET /status` và `GET /state` của Cloud Sentinel qua tên miền
+  HTTPS công cộng.
+- **Không kết luận:** máy ảo Cloud đã sập. Correlation Engine sẽ tự gọi
+  `Sentinel /status` qua đường công cộng: nếu Sentinel trả `up` thì Engine mở
+  duy nhất sự cố gốc `vpn-tunnel` (không đánh dấu `cloud-workload` vào
+  `IMPACTED`); nếu mất cả hai đường thì xếp `cloud-workload` vào `UNKNOWN`.
+- **Hết cảnh báo:** khi ít nhất một target qua Tailscale phản hồi trở lại.
+
+## CloudVmUnavailable
+
+- **Quan sát:** chỉ số sẵn sàng Control Plane qua đường `path="public_api"`
+  (`azure_compute_virtualmachines_vm_availability_metric_average < 1` hoặc
+  `cloud_vm_available == 0`) kéo dài ít nhất 1 phút.
+- **Kiểm tra đầu tiên:** trạng thái instance trên AWS EC2 Console hoặc Azure
+  Portal, nhật ký bảo trì vùng (Resource Health / Instance Status Checks) và
+  hạn mức tài khoản Free Tier.
+- **Không kết luận:** chỉ đứt hầm VPN — tín hiệu này đi qua API công cộng của
+  nhà cung cấp nên cho phép Engine chuyển `cloud-workload` từ `UNKNOWN` sang
+  xác nhận sập (`DOWN` / `CRITICAL`) và sửa thẻ Telegram tại chỗ.
+- **Hết cảnh báo:** khi máy ảo Cloud chạy lại và API Control Plane báo sẵn sàng.
+
+## CloudCpuCreditsLow
+
+- **Quan sát:** quỹ CPU Credits tích lũy của máy ảo burstable (`B1s` / `t3` / `t4g`)
+  còn dưới `30` liên tục 5 phút (`moni_state: anomaly`, không lan truyền sập
+  trên DAG).
+- **Kiểm tra đầu tiên:** các tiến trình ngốn CPU trên máy Cloud (`top` / `htop`),
+  tốc độ tiêu thụ credit so với mức tích lũy nền mỗi giờ.
+- **Không kết luận:** máy Cloud đã ngừng phục vụ ngay lập tức; đây là cảnh báo
+  sớm trước khi bị giới hạn xung nhịp CPU nền.
+- **Hết cảnh báo:** khi tải CPU giảm và quỹ CPU Credits tích lũy vượt lại ngưỡng 30.
