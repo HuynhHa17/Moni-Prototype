@@ -657,6 +657,25 @@ def linked_episodes(conn, incident_id) -> list[dict]:
     return [{"alertname": r[0], "host": r[1], "service": r[2]} for r in rows]
 
 
+def root_episodes(conn, incident_id) -> list[dict]:
+    """Root-role episodes of an incident with the time their resolve reached the Engine.
+
+    ``resolved_at`` is the ``received_at`` of the latest resolve event (Engine
+    clock, not Prometheus event time), None while the episode still fires.
+    """
+    rows = _run(conn,
+                "SELECT e.alertname, e.host, e.service, e.status, e.labels_json,"
+                " (SELECT MAX(ev.received_at) FROM events ev"
+                "   WHERE ev.episode_id = e.id AND ev.status = 'resolved')"
+                " FROM incident_episodes ie JOIN episodes e ON e.id = ie.episode_id"
+                " WHERE ie.incident_id = ? AND ie.role = 'root' ORDER BY e.starts_at, e.id",
+                (incident_id,), fetch="all")
+    return [{
+        "alertname": r[0], "host": r[1], "service": r[2], "status": r[3],
+        "labels": _as_json(r[4]), "resolved_at": _as_text_time(r[5]),
+    } for r in rows]
+
+
 def open_incidents(conn) -> list[dict]:
     rows = _run(conn, f"SELECT id FROM incidents WHERE status = 'open' AND {NOT_SEED_INCIDENT} ORDER BY id",
                 fetch="all")

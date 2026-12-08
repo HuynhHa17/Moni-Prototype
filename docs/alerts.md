@@ -27,6 +27,7 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
+| MainsPowerLost | critical | mọi UPS cùng `site` có `ups_output_source` 5 (battery) hoặc 2 (none), và ít nhất 1 UPS đang chạy pin hoặc pin cạn | 0s | site (nếu có), node=`mains` |
 | UpsOutputLost | critical | `ups_output_source{job="snmp"} == 2` (none) | 30s | host (= node UPS), instance |
 | UpsOnBattery | warning | `ups_output_source{job="snmp"} == 5` (battery) | 30s | host, instance |
 | UpsBatteryLow | critical | `ups_battery_status{job="snmp"} == 3` (low) | 30s | host, instance |
@@ -373,6 +374,26 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
   sớm trước khi bị giới hạn xung nhịp CPU nền.
 - **Hết cảnh báo:** khi tải CPU giảm và quỹ CPU Credits tích lũy vượt lại ngưỡng 30.
 
+## MainsPowerLost
+
+- **Quan sát:** mọi UPS của cùng một site (nhóm theo nhãn `site`; không có
+  nhãn thì cả lab là một site) đều đang chạy pin (`upsOutputSource = battery`)
+  hoặc đã ngắt nguồn ra (`none`), và ít nhất một UPS thật sự đang chạy pin hoặc
+  báo pin cạn (`upsBatteryStatus = depleted`). Hai UPS cùng hỏng phần cứng
+  (không có nguồn ra, pin không ở trạng thái cạn) **không** tính là mất điện lưới.
+- **Engine:** `moni_state=down` tại node `mains` (nhãn `node`), cha chung của
+  `ups-a` và `ups-b`. Một lần mất điện toàn site ra **1** sự cố gốc `mains`; các
+  UPS, PDU và `dc01-srv01` là `AT_RISK` kèm TTL pin, rồi chuyển `IMPACTED` khi
+  pin cạn, trên cùng thẻ (ENG-09). Chỉ một UPS chạy pin (`simctl on-battery
+  ups-a`) thì rule không bật, sự cố vẫn có gốc `ups-a`.
+- **Vì sao `for: 0s`:** UPS được scrape lệch nhau tối đa 30 giây. Rule phải tới
+  Engine không muộn hơn `UpsOnBattery` (`for: 30s`) của UPS thấy trước, để sự
+  cố mở ở `mains` ngay từ đầu. Nếu UpsOnBattery vẫn tới trước vài mili giây, sự
+  cố của nó được dời gốc sang `mains` và giữ nguyên thẻ.
+- **Kiểm tra đầu tiên:** điện lưới, aptomat tổng, máy phát; theo dõi thời gian
+  pin trên thẻ để tắt có kiểm soát.
+- **Hết cảnh báo:** khi ít nhất một UPS của site về lại điện lưới.
+
 ## UpsOutputLost
 
 - **Quan sát:** UPS báo `upsOutputSource = none` (UPS-MIB) liên tục 30 giây,
@@ -393,6 +414,19 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
 - **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
   pin cạn.
+- **Pin cạn (ENG-09):** UpsOnBattery hết ngay khi pin cạn, còn UpsOutputLost
+  phải đủ 30 giây mới bật. Engine giữ sự cố của gốc đang chạy pin thêm 90 giây
+  (`BUFFERING_HOLD`) chờ tín hiệu sập: cùng sự cố, cùng thẻ được nâng mức,
+  `AT_RISK` thành `IMPACTED`, không có `[FLAPPING]`. Đổi lại, khi UPS về điện
+  lưới thật thì thẻ chuyển ✅ RESOLVED chậm tối đa 90 giây. Dấu vết trong CSDL:
+
+  ```sql
+  SELECT ev.received_at, ep.alertname, ev.status, ev.outcome, ie.incident_id
+  FROM events ev JOIN episodes ep ON ep.id = ev.episode_id
+  JOIN incident_episodes ie ON ie.episode_id = ep.id
+  WHERE ep.alertname IN ('UpsOnBattery', 'UpsBatteryLow', 'UpsOutputLost')
+  ORDER BY ev.id;
+  ```
 
 ## UpsBatteryLow
 

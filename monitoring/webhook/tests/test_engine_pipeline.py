@@ -712,6 +712,249 @@ class LabTuningTests(unittest.TestCase):
                          "still burning after the grace: it gets its own anomaly card")
 
 
+def dc_topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "ups-a", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
+        {"id": "ups-b", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-b"}'},
+        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
+        {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
+        {"id": "dc01-srv01", "kind": "server", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
+    ]})
+
+
+def on_battery(ups, starts, **kw):
+    return alert("UpsOnBattery", f"fp-batt-{ups}", starts, host=ups, moni_state="buffering", **kw)
+
+
+def battery_low(ups, starts, **kw):
+    return alert("UpsBatteryLow", f"fp-low-{ups}", starts, severity="critical", host=ups,
+                 moni_state="buffering", **kw)
+
+
+def output_lost(ups, starts, **kw):
+    return alert("UpsOutputLost", f"fp-lost-{ups}", starts, severity="critical", host=ups,
+                 moni_state="down", **kw)
+
+
+def resolved(item, ends):
+    return item | {"status": "resolved", "ends_at": ends}
+
+
+class BufferingToDownTests(unittest.TestCase):
+    """ENG-09: a UPS that runs out of battery keeps its incident and its card."""
+
+    def event_trail(self, rig):
+        conn = store.connect(rig.db)
+        try:
+            return conn.execute(
+                "SELECT ep.alertname, ev.status, ev.outcome, ie.incident_id FROM events ev"
+                " JOIN episodes ep ON ep.id = ev.episode_id"
+                " JOIN incident_episodes ie ON ie.episode_id = ep.id ORDER BY ev.id").fetchall()
+        finally:
+            conn.close()
+
+    def battery_runs_out(self, rig, ups="ups-a"):
+        """UpsOnBattery, UpsBatteryLow, both resolve when the battery is empty, then UpsOutputLost."""
+        rig.send(on_battery(ups, at(0)))
+        rig.clock.advance(60)
+        rig.send(battery_low(ups, at(60)))
+        rig.clock.advance(60)
+        # Depleted: upsOutputSource 5 -> 2. The buffering alerts resolve at once ...
+        rig.send(resolved(on_battery(ups, at(0)), at(120)), resolved(battery_low(ups, at(60)), at(120)))
+        rig.clock.advance(15)
+        rig.engine.tick()
+        rig.clock.advance(15)
+        rig.engine.tick()
+        # ... UpsOutputLost only after its own `for: 30s`.
+        rig.send(output_lost(ups, at(150)))
+
+    def test_battery_running_out_upgrades_the_same_incident(self):
+        rig = Rig(self, dag=dc_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        first = rig.incidents()[0]
+        self.assertEqual(first["blast_radius"]["at_risk"], ["pdu-a"])
+        rig.clock.advance(60)
+        rig.send(battery_low("ups-a", at(60)))
+        rig.clock.advance(60)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(120)), resolved(battery_low("ups-a", at(60)), at(120)))
+        held = rig.incident(first["id"])
+        self.assertEqual(held["status"], "open", "no root signal for a moment is not a recovery")
+        self.assertEqual(held["severity"], "critical", "the card does not fall back to warning in the gap")
+        rig.clock.advance(30)
+        rig.engine.tick()
+        self.assertEqual(rig.incident(first["id"])["status"], "open")
+        rig.send(output_lost("ups-a", at(150)))
+        rig.clock.advance(6)   # coalesced edits go out after 3-5 s
+        rig.engine.tick()
+
+        incidents = rig.incidents()
+        self.assertEqual([(i["id"], i["root_cause"], i["status"]) for i in incidents],
+                         [(first["id"], "ups-a", "open")])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["pdu-a"])
+        self.assertEqual(incidents[0]["blast_radius"]["at_risk"], [])
+        self.assertFalse(incidents[0]["flapping"])
+        self.assertEqual(len(rig.tg.of("send")), 1, "one card from start to end")
+        self.assertNotIn("FLAPPING", rig.tg.calls[-1][2])
+        self.assertIn("UpsOutputLost@ups-a", rig.tg.calls[-1][2])
+
+    def test_events_show_buffering_then_down_on_one_incident(self):
+        rig = Rig(self, dag=dc_topology())
+        self.battery_runs_out(rig)
+        trail = self.event_trail(rig)
+        self.assertEqual([(name, status, outcome) for name, status, outcome, _ in trail], [
+            ("UpsOnBattery", "firing", "new"),
+            ("UpsBatteryLow", "firing", "new"),
+            ("UpsOnBattery", "resolved", "resolve"),
+            ("UpsBatteryLow", "resolved", "resolve"),
+            ("UpsOutputLost", "firing", "new"),
+        ])
+        self.assertEqual({incident_id for *_, incident_id in trail}, {rig.incidents()[0]["id"]})
+
+    def test_down_before_the_battery_alert_resolves(self):
+        # The order of the ticket: UpsOnBattery, UpsOutputLost, then UpsOnBattery resolve.
+        rig = Rig(self, dag=dc_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        rig.clock.advance(60)
+        rig.send(output_lost("ups-a", at(60)))
+        rig.clock.advance(15)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(75)))
+        rig.clock.advance(120)
+        rig.engine.tick()
+        incidents = rig.incidents()
+        self.assertEqual([(i["root_cause"], i["status"], i["severity"]) for i in incidents],
+                         [("ups-a", "open", "critical")])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["pdu-a"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_back_on_mains_resolves_once_the_hold_is_over(self):
+        rig = Rig(self, dag=dc_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        rig.clock.advance(60)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(60)))
+        incident = rig.incidents()[0]
+        rig.clock.advance(80)
+        rig.engine.tick()
+        self.assertEqual(rig.incident(incident["id"])["status"], "open")
+        rig.clock.advance(15)
+        rig.engine.tick()
+        self.assertEqual(rig.incident(incident["id"])["status"], "resolved")
+        self.assertEqual(len(rig.incidents()), 1)
+
+    def test_down_root_never_held(self):
+        rig = Rig(self, dag=dc_topology())
+        rig.send(output_lost("ups-a", at(0)))
+        rig.clock.advance(60)
+        rig.send(resolved(output_lost("ups-a", at(0)), at(60)))
+        self.assertEqual(rig.incidents()[0]["status"], "resolved")
+
+    def test_pdu_alarm_inside_the_hold_stays_under_the_ups(self):
+        rig = Rig(self, dag=dc_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        rig.clock.advance(60)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(60)))
+        rig.clock.advance(20)
+        # Redfish is scraped on its own cycle: PduNoOutput may beat UpsOutputLost.
+        rig.send(alert("PduNoOutput", "fp-pdu-a", at(80), severity="critical", host="pdu-a", moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["ups-a"])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["pdu-a"])
+        rig.clock.advance(10)
+        rig.send(output_lost("ups-a", at(90)))
+        self.assertEqual(len(rig.incidents()), 1)
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_restart_inside_the_hold_keeps_it(self):
+        rig = Rig(self, dag=dc_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        rig.clock.advance(60)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(60)))
+        rig.clock.advance(10)
+        again = Rig(self, dag=dc_topology(), db=rig.db, clock=rig.clock, telegram=rig.tg)
+        again.engine.tick()
+        again.send(output_lost("ups-a", at(70)))
+        self.assertEqual([(i["root_cause"], i["status"]) for i in again.incidents()], [("ups-a", "open")])
+
+    def test_blackout_gives_one_card_per_ups(self):
+        rig = Rig(self, dag=dc_topology())
+        rig.send(on_battery("ups-a", at(0)), on_battery("ups-b", at(0)))
+        rig.clock.advance(60)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(60)), resolved(on_battery("ups-b", at(0)), at(60)))
+        rig.clock.advance(30)
+        rig.send(output_lost("ups-a", at(90)), output_lost("ups-b", at(90)),
+                 alert("ServerPowerOff", "fp-srv", at(90), severity="critical", host="dc01-srv01",
+                       moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual(sorted((i["root_cause"], i["status"]) for i in incidents),
+                         [("ups-a", "open"), ("ups-b", "open")])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+        self.assertFalse(any(i["flapping"] for i in incidents))
+
+
+def mains_topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "mains", "kind": "mains"},
+        {"id": "ups-a", "kind": "ups", "depends_on": ["mains"],
+         "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
+        {"id": "ups-b", "kind": "ups", "depends_on": ["mains"],
+         "ttl_query": 'ups_battery_runtime_seconds{ups="ups-b"}'},
+        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
+        {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
+        {"id": "dc01-srv01", "kind": "server", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
+    ]})
+
+
+def mains_lost(starts, **kw):
+    return alert("MainsPowerLost", "fp-mains", starts, severity="critical", node="mains",
+                 moni_state="down", **kw)
+
+
+class MainsRootTests(unittest.TestCase):
+    """DC-04: a site blackout is one incident rooted at mains."""
+
+    def test_blackout_is_one_incident_at_mains_until_the_batteries_run_out(self):
+        rig = Rig(self, dag=mains_topology())
+        rig.send(mains_lost(at(0)))
+        rig.send(on_battery("ups-a", at(0)))
+        rig.clock.advance(20)
+        rig.send(on_battery("ups-b", at(20)))   # scraped later in the 30 s cycle
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["mains"])
+        radius = incidents[0]["blast_radius"]
+        self.assertEqual(radius["at_risk"], ["dc01-srv01", "pdu-a", "pdu-b", "ups-a", "ups-b"])
+        self.assertEqual(radius["impacted"], [])
+
+        rig.clock.advance(100)
+        rig.send(resolved(on_battery("ups-a", at(0)), at(120)), resolved(on_battery("ups-b", at(20)), at(120)))
+        rig.clock.advance(30)
+        rig.send(output_lost("ups-a", at(150)), output_lost("ups-b", at(150)),
+                 alert("ServerPowerOff", "fp-srv", at(150), severity="critical", host="dc01-srv01",
+                       moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual([(i["root_cause"], i["status"]) for i in incidents], [("mains", "open")])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"],
+                         ["dc01-srv01", "pdu-a", "pdu-b", "ups-a", "ups-b"])
+        self.assertFalse(incidents[0]["flapping"])
+        self.assertEqual(len(rig.tg.of("send")), 1, "one card for the whole blackout")
+
+    def test_ups_alert_a_moment_before_mains_moves_to_mains_on_the_same_card(self):
+        rig = Rig(self, dag=mains_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        first = rig.incidents()[0]
+        rig.send(mains_lost(at(0)))
+        rig.clock.advance(20)
+        rig.send(on_battery("ups-b", at(20)))
+        incidents = rig.incidents()
+        self.assertEqual([(i["id"], i["root_cause"]) for i in incidents], [(first["id"], "mains")])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_one_ups_on_battery_is_still_rooted_at_that_ups(self):
+        rig = Rig(self, dag=mains_topology())
+        rig.send(on_battery("ups-a", at(0)))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["ups-a"])
+        self.assertEqual(incidents[0]["blast_radius"]["at_risk"], ["pdu-a"])
+
+
 class ReconcilerTests(unittest.TestCase):
     def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)
