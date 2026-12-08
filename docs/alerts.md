@@ -480,7 +480,7 @@ riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma"
 - **Engine:** `moni_state=unknown`: điện của thiết bị **chưa xác định**, không
   phải đã mất điện.
 - **Kiểm tra đầu tiên:** container `dc-sim` trên VM2
-  (`docker compose -f workload/compose.yaml --profile dc ps`), `snmp-exporter`
+  (`docker compose -f workload/compose.yaml --profile sim ps`), `snmp-exporter`
   và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1164 và TCP
   8001-8003 từ VM1.
 - **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.

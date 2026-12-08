@@ -56,11 +56,11 @@ services:
 
   # DC-01/DC-05: simulated Data Center (2 UPS, rack sensor and switch over SNMP;
   # 2 PDU + 1 server with GPU over Redfish). Faults are flipped with dc-sim/simctl.
-  #   docker compose -f workload/compose.yaml --profile dc up -d --build dc-sim
+  #   docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
   dc-sim:
     build: ../dc-sim
     image: moni-dc-sim:local
-    profiles: ["dc"]
+    profiles: ["sim"]
     restart: unless-stopped
     mem_limit: 96m
     ports:

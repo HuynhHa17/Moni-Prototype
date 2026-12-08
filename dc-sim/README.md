@@ -1,6 +1,6 @@
 # dc-sim — Data Center giả lập (DC-01)
 
-Chạy trên VM2 trong `workload/compose.yaml` (profile `dc`). Hướng dẫn triển
+Chạy trên VM2 trong `workload/compose.yaml` (profile `sim`, dữ liệu mô phỏng). Hướng dẫn triển
 khai và kịch bản lỗi: [docs/setup.md mục 4.3](../docs/setup.md).
 
 | Thiết bị | Giao thức | Cổng VM2 | Node DAG |

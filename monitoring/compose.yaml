@@ -170,9 +170,12 @@ services:
     volumes:
       - ./snmp/snmp.yml:/etc/snmp_exporter/snmp.yml:ro
 
+  # CLN-06: only dc-sim speaks Redfish in the lab, so this exporter of simulated
+  # data runs with --profile sim. snmp-exporter stays: it also serves real snmpd.
   redfish-exporter:
     build: ./redfish-exporter
     image: moni-redfish-exporter:local
+    profiles: ["sim"]
     restart: unless-stopped
     mem_limit: 64m
     cpus: "0.25"

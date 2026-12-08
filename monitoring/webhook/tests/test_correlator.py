@@ -315,5 +315,36 @@ class PropertyTests(unittest.TestCase):
                         self.assertIn((nid, level), attributed)
 
 
+class SimulatedNodeTests(unittest.TestCase):
+    """CLN-06: nodes fed by dc-sim carry simulated: true through the DAG JSON."""
+
+    TOPOLOGY = {"nodes": [
+        {"id": "ups-a", "kind": "ups", "simulated": True},
+        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"], "simulated": "true"},
+        {"id": "workload-vm2", "kind": "vm"},
+    ]}
+
+    def test_load_topology_reads_simulated_and_to_json_keeps_it(self):
+        dag = dagmod.load_topology(self.TOPOLOGY)
+        self.assertTrue(dag.nodes["ups-a"].simulated)
+        self.assertTrue(dag.nodes["pdu-a"].simulated, "the inventory YAML subset gives the text 'true'")
+        self.assertFalse(dag.nodes["workload-vm2"].simulated)
+        nodes = {n["id"]: n for n in dag.to_json()["nodes"]}
+        self.assertIs(nodes["ups-a"]["simulated"], True)
+        self.assertNotIn("simulated", nodes["workload-vm2"])
+        again = dagmod.load_json(dag.to_json())
+        self.assertEqual(again.version, dag.version)
+        self.assertTrue(again.nodes["pdu-a"].simulated)
+
+    def test_real_topology_keeps_its_dag_version(self):
+        real = {"nodes": [{"id": "workload-vm2", "kind": "vm"}]}
+        explicit = {"nodes": [{"id": "workload-vm2", "kind": "vm", "simulated": False}]}
+        self.assertEqual(dagmod.load_topology(real).version, dagmod.load_topology(explicit).version)
+
+    def test_simulated_must_be_a_boolean(self):
+        with self.assertRaises(dagmod.DagError):
+            dagmod.load_topology({"nodes": [{"id": "ups-a", "simulated": "maybe"}]})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -184,33 +184,46 @@ giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí vượt
    trỏ tới `azure-exporter:9276` với nhãn `host="cloud-workload"`, `path="public_api"`.
 
 
-### 4.3. Data Center giả lập (DC-01) trên `VM2`
+### 4.3. Chạy kèm mô phỏng DC (tùy chọn, profile `sim`)
 
-`dc-sim` giả lập chuỗi nguồn `ups-a → pdu-a`, `ups-b → pdu-b` → `dc01-srv01`
-(PSU A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến tủ
+> **Dữ liệu mô phỏng.** Lab không có UPS, PDU, switch hay máy chủ GPU thật.
+> `dc-sim` giả các thiết bị đó để thử Engine trên chuỗi nguồn và mạng. Mặc
+> định **không** chạy: `docker compose up -d` không có `--profile sim` thì
+> không có `dc-sim` (VM2) lẫn `redfish-exporter` (VM1), và
+> `inventory.example.yml` không có target `snmp`/`redfish` nào. Mọi node mô
+> phỏng có `simulated: true` trong topology, thẻ Telegram ghi thêm `(mô phỏng)`
+> sau tên node.
+
+`dc-sim` giả lập chuỗi `mains → ups-a/ups-b → pdu-a/pdu-b → dc01-srv01` (PSU
+A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến tủ
 `rack-01-env` (ENTITY-SENSOR-MIB, UDP `1163`) và switch `sw-01` (IF-MIB, UDP
 `1164`); PDU và BMC máy chủ (kèm NIC và GPU0) trả lời Redfish thật (TCP
-`8001`/`8002`/`8003`). Lỗi được gạt bằng
-`dc-sim/simctl` trên host `VM2`.
+`8001`/`8002`/`8003`). Lỗi được gạt bằng `dc-sim/simctl` trên host `VM2`.
+`snmp-exporter` luôn chạy trên VM1 vì cũng dùng cho `snmpd` thật.
 
-1. **VM2:** bật container (profile `dc`) và mở tường lửa cho `VM1`:
+1. **VM2:** bật container (profile `sim`) và mở tường lửa cho `VM1`:
    ```bash
-   sudo docker compose --env-file .env -f workload/compose.yaml --profile dc up -d --build dc-sim
-   dc-sim/simctl status
+   sudo docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
+   python3 dc-sim/simctl status
    # nếu bật ufw (thay <IP_VM1>):
    sudo ufw allow from <IP_VM1> to any port 1161:1164 proto udp
    sudo ufw allow from <IP_VM1> to any port 8001:8003 proto tcp
    ```
-2. **VM1:** thêm 7 host `ups-a`, `ups-b`, `pdu-a`, `pdu-b`, `dc01-srv01`,
-   `rack-01-env`, `sw-01` và các node DC trong `topology:`
-   (xem `inventory.example.yml`, `address` = IP của `VM2`) vào `inventory.yml`, rồi:
+2. **VM1:** dùng inventory mô phỏng thay cho inventory thường (đây là inventory
+   đầy đủ: VM2, dịch vụ, nhánh Cloud **và** 7 thiết bị DC), điền IP (`address`
+   của thiết bị DC = IP của `VM2`), rồi:
    ```bash
+   cp inventory.sim.example.yml inventory.yml   # rồi điền IP
    python3 scripts/render_targets.py --inventory-file inventory.yml
-   sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build snmp-exporter redfish-exporter
+   sudo docker compose --env-file .env -f monitoring/compose.yaml --profile sim up -d --build snmp-exporter redfish-exporter
    sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate prometheus webhook
    ```
 3. **Kiểm tra:** Prometheus → Status → Targets có job `snmp` (4 target) và
    `redfish` (3 target) đều `UP`; truy vấn `ups_output_source` trả 2 dòng giá trị 3.
+
+Tắt mô phỏng: chép lại `inventory.example.yml` thành `inventory.yml`, chạy lại
+`render_targets.py`, recreate `prometheus webhook`, rồi `docker compose
+--profile sim stop dc-sim` (VM2) và `... --profile sim stop redfish-exporter` (VM1).
 
 Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
 
