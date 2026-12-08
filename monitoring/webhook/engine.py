@@ -107,6 +107,7 @@ class IncidentView:
     stabilized_by_timeout: bool = False
     dag_version: str = ""
     stored_flapping: bool = False
+    simulated: tuple = ()   # CLN-06: simulated DAG nodes, shown as "(mô phỏng)" on the card
 
     @property
     def kind(self) -> str:
@@ -122,6 +123,7 @@ class IncidentView:
             "root_locked": self.root_locked, "impact_locked": self.impact_locked,
             "stabilized_by_timeout": self.stabilized_by_timeout,
             "t0": self.t0, "dag_version": self.dag_version,
+            "simulated": list(self.simulated),
         }
 
     def text(self) -> str:
@@ -932,6 +934,9 @@ class Engine:
                 superseded_root=successor.root_cause if successor else "",
             )
             views[inc["id"]] = view
+        simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))
+        for view in views.values():
+            view.simulated = simulated
         return list(views.values()), created
 
     # -- 3. TTL Forecaster -----------------------------------------------------------------

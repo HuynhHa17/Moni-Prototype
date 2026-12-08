@@ -153,13 +153,18 @@ class EngineStateLabelTests(unittest.TestCase):
 
 class InventoryTopologyContractTests(unittest.TestCase):
     """COR-05: every host, service, expected container and rule ``node`` label
-    must resolve to a node (by id or alias) in ``topology.nodes``."""
+    must resolve to a node (by id or alias) in ``topology.nodes``.
+
+    CLN-06: checked on the simulated inventory, a superset of the default one
+    (the default one is checked by the same test for its own hosts below)."""
+
+    INVENTORY = "inventory.sim.example.yml"
 
     @classmethod
     def setUpClass(cls):
         cls.render = _load_module("moni_render_targets", ROOT / "scripts/render_targets.py")
         cls.dagmod = _load_module("moni_webhook_dag", ROOT / "monitoring/webhook/core/dag.py")
-        cls.inventory = cls.render.read_inventory(ROOT / "inventory.example.yml")
+        cls.inventory = cls.render.read_inventory(ROOT / cls.INVENTORY)
         for host in cls.inventory.get("hosts", []):
             if host.get("address") == "CHANGE_ME":
                 host["address"] = "192.0.2.10"
@@ -197,6 +202,15 @@ class InventoryTopologyContractTests(unittest.TestCase):
             with self.subTest(alert=alertname, node=literal):
                 self.assertIsNotNone(self.dag.resolve(literal),
                                      f"rule {alertname} emits node={literal!r} not in topology.nodes")
+
+
+class DefaultInventoryTopologyContractTests(InventoryTopologyContractTests):
+    """The default inventory (no simulated DC) is consistent on its own hosts."""
+
+    INVENTORY = "inventory.example.yml"
+
+    def test_rule_node_labels_resolve_in_dag(self):
+        self.skipTest("node=mains belongs to the simulated DC rules; checked on the sim inventory")
 
 
 if __name__ == "__main__":

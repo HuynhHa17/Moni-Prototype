@@ -257,27 +257,38 @@ def _names(items) -> str:
     return ", ".join(items) if items else "—"
 
 
+SIMULATED_SUFFIX = " (mô phỏng)"
+
+
+def _labeler(card: dict):
+    """CLN-06: node names of simulated DAG nodes get the suffix " (mô phỏng)"."""
+    simulated = set(card.get("simulated") or ())
+    return lambda name: f"{name}{SIMULATED_SUFFIX}" if name in simulated else name
+
+
 def render_card(card: dict) -> str:
     """Plain text of an incident card (no parse_mode, nothing to escape)."""
     severity = (card.get("severity") or "warning").lower()
     if card.get("kind") == "anomaly":
         return _render_anomaly(card, severity)
+    label = _labeler(card)
+    root = label(card["root_cause"])
     if card.get("status") == "resolved":
-        head = f"✅ [RESOLVED] Sự cố #{card['incident_id']} — gốc: {card['root_cause']}"
+        head = f"✅ [RESOLVED] Sự cố #{card['incident_id']} — gốc: {root}"
     else:
         icon = "🔴" if severity == "critical" else "🟠"
-        head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {card['root_cause']}"
+        head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {root}"
     if card.get("flapping"):
         head += " [FLAPPING]"
     lines = [head]
     radius = card.get("blast_radius") or {}
     ttls = card.get("ttl") or {}
-    at_risk = [f"{n} ({ttls.get(n, 'TTL = ?')})" for n in radius.get("at_risk", [])]
+    at_risk = [f"{label(n)} ({ttls.get(n, 'TTL = ?')})" for n in radius.get("at_risk", [])]
     lines += [
-        f"IMPACTED: {_names(radius.get('impacted'))}",
-        f"DEGRADED: {_names(radius.get('degraded'))}",
+        f"IMPACTED: {_names([label(n) for n in radius.get('impacted') or []])}",
+        f"DEGRADED: {_names([label(n) for n in radius.get('degraded') or []])}",
         f"AT_RISK: {_names(at_risk)}",
-        f"UNKNOWN: {_names(radius.get('unknown'))}",
+        f"UNKNOWN: {_names([label(n) for n in radius.get('unknown') or []])}",
     ]
     if card.get("root_ttl"):
         lines.append(f"Gốc đang chạy dự phòng: {card['root_ttl']}")
@@ -298,7 +309,7 @@ def render_card(card: dict) -> str:
 
 def _render_anomaly(card: dict, severity: str) -> str:
     """Card of an anomaly that is not part of any outage: no blast radius."""
-    node = card["root_cause"].split(":", 1)[-1]
+    node = _labeler(card)(card["root_cause"].split(":", 1)[-1])
     if card.get("status") == "resolved":
         head = f"✅ [RESOLVED] Bất thường #{card['incident_id']} — tại: {node}"
     else:

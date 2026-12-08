@@ -37,50 +37,6 @@ hosts:
         path: /app/api/info
         module: http_app
 
-  # DC-01: simulated Data Center power chain served by dc-sim on VM2
-  # (workload/compose.yaml, profile dc). Same address as workload-vm2; one
-  # host per device so every alert lands on its own DAG node below.
-  # Remove these entries if dc-sim is not running, or TargetMissing fires.
-  - host: ups-a
-    address: CHANGE_ME
-    team: idc
-    profiles: [snmp]
-    snmp_port: 1161
-    snmp_module: ups_mib
-  - host: ups-b
-    address: CHANGE_ME
-    team: idc
-    profiles: [snmp]
-    snmp_port: 1162
-    snmp_module: ups_mib
-  - host: pdu-a
-    address: CHANGE_ME
-    team: idc
-    profiles: [redfish]
-    redfish_port: 8001
-  - host: pdu-b
-    address: CHANGE_ME
-    team: idc
-    profiles: [redfish]
-    redfish_port: 8002
-  - host: dc01-srv01
-    address: CHANGE_ME
-    team: idc
-    profiles: [redfish]
-    redfish_port: 8003
-  # DC-05: rack temperature/humidity probe and the top-of-rack switch.
-  - host: rack-01-env
-    address: CHANGE_ME
-    team: idc
-    profiles: [snmp]
-    snmp_port: 1163
-    snmp_module: entity_sensor
-  - host: sw-01
-    address: CHANGE_ME
-    team: idc
-    profiles: [snmp]
-    snmp_port: 1164
-    snmp_module: if_mib
 
   # Phase B (uncomment when expanding to the Cloud VM over Tailscale):
   # - host: cloud-workload
@@ -104,43 +60,6 @@ hosts:
 #   propagation_delay: seconds added to a parent's battery TTL on the way down
 topology:
   nodes:
-    # DC-04: utility mains feeding both UPS. No exporter of its own: the
-    # MainsPowerLost rule (rules/dc.yml) infers it from the UPS and carries
-    # node=mains, so a blackout is one incident rooted here, not one per UPS.
-    - id: mains
-      kind: mains
-    - id: ups-a
-      kind: ups
-      depends_on: [mains]
-      ttl_query: 'ups_battery_runtime_seconds{ups="ups-a"}'
-    - id: ups-b
-      kind: ups
-      depends_on: [mains]
-      ttl_query: 'ups_battery_runtime_seconds{ups="ups-b"}'
-    - id: pdu-a
-      kind: pdu
-      depends_on: [ups-a]
-    - id: pdu-b
-      kind: pdu
-      depends_on: [ups-b]
-    # DC-05: one gate per node, so the server's two needs get a node each:
-    # power (either PSU feed is enough) and network (through sw-01), both required.
-    - id: dc01-srv01-power
-      kind: power
-      gate: K_OF_N
-      k: 1
-      depends_on: [pdu-a, pdu-b]
-    - id: sw-01
-      kind: switch
-      gate: K_OF_N
-      k: 1
-      depends_on: [pdu-a, pdu-b]
-    - id: dc01-srv01
-      kind: server
-      gate: ALL
-      depends_on: [dc01-srv01-power, sw-01]
-    - id: rack-01-env
-      kind: sensor
     - id: vpn-tunnel
       kind: tunnel
     - id: cloud-workload

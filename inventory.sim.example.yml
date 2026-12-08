@@ -1,0 +1,184 @@
+# SIMULATED Data Center (CLN-06). Full inventory: everything of
+# inventory.example.yml plus the dc-sim power chain, rack sensor, switch and GPU
+# server. Use it instead of inventory.example.yml only when dc-sim runs:
+#   VM2: docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
+#   VM1: cp inventory.sim.example.yml inventory.yml  (fill in the IPs)
+#        docker compose ... -f monitoring/compose.yaml --profile sim up -d redfish-exporter
+# Every DC node carries simulated: true; its alerts and cards say "(mô phỏng)".
+# Copy to inventory.yml at the repository root (gitignored) and fill in lab IPs.
+# Never commit real lab IPs, tokens or passwords to Git.
+# Reference: ADR-04.1 (docs/architecture-decision.md).
+
+environment: lab
+
+defaults:
+  site: onprem-lab
+  rack: rack-01
+  team: infra
+
+hosts:
+  - host: workload-vm2
+    address: CHANGE_ME
+    site: onprem-lab
+    rack: rack-01
+    team: app
+    profiles: [node, http, cadvisor, podinfo, icmp]
+    node_port: 9100
+    cadvisor_port: 8081
+    podinfo_metrics_port: 9797
+    expected_containers:
+      - project: moni-workload
+        service: nginx
+      - project: moni-workload
+        service: node-exporter
+      - project: moni-workload
+        service: cadvisor
+      - project: moni-workload
+        service: podinfo
+    http_probes:
+      - service: moni-nginx
+        port: 8080
+        path: /health
+      - service: podinfo
+        port: 8080
+        path: /app/api/info
+        module: http_app
+
+  # SIMULATED (CLN-06): Data Center devices answered by dc-sim on VM2
+  # (workload/compose.yaml, profile sim). Same address as workload-vm2; one
+  # host per device so every alert lands on its own DAG node below.
+  - host: ups-a
+    address: CHANGE_ME
+    team: idc
+    profiles: [snmp]
+    snmp_port: 1161
+    snmp_module: ups_mib
+  - host: ups-b
+    address: CHANGE_ME
+    team: idc
+    profiles: [snmp]
+    snmp_port: 1162
+    snmp_module: ups_mib
+  - host: pdu-a
+    address: CHANGE_ME
+    team: idc
+    profiles: [redfish]
+    redfish_port: 8001
+  - host: pdu-b
+    address: CHANGE_ME
+    team: idc
+    profiles: [redfish]
+    redfish_port: 8002
+  - host: dc01-srv01
+    address: CHANGE_ME
+    team: idc
+    profiles: [redfish]
+    redfish_port: 8003
+  # DC-05: rack temperature/humidity probe and the top-of-rack switch.
+  - host: rack-01-env
+    address: CHANGE_ME
+    team: idc
+    profiles: [snmp]
+    snmp_port: 1163
+    snmp_module: entity_sensor
+  - host: sw-01
+    address: CHANGE_ME
+    team: idc
+    profiles: [snmp]
+    snmp_port: 1164
+    snmp_module: if_mib
+
+  # Phase B (uncomment when expanding to the Cloud VM over Tailscale):
+  # - host: cloud-workload
+  #   address: 100.64.0.10
+  #   site: cloud-trial
+  #   rack: cloud
+  #   team: infra
+  #   path: tailscale
+  #   profiles: [node, icmp]
+  #   node_port: 9100
+
+
+# Dependency topology for the Correlation Engine (spec v12, section 5.1;
+# docs/correlation-design-v12.md). Optional: without this block render_targets.py
+# behaves exactly as before. With it, the DAG is checked for cycles and written
+# to .runtime/dag.json with its dag_version.
+#
+#   gate: ALL (default) | ANY | K_OF_N (needs k)
+#   depends_on: operational parents (power, host, ...), counted by the gate
+#   observed_via: observation parents (vpn-tunnel); never counted by the gate
+#   propagation_delay: seconds added to a parent's battery TTL on the way down
+topology:
+  nodes:
+    # DC-04: utility mains feeding both UPS. No exporter of its own: the
+    # MainsPowerLost rule (rules/dc.yml) infers it from the UPS and carries
+    # node=mains, so a blackout is one incident rooted here, not one per UPS.
+    - id: mains
+      simulated: true
+      kind: mains
+    - id: ups-a
+      simulated: true
+      kind: ups
+      depends_on: [mains]
+      ttl_query: 'ups_battery_runtime_seconds{ups="ups-a"}'
+    - id: ups-b
+      simulated: true
+      kind: ups
+      depends_on: [mains]
+      ttl_query: 'ups_battery_runtime_seconds{ups="ups-b"}'
+    - id: pdu-a
+      simulated: true
+      kind: pdu
+      depends_on: [ups-a]
+    - id: pdu-b
+      simulated: true
+      kind: pdu
+      depends_on: [ups-b]
+    # DC-05: one gate per node, so the server's two needs get a node each:
+    # power (either PSU feed is enough) and network (through sw-01), both required.
+    - id: dc01-srv01-power
+      simulated: true
+      kind: power
+      gate: K_OF_N
+      k: 1
+      depends_on: [pdu-a, pdu-b]
+    - id: sw-01
+      simulated: true
+      kind: switch
+      gate: K_OF_N
+      k: 1
+      depends_on: [pdu-a, pdu-b]
+    - id: dc01-srv01
+      simulated: true
+      kind: server
+      gate: ALL
+      depends_on: [dc01-srv01-power, sw-01]
+    - id: rack-01-env
+      simulated: true
+      kind: sensor
+    - id: vpn-tunnel
+      kind: tunnel
+    - id: cloud-workload
+      kind: cloud-vm
+      observed_via: [vpn-tunnel]
+
+    # Phase A: workload-vm2 and its services. Every service is a node of its
+    # own, so a service alert (label service=...) is rooted at the service and
+    # only a machine alert (HostDown, label host only) is rooted at the VM.
+    # aliases: other names alerts carry for the same node, here the Compose
+    # service name used by ContainerDown.
+    - id: workload-vm2
+      kind: vm
+    - id: moni-nginx
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [nginx]
+    - id: podinfo
+      kind: service
+      depends_on: [moni-nginx]      # /app/api/info is probed through moni-nginx
+    - id: node-exporter
+      kind: exporter
+      depends_on: [workload-vm2]
+    - id: cadvisor
+      kind: exporter
+      depends_on: [workload-vm2]

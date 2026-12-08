@@ -52,11 +52,18 @@ jobs:
           python3 scripts/render_targets.py \
             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' inventory.example.yml) \
             --output-dir .runtime/prometheus/targets
+          # CLN-06: the simulated DC inventory must compile too (not used for promtool).
+          python3 scripts/render_targets.py             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' inventory.sim.example.yml)             --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
       - name: Validate Docker Compose files
         run: |
           cp .env.example .env
           docker compose -f monitoring/compose.yaml config -q
           docker compose -f workload/compose.yaml config -q
+          docker compose -f monitoring/compose.yaml --profile sim config -q
+          docker compose -f workload/compose.yaml --profile sim config -q
+          # CLN-06: without --profile sim neither simulator nor redfish-exporter starts.
+          ! docker compose -f workload/compose.yaml config --services | grep -qx dc-sim
+          ! docker compose -f monitoring/compose.yaml config --services | grep -qx redfish-exporter
           docker compose -f sentinel/compose.yaml config -q
       - name: Validate Prometheus config and rules with promtool
         run: |

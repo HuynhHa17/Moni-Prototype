@@ -46,6 +46,7 @@ class Node:
     ttl_query: str = ""
     source: str = ""
     aliases: tuple[str, ...] = ()   # other names alerts use for this node (e.g. a Compose service)
+    simulated: bool = False         # CLN-06: fed by dc-sim, not by real hardware
 
     def quorum(self, n: int) -> int:
         """q(v): how many of the n operational parents must still serve."""
@@ -124,6 +125,8 @@ class Dag:
                 entry["source"] = node.source
             if node.aliases:
                 entry["aliases"] = sorted(node.aliases)
+            if node.simulated:   # only when set: real topologies keep their dag_version
+                entry["simulated"] = True
             entry["depends_on"] = [
                 {"id": e.parent, "propagation_delay": _number(e.propagation_delay)}
                 for e in sorted(self._parents[nid], key=lambda e: e.parent)
@@ -209,7 +212,8 @@ def load_topology(topology: dict) -> Dag:
     ``gate`` (ALL by default), ``k`` (K_OF_N only), ``ttl_query``,
     ``source`` (telemetry source for the watermark: prometheus, oob, azure),
     ``aliases`` (other names alerts use for the node, such as the Compose
-    service ``nginx`` of the node ``moni-nginx``),
+    service ``nginx`` of the node ``moni-nginx``), ``simulated`` (true for
+    nodes fed by dc-sim; cards mark them "(mô phỏng)"),
     ``propagation_delay`` (default for its in-edges), ``depends_on``
     (parent ids, or mappings ``{id, propagation_delay}``) and
     ``observed_via`` (observation parents such as ``vpn-tunnel``).
@@ -240,8 +244,14 @@ def load_topology(topology: dict) -> Dag:
                 raise DagError(f"{where}.k is required for K_OF_N") from exc
         elif "k" in raw:
             raise DagError(f"{where}.k is only valid with gate K_OF_N")
+        simulated = raw.get("simulated", False)
+        if isinstance(simulated, str) and simulated.strip().lower() in ("true", "false"):
+            simulated = simulated.strip().lower() == "true"   # render_targets' YAML subset gives text
+        if not isinstance(simulated, bool):
+            raise DagError(f"{where}.simulated must be true or false")
         nodes[nid] = Node(
             id=nid,
+            simulated=simulated,
             kind=str(raw.get("kind", "")),
             gate=gate,
             k=k,

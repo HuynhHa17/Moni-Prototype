@@ -273,11 +273,15 @@ hosts:
             self.assertEqual(rule["labels"]["path"], "tailscale")
 
 
+def nodes_by_id(dag: dict) -> dict:
+    return {node["id"]: node for node in dag["nodes"]}
+
+
 class TopologyRenderingTests(unittest.TestCase):
     """The optional topology: block compiles to .runtime/dag.json (spec v12, 5.1)."""
 
-    def example_inventory(self, directory: Path) -> Path:
-        text = (ROOT / "inventory.example.yml").read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
+    def example_inventory(self, directory: Path, name: str = "inventory.example.yml") -> Path:
+        text = (ROOT / name).read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
         path = directory / "inventory.yml"
         path.write_text(text, encoding="utf-8")
         return path
@@ -289,28 +293,39 @@ class TopologyRenderingTests(unittest.TestCase):
                    "--dag-output", str(directory / "dag.json")]
         return subprocess.run(command, capture_output=True, text=True)
 
-    def test_example_inventory_compiles_the_reference_topology(self):
+    def compile(self, name: str):
         with tempfile.TemporaryDirectory() as raw:
             directory = Path(raw)
-            result = self.run_cli(self.example_inventory(directory), directory)
+            result = self.run_cli(self.example_inventory(directory, name), directory)
             self.assertEqual(result.returncode, 0, result.stderr)
             dag = json.loads((directory / "dag.json").read_text(encoding="utf-8"))
+            targets = sorted(p.name for p in (directory / "targets").iterdir())
         self.assertRegex(dag["dag_version"], r"^[0-9a-f]{12}$")
-        nodes = {node["id"]: node for node in dag["nodes"]}
-        # DC-05: the server needs power (either feed, K_OF_N k=1) and the switch.
-        self.assertEqual(nodes["dc01-srv01-power"]["gate"], "K_OF_N")
-        self.assertEqual(nodes["dc01-srv01-power"]["k"], 1)
-        self.assertEqual([p["id"] for p in nodes["dc01-srv01-power"]["depends_on"]], ["pdu-a", "pdu-b"])
-        self.assertEqual(nodes["dc01-srv01"]["gate"], "ALL")
-        self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["dc01-srv01-power", "sw-01"])
+        return dag, targets
+
+    def test_default_inventory_has_no_simulated_dc(self):
+        """CLN-06: without the sim inventory, no DC node and no snmp/redfish target."""
+        dag, targets = self.compile("inventory.example.yml")
+        ids = {node["id"] for node in dag["nodes"]}
+        self.assertFalse(ids & {"mains", "ups-a", "pdu-a", "dc01-srv01", "sw-01", "rack-01-env"})
+        self.assertNotIn("snmp.json", targets)
+        self.assertNotIn("redfish.json", targets)
+        self.assertFalse(any(node.get("simulated") for node in dag["nodes"]))
+        self.assertEqual(nodes_by_id(dag)["cloud-workload"]["observed_via"], ["vpn-tunnel"])
+
+    def test_sim_inventory_marks_every_dc_node_simulated(self):
+        dag, targets = self.compile("inventory.sim.example.yml")
+        self.assertIn("snmp.json", targets)
+        self.assertIn("redfish.json", targets)
+        simulated = sorted(node["id"] for node in dag["nodes"] if node.get("simulated"))
+        self.assertEqual(simulated, ["dc01-srv01", "dc01-srv01-power", "mains", "pdu-a", "pdu-b",
+                                     "rack-01-env", "sw-01", "ups-a", "ups-b"])
+
+    def test_example_inventory_compiles_the_reference_topology(self):
+        dag, _ = self.compile("inventory.example.yml")
+        nodes = nodes_by_id(dag)
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
-        self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')
-        # DC-04: utility mains is the common parent of both UPS.
-        for ups in ("ups-a", "ups-b"):
-            self.assertEqual([p["id"] for p in nodes[ups]["depends_on"]], ["mains"])
-        self.assertLess(dag["order"].index("mains"), dag["order"].index("ups-a"))
-        self.assertLess(dag["order"].index("pdu-a"), dag["order"].index("dc01-srv01"))
         # COR-03: services of workload-vm2 are nodes of their own.
         self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["workload-vm2"])
         self.assertEqual(nodes["moni-nginx"]["aliases"], ["nginx"])
@@ -318,6 +333,22 @@ class TopologyRenderingTests(unittest.TestCase):
         for exporter in ("node-exporter", "cadvisor"):
             self.assertEqual([p["id"] for p in nodes[exporter]["depends_on"]], ["workload-vm2"])
         self.assertLess(dag["order"].index("moni-nginx"), dag["order"].index("podinfo"))
+
+    def test_sim_inventory_compiles_the_dc_topology(self):
+        dag, _ = self.compile("inventory.sim.example.yml")
+        nodes = nodes_by_id(dag)
+        # DC-05: the server needs power (either feed, K_OF_N k=1) and the switch.
+        self.assertEqual(nodes["dc01-srv01-power"]["gate"], "K_OF_N")
+        self.assertEqual(nodes["dc01-srv01-power"]["k"], 1)
+        self.assertEqual([p["id"] for p in nodes["dc01-srv01-power"]["depends_on"]], ["pdu-a", "pdu-b"])
+        self.assertEqual(nodes["dc01-srv01"]["gate"], "ALL")
+        self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["dc01-srv01-power", "sw-01"])
+        self.assertEqual(nodes["ups-a"]["ttl_query"], 'ups_battery_runtime_seconds{ups="ups-a"}')
+        # DC-04: utility mains is the common parent of both UPS.
+        for ups in ("ups-a", "ups-b"):
+            self.assertEqual([p["id"] for p in nodes[ups]["depends_on"]], ["mains"])
+        self.assertLess(dag["order"].index("mains"), dag["order"].index("ups-a"))
+        self.assertLess(dag["order"].index("pdu-a"), dag["order"].index("dc01-srv01"))
 
     def test_inventory_without_topology_writes_no_dag(self):
         inventory = {"hosts": [{"host": "workload-vm2", "address": "192.0.2.21"}]}

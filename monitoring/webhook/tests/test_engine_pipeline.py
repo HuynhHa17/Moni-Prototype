@@ -1005,6 +1005,30 @@ class SwitchAndPowerGroupTests(unittest.TestCase):
 
 
 
+class SimulatedCardTests(unittest.TestCase):
+    """CLN-06: simulated nodes are marked "(mô phỏng)" on the Telegram card."""
+
+    def test_simulated_nodes_get_the_suffix_real_ones_do_not(self):
+        dag = dagmod.load_topology({"nodes": [
+            {"id": "ups-a", "kind": "ups", "simulated": True},
+            {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"], "simulated": True},
+            {"id": "workload-vm2", "kind": "vm"},
+        ]})
+        rig = Rig(self, dag=dag)
+        rig.send(alert("UpsOutputLost", "fp-ups", at(0), severity="critical", host="ups-a", moni_state="down"),
+                 alert("HostDown", "fp-vm2", at(0), severity="critical", host="workload-vm2", moni_state="down"))
+        cards = {c[2].split("gốc: ", 1)[1].splitlines()[0]: c[2] for c in rig.tg.of("send")}
+        self.assertEqual(sorted(cards), ["ups-a (mô phỏng)", "workload-vm2"])
+        self.assertIn("IMPACTED: pdu-a (mô phỏng)", cards["ups-a (mô phỏng)"])
+        self.assertNotIn("mô phỏng", cards["workload-vm2"])
+
+    def test_simulated_anomaly_card(self):
+        dag = dagmod.load_topology({"nodes": [{"id": "rack-01-env", "kind": "sensor", "simulated": True}]})
+        rig = Rig(self, dag=dag)
+        rig.send(alert("RackTempHigh", "fp-temp", at(0), host="rack-01-env", moni_state="anomaly"))
+        self.assertIn("tại: rack-01-env (mô phỏng)", rig.tg.of("send")[0][2])
+
+
 class ReconcilerTests(unittest.TestCase):
     def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)

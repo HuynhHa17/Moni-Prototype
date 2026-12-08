@@ -135,7 +135,7 @@ groups:
         annotations:
           summary: "Không đọc được số liệu SNMP/Redfish của {{ $labels.host }}"
           description: "Thiết bị có trong inventory nhưng không có số liệu ít nhất 2 phút. Trạng thái của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện."
-          action: "Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1164 / TCP 8001-8003."
+          action: "Kiểm tra container dc-sim trên VM2 (profile sim), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1164 / TCP 8001-8003."
           dashboard: "/d/moni-overview/"
           runbook: "docs/alerts.md#dctelemetrymissing"
 
