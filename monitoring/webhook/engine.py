@@ -92,6 +92,7 @@ class IncidentView:
     episode_ids: list = field(default_factory=list)
     flapping: bool = False
     ttl: dict = field(default_factory=dict)
+    ttl_seconds: dict = field(default_factory=dict)   # AT_RISK node -> seconds (None = TTL = ?)
     root_ttl: str | None = None
     root_locked: bool = False
     impact_locked: bool = False
@@ -420,6 +421,7 @@ class Engine:
                     views, created = self._correlate(conn, now)                       # 2
                     self._forecast(views)                                              # 3
                     stage = "flap"
+                    self._store_ttl(conn, views, now)
                     self._dampen(conn, views, batch, created, now)                     # 4
                     stage = "notifier"
                     self._notify(conn, views, adopt, strict=replay)                    # 5
@@ -473,6 +475,7 @@ class Engine:
                     self._ensure_hydrated(conn)
                     views, created = self._correlate(conn, now)
                     self._forecast(views)
+                    self._store_ttl(conn, views, now)
                     self._dampen(conn, views, [], created, now)
                     self._notify(conn, views, self._pending_adopt())
                     self.failopen_active = False
@@ -906,11 +909,24 @@ class Engine:
             for view in views:
                 if view.status != "open":
                     continue
-                view.ttl = {n: format_ttl(verdicts[n].ttl) for n in view.blast_radius.get("at_risk", [])}
+                at_risk = view.blast_radius.get("at_risk", [])
+                view.ttl = {n: format_ttl(verdicts[n].ttl) for n in at_risk}
+                view.ttl_seconds = {n: verdicts[n].ttl for n in at_risk}
                 if view.root_node in buffering and self.dag.nodes[view.root_node].ttl_query:
                     view.root_ttl = format_ttl(ttl_obs[view.root_node].ttl)
         except Exception as exc:
             log.warning("TTL Forecaster bỏ qua vòng này (TTL = ?): %s", exc)
+
+    def _store_ttl(self, conn, views, now) -> None:
+        """Keep the latest AT_RISK TTLs in blast_radius_json (key at_risk_ttl,
+        seconds, null = TTL = ?) for the incident dashboard (DSH-12). The four
+        level lists are untouched, so cards and every other reader are unchanged."""
+        for view in views:
+            if view.status != "open" or not view.ttl_seconds:
+                continue
+            ttl = {n: None if s is None else int(round(s)) for n, s in sorted(view.ttl_seconds.items())}
+            store.update_incident(conn, view.incident_id, updated_at=format_time(now),
+                                  blast_radius_json={**view.blast_radius, "at_risk_ttl": ttl})
 
     # -- 4. Flap Dampener ---------------------------------------------------------------------
 

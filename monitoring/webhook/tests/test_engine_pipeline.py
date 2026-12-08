@@ -281,6 +281,30 @@ class TtlAndFlapTests(unittest.TestCase):
         rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
         self.assertIn("pdu-a (TTL = 12m30s)", rig.tg.of("send")[0][2])
 
+    def test_ttl_is_stored_for_the_incident_dashboard(self):
+        """DSH-12: AT_RISK TTLs are kept in blast_radius_json (seconds) next to the four levels."""
+        body = {"status": "success", "data": {"resultType": "vector",
+                                               "result": [{"value": [0, "750"]}]}}
+        rig = Rig(self, ttl_opener=lambda *_a, **_k: FakeResponse(json.dumps(body).encode()))
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        radius = rig.incidents()[0]["blast_radius"]
+        self.assertEqual(radius["at_risk"], ["dc01-srv01", "pdu-a"])
+        self.assertEqual(radius["at_risk_ttl"], {"dc01-srv01": 750, "pdu-a": 750})
+        self.assertNotIn("at_risk_ttl", rig.tg.of("send")[0][2], "the card text is unchanged")
+
+    def test_unknown_ttl_is_stored_as_null(self):
+        def broken(*_a, **_k):
+            raise OSError("connection refused")
+        rig = Rig(self, ttl_opener=broken)
+        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"],
+                         {"dc01-srv01": None, "pdu-a": None})
+
+    def test_incident_without_at_risk_stores_no_ttl(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(0), severity="critical", host="dc01-srv01"))
+        self.assertNotIn("at_risk_ttl", rig.incidents()[0]["blast_radius"])
+
     def test_flapping_root_folds_into_one_card(self):
         rig = Rig(self)
         starts = [at(0), at(60), at(120)]

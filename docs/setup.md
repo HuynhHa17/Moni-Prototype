@@ -230,6 +230,32 @@ Khi chuyển sang thực hành CTN-01 trên hai VM, chạy các bước nghiệm
 trong [e2e/container-e2e-check.md](e2e/container-e2e-check.md). Dừng/restart container
 chỉ trên VM2; kiểm tra rule, alert và lịch sử trên VM1.
 
+### 6.1. Dashboard Sự cố gốc (DSH-12)
+
+Grafana → thư mục **Moni Prototype** → **Sự cố gốc và vùng ảnh hưởng**
+(`/d/moni-incidents/`, có link từ trang Tổng quan). Dashboard đọc thẳng các
+bảng `incidents`, `incident_episodes`, `episodes` qua datasource
+`postgres-history`:
+
+- **Ô thống kê:** số sự cố đang mở, số cảnh báo thô và số sự cố trong khoảng
+  thời gian, tỷ lệ gom (cảnh báo thô / sự cố), % chốt do hết giờ chờ.
+- **Bảng sự cố:** gốc, mức độ, trạng thái chốt, flapping, và 4 cột IMPACTED,
+  DEGRADED, AT_RISK (kèm TTL), UNKNOWN bóc từ `blast_radius_json`. TTL là giá trị
+  Engine tính ở lần cập nhật cuối (khóa `at_risk_ttl`, đơn vị giây).
+- **Sự cố đang chọn:** bấm số sự cố (hoặc chọn biến `Sự cố` ở đầu trang) để xem
+  4 lớp và các cảnh báo thành phần (`root`/`symptom`).
+
+Chưa có sự cố thật thì nạp dữ liệu mẫu (id từ 900001, nạp lại không sao):
+
+```bash
+sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+  sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < monitoring/webhook/tests/fixtures/seed_incidents.sql
+```
+
+Lệnh xóa dữ liệu mẫu nằm ở đầu file `seed_incidents.sql`. Nhớ xóa trước khi đo
+KPI thật, vì các ô thống kê đếm cả dữ liệu mẫu.
+
 ## 7. Chạy bộ kiểm thử tự động trong mã nguồn
 
 ```bash
@@ -237,3 +263,13 @@ python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s monitoring/webhook/tests -v
 python3 -m unittest discover -s sentinel/tests -v
 ```
+
+Các truy vấn SQL của dashboard Sự cố chạy thật trên PostgreSQL khi có
+`MONI_TEST_PG_DSN` (CI luôn bật, dùng `postgres:16-alpine`); không có biến này
+thì nhóm test đó được bỏ qua. Chạy ở máy có PostgreSQL và `psql`:
+
+```bash
+MONI_TEST_PG_DSN=postgresql://<user>:<pass>@localhost:5432/<db> python3 -m unittest tests.test_dashboard -v
+```
+
+Test tạo một schema tạm, nạp `schema_pg.sql` và dữ liệu mẫu, rồi xóa schema khi xong.
