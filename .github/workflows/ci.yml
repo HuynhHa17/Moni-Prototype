@@ -38,9 +38,9 @@ jobs:
       - name: Run webhook tests
         run: python -m unittest discover -s monitoring/webhook/tests -v
       - name: Run deadman tests
-        run: python -m unittest discover -s deadman -v
+        run: python -m unittest discover -s deadman/tests -v
       - name: Run dc-sim tests
-        run: python -m unittest discover -s dc-sim/tests -v
+        run: python -m unittest discover -s workload/dc-sim/tests -v
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks

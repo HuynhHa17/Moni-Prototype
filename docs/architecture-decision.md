@@ -1,7 +1,7 @@
 # Quyết định kiến trúc
 
 Cập nhật ngày 09/12/2026 (thêm ADR-06). Quyết định thiết kế không đồng nghĩa
-đã triển khai trên VM; bằng chứng chạy thật nằm ở docs/acceptance-tests.md và
+đã triển khai trên VM; bằng chứng chạy thật nằm ở `docs/e2e/acceptance-tests.md` và
 các file `docs/e2e/` (`container-e2e-check.md`, `container-memory-e2e-check.md`,
 `cpu-e2e-check.md`, `disk-e2e-check.md`, `history-e2e-check.md`).
 
@@ -88,7 +88,7 @@ mở rộng lên hạ tầng doanh nghiệp, nhóm chốt 6 quyết định bổ
 
 ## ADR-05 — DAG Compiler, Correlation Engine và Azure Sentinel (06/12/2026)
 
-Đặc tả đầy đủ, đóng băng ở bản v12: `docs/correlation-design-v12.md`. Kế hoạch
+Đặc tả đầy đủ, đóng băng ở bản v12: `docs/designs/correlation-design-v12.md`. Kế hoạch
 triển khai gồm Giai đoạn 0 và các PR 1, 2a, 2b, 3, 4, 5. ADR này ghi các quyết
 định chính để đối chiếu nhanh.
 

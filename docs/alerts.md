@@ -397,7 +397,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Engine:** `moni_state=down` tại node UPS; PDU cùng nhánh thành `IMPACTED`,
   `dc01-srv01-power` và `sw-01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia
   còn điện, nên `dc01-srv01` vẫn chạy.
-- **Kiểm tra đầu tiên:** trên lab, `dc-sim/simctl status` ở VM2; với UPS
+- **Kiểm tra đầu tiên:** trên lab, `workload/dc-sim/simctl status` ở VM2; với UPS
   thật, màn hình/nhật ký UPS và aptomat đầu vào.
 - **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
 

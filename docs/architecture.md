@@ -1,6 +1,6 @@
 # Kiến trúc và luồng dữ liệu
 
-> Tài liệu phản ánh kiến trúc hiện hành sau đợt tinh gọn **CLN-01 → CLN-07 (ADR-06, 09/12/2026)**: việc gì **Prometheus**, **Alertmanager** hoặc **Grafana** đã làm tốt thì trả về cho chúng; **Correlation & Blast Radius Engine** chỉ giữ phần suy luận đồ thị nhân quả, watermark theo nhánh sự cố, bảng `incidents` và thẻ Telegram tự cập nhật tại chỗ. Đặc tả toán học chi tiết của thuật toán tương quan nằm ở [correlation-design-v12.md](correlation-design-v12.md) và các quyết định thiết kế nằm ở [architecture-decision.md](architecture-decision.md).
+> Tài liệu phản ánh kiến trúc hiện hành sau đợt tinh gọn **CLN-01 → CLN-07 (ADR-06, 09/12/2026)**: việc gì **Prometheus**, **Alertmanager** hoặc **Grafana** đã làm tốt thì trả về cho chúng; **Correlation & Blast Radius Engine** chỉ giữ phần suy luận đồ thị nhân quả, watermark theo nhánh sự cố, bảng `incidents` và thẻ Telegram tự cập nhật tại chỗ. Đặc tả toán học chi tiết của thuật toán tương quan nằm ở [designs/correlation-design-v12.md](designs/correlation-design-v12.md) và các quyết định thiết kế nằm ở [architecture-decision.md](architecture-decision.md).
 
 ## Ba câu hỏi cốt lõi
 

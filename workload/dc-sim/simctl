@@ -2,18 +2,18 @@
 """simctl: flip faults on the simulated Data Center (DC-01). Run on VM2.
 
 Examples (from the repository root on VM2):
-    dc-sim/simctl status
-    dc-sim/simctl ups-down ups-b                 # UPS B fails: pdu-b dark, srv01 DEGRADED
-    dc-sim/simctl on-battery ups-a --runtime 900 # mains lost on A, 15 min of battery
-    dc-sim/simctl blackout --runtime 600         # both UPS on battery, 10 min
-    dc-sim/simctl delay 60                       # next changes reach SNMP/Redfish 60 s late
-    dc-sim/simctl pdu-down pdu-a --couple-stop podinfo   # stop a container at the same t0
-    dc-sim/simctl normal --couple-start podinfo
-    dc-sim/simctl temp 38                        # rack temperature (DC-05)
-    dc-sim/simctl humidity 85
-    dc-sim/simctl gpu-hot | gpu-cool | gpu-ecc 3
-    dc-sim/simctl switch-down | switch-up         # sw-01 loses power: srv01 off the network
-    dc-sim/simctl port-down 1 | port-up 1         # one NIC port of dc01-srv01
+    workload/dc-sim/simctl status
+    workload/dc-sim/simctl ups-down ups-b                 # UPS B fails: pdu-b dark, srv01 DEGRADED
+    workload/dc-sim/simctl on-battery ups-a --runtime 900 # mains lost on A, 15 min of battery
+    workload/dc-sim/simctl blackout --runtime 600         # both UPS on battery, 10 min
+    workload/dc-sim/simctl delay 60                       # next changes reach SNMP/Redfish 60 s late
+    workload/dc-sim/simctl pdu-down pdu-a --couple-stop podinfo   # stop a container at the same t0
+    workload/dc-sim/simctl normal --couple-start podinfo
+    workload/dc-sim/simctl temp 38                        # rack temperature (DC-05)
+    workload/dc-sim/simctl humidity 85
+    workload/dc-sim/simctl gpu-hot | gpu-cool | gpu-ecc 3
+    workload/dc-sim/simctl switch-down | switch-up         # sw-01 loses power: srv01 off the network
+    workload/dc-sim/simctl port-down 1 | port-up 1         # one NIC port of dc01-srv01
 
 Every command acts physically now (t0) and becomes visible to the agents at
 t0 + delay (``delay`` command or ``--delay``). ``--couple-stop`` /
@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE))
 
 from dcsim import state as st  # noqa: E402
 
-COMPOSE_FILE = Path(os.environ.get("DCSIM_COMPOSE_FILE", HERE.parent / "workload" / "compose.yaml"))
+COMPOSE_FILE = Path(os.environ.get("DCSIM_COMPOSE_FILE", HERE.parent / "compose.yaml"))
 
 
 def compose(action: str, services: list[str]) -> None:
