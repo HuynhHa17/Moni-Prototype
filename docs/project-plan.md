@@ -45,7 +45,7 @@ flowchart LR
 ## PR 1 — Lõi Đồ Thị Phụ Thuộc & Thuật Toán Nhân Quả (`1.5 – 2 ngày`)
 
 - **Files tạo mới / cập nhật:**
-  - `monitoring/webhook/core/dag.py` *(mới)*: Đỉnh, cổng vận hành (`ALL`, `ANY`, `K_OF_N(k)`), cạnh vận hành (`propagation_delay`, `ttl_query`) tách khỏi cạnh quan sát (`vpn-tunnel -> target`), thuật toán **Kahn** bắt chu trình và sinh mã `dag_version = sha256(canonical_dag)[:12]`.
+  - `monitoring/webhook/core/dag.py` *(mới)*: Đỉnh, cổng vận hành (`ALL`, `ANY`, `K_OF_N(k)`), cạnh vận hành tách khỏi cạnh quan sát (`vpn-tunnel -> target`), thuật toán **Kahn** bắt chu trình và sinh mã `dag_version = sha256(canonical_dag)[:12]`.
   - `monitoring/webhook/core/correlator.py` *(mới)*: Hàm `evaluate(dag, obs)` (Bước A–B–C, $\text{TTL}(v) = t_{(j)}$, $d(v) \ge 1$ cho `DEGRADED`, bảng hợp nhất 9 dòng, `topology_mismatch`) và `attribute(dag, obs)` (`but-for` đặt $\text{obs}_{-r}(r) := \text{UP}$, $\text{obs}_{-r}(v) := \text{NONE}$ với $v \notin R$, loại $v = r$, kèm quy tắc thừa nguyên nhân).
   - `inventory.example.yml` & `scripts/render_targets.py`: Đọc khối `topology:` (tương thích ngược nếu chưa có), kiểm tra chu trình và xuất `.runtime/dag.json`.
   - `monitoring/webhook/tests/test_correlator.py` *(mới)* & `tests/test_render_targets.py`:

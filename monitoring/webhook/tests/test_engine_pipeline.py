@@ -18,7 +18,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app  # noqa: E402
 from core import dag as dagmod  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from core.ttl_forecaster import TtlForecaster  # noqa: E402
 from delivery.notifier import (  # noqa: E402
     LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
 )
@@ -35,10 +34,15 @@ def at(seconds: float) -> str:
 
 def topology():
     return dagmod.load_topology({"nodes": [
-        {"id": "ups-a", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
+        {"id": "ups-a", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
         {"id": "dc01-srv01", "kind": "server", "depends_on": ["pdu-a"]},
     ]})
+
+
+def with_ttl(item, seconds):
+    """CLN-04: the buffering alert carries its reserve in annotation ttl_seconds."""
+    return item | {"annotations": {**item["annotations"], "ttl_seconds": str(seconds)}}
 
 
 def alert(name, fingerprint, starts, status="firing", severity="warning", ends=None, **labels):
@@ -98,7 +102,7 @@ class FakeResponse(io.BytesIO):
 class Rig:
     """One Engine on a temporary SQLite database with fake outside world."""
 
-    def __init__(self, test, dag=None, ttl_opener=None, db=None, telegram=None,
+    def __init__(self, test, dag=None, db=None, telegram=None,
                  clock=None):
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
@@ -111,7 +115,6 @@ class Rig:
         self.engine = app.Engine(
             self.db, clock=self.clock, dag=dag or topology(),
             notifier=Notifier(limited, CHAT, self.clock),
-            forecaster=TtlForecaster("http://prometheus:9090" if ttl_opener else "", opener=ttl_opener),
             metrics=self.metrics,
         )
         self.engine.reconciler = Reconciler(self.engine, app.normalize_alert)
@@ -257,38 +260,75 @@ class RetroactiveRootTests(unittest.TestCase):
 
 
 class TtlTests(unittest.TestCase):
-    def test_ttl_api_failure_degrades_to_question_mark(self):
-        def broken(*_a, **_k):
-            raise OSError("connection refused")
-        rig = Rig(self, ttl_opener=broken)
+    def test_missing_ttl_annotation_gives_question_mark_and_stays_at_risk(self):
+        rig = Rig(self)
         _, code = rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
         self.assertEqual(code, 200)
         text = rig.tg.of("send")[0][2]
         self.assertIn("AT_RISK: dc01-srv01 (TTL = ?), pdu-a (TTL = ?)", text)
-        self.assertIn("Gốc đang chạy dự phòng: TTL = ?", text)
+        self.assertNotIn("chạy dự phòng", text, "no ttl_seconds at all: no reserve line")
 
-    def test_ttl_from_prometheus(self):
-        body = {"status": "success", "data": {"resultType": "vector",
-                                               "result": [{"value": [0, "750"]}]}}
-        rig = Rig(self, ttl_opener=lambda *_a, **_k: FakeResponse(json.dumps(body).encode()))
-        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
-        self.assertIn("pdu-a (TTL = 12m30s)", rig.tg.of("send")[0][2])
+    def test_non_numeric_ttl_annotation_gives_question_mark(self):
+        rig = Rig(self)
+        for raw in ("", "abc", "NaN"):
+            with self.subTest(raw=raw):
+                rig = Rig(self)
+                rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a",
+                                        moni_state="buffering"), raw))
+                text = rig.tg.of("send")[0][2]
+                self.assertIn("AT_RISK: dc01-srv01 (TTL = ?), pdu-a (TTL = ?)", text)
+                self.assertIn("Gốc đang chạy dự phòng: TTL = ?", text)
+
+    def test_ttl_from_the_alert_annotation(self):
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 750))
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("pdu-a (TTL = 12m30s)", text)
+        self.assertIn("Gốc đang chạy dự phòng: TTL = 12m30s", text)
+
+    def test_ttl_counts_down_from_the_time_the_payload_was_received(self):
+        """CLN-04: 600 s received at t, read at t+120 -> 8m00s."""
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 600))
+        self.assertIn("pdu-a (TTL = 10m00s)", rig.tg.of("send")[0][2])
+        rig.clock.advance(120)
+        rig.engine.refresh()
+        self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"], {"dc01-srv01": 480, "pdu-a": 480})
+        rig.clock.advance(5)
+        rig.engine.notifier.flush(rig.engine.connect)
+        self.assertIn("pdu-a (TTL = 8m00s)", rig.tg.of("edit")[-1][2])
+
+    def test_ttl_read_120_seconds_after_receipt_is_8m00s(self):
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 600))
+        rig.clock.advance(120)
+        conn = rig.engine.connect()
+        try:
+            views, _ = rig.engine._correlate(conn, rig.clock.now())
+        finally:
+            conn.close()
+        rig.engine._forecast(views)
+        self.assertEqual(views[0].ttl, {"dc01-srv01": "TTL = 8m00s", "pdu-a": "TTL = 8m00s"})
+
+    def test_a_resend_refreshes_the_ttl(self):
+        rig = Rig(self)
+        ups = alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering")
+        rig.send(with_ttl(ups, 600))
+        rig.clock.advance(300)                 # Alertmanager repeat_interval
+        rig.send(with_ttl(ups, 240))           # Prometheus measured a faster drain
+        self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"], {"dc01-srv01": 240, "pdu-a": 240})
 
     def test_ttl_is_stored_for_the_incident_dashboard(self):
         """DSH-12: AT_RISK TTLs are kept in blast_radius_json (seconds) next to the four levels."""
-        body = {"status": "success", "data": {"resultType": "vector",
-                                               "result": [{"value": [0, "750"]}]}}
-        rig = Rig(self, ttl_opener=lambda *_a, **_k: FakeResponse(json.dumps(body).encode()))
-        rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
+        rig = Rig(self)
+        rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 750))
         radius = rig.incidents()[0]["blast_radius"]
         self.assertEqual(radius["at_risk"], ["dc01-srv01", "pdu-a"])
         self.assertEqual(radius["at_risk_ttl"], {"dc01-srv01": 750, "pdu-a": 750})
         self.assertNotIn("at_risk_ttl", rig.tg.of("send")[0][2], "the card text is unchanged")
 
     def test_unknown_ttl_is_stored_as_null(self):
-        def broken(*_a, **_k):
-            raise OSError("connection refused")
-        rig = Rig(self, ttl_opener=broken)
+        rig = Rig(self)
         rig.send(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"))
         self.assertEqual(rig.incidents()[0]["blast_radius"]["at_risk_ttl"],
                          {"dc01-srv01": None, "pdu-a": None})
@@ -600,8 +640,8 @@ class LabTuningTests(unittest.TestCase):
                          [("moni-nginx", "resolved"), ("podinfo", "open")])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
-    def test_buffering_root_without_ttl_query_has_no_reserve_line(self):
-        # buffering is for real reserves (UPS battery); a node with no ttl_query
+    def test_buffering_root_without_ttl_annotation_has_no_reserve_line(self):
+        # buffering is for real reserves (UPS battery); an alert with no ttl_seconds
         # has no "Gốc đang chạy dự phòng" line, its dependants are AT_RISK.
         rig = Rig(self, dag=vm2_topology())
         rig.send(alert("UpsOnBattery", "fp-ups", at(0), host="workload-vm2", moni_state="buffering"))
@@ -630,8 +670,8 @@ class LabTuningTests(unittest.TestCase):
 
 def dc_topology():
     return dagmod.load_topology({"nodes": [
-        {"id": "ups-a", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
-        {"id": "ups-b", "kind": "ups", "ttl_query": 'ups_battery_runtime_seconds{ups="ups-b"}'},
+        {"id": "ups-a", "kind": "ups"},
+        {"id": "ups-b", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
         {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
         {"id": "dc01-srv01", "kind": "server", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
@@ -806,10 +846,8 @@ class BufferingToDownTests(unittest.TestCase):
 def mains_topology():
     return dagmod.load_topology({"nodes": [
         {"id": "mains", "kind": "mains"},
-        {"id": "ups-a", "kind": "ups", "depends_on": ["mains"],
-         "ttl_query": 'ups_battery_runtime_seconds{ups="ups-a"}'},
-        {"id": "ups-b", "kind": "ups", "depends_on": ["mains"],
-         "ttl_query": 'ups_battery_runtime_seconds{ups="ups-b"}'},
+        {"id": "ups-a", "kind": "ups", "depends_on": ["mains"]},
+        {"id": "ups-b", "kind": "ups", "depends_on": ["mains"]},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
         {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
         {"id": "dc01-srv01", "kind": "server", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},

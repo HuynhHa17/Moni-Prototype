@@ -241,3 +241,17 @@ def attribute(dag: Dag, obs: dict) -> Attribution:
                     overdetermined.add((nid, label))
 
     return Attribution(roots=roots, verdicts=verdicts, impact=impact, overdetermined=overdetermined)
+
+
+def format_ttl(ttl: float | None) -> str:
+    """Human text for a card: ``TTL = 12m30s`` or ``TTL = ?``."""
+    if ttl is None:
+        return "TTL = ?"
+    seconds = int(round(ttl))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"TTL = {hours}h{minutes:02d}m"
+    if minutes:
+        return f"TTL = {minutes}m{seconds:02d}s"
+    return f"TTL = {seconds}s"

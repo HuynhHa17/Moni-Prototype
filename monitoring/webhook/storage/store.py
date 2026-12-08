@@ -175,6 +175,12 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
             "UPDATE episodes SET last_received_at = ? WHERE id = ?",
             (received_at, episode_id),
         )
+        if alert["status"] == "firing":
+            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            conn.execute(
+                "UPDATE episodes SET annotations_json = ? WHERE id = ?",
+                (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+            )
 
     conn.execute(
         "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = ? AND forced_unknown = 1",
@@ -232,6 +238,12 @@ def _record_one_pg(cur, alert, group_key, received_at):
             "UPDATE episodes SET last_received_at = %s WHERE id = %s",
             (received_at, episode_id),
         )
+        if alert["status"] == "firing":
+            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            cur.execute(
+                "UPDATE episodes SET annotations_json = %s::jsonb WHERE id = %s",
+                (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+            )
 
     cur.execute(
         "UPDATE episodes SET forced_unknown = 0 WHERE fingerprint = %s AND forced_unknown = 1",
@@ -480,7 +492,7 @@ def get_card_state(conn, incident_id, channel) -> dict | None:
 # Engine pipeline reads (spec v12, section 3).
 
 _EPISODE_KEYS = ("id", "fingerprint", "starts_at", "alertname", "host", "service",
-                 "severity", "labels", "annotations", "forced_unknown")
+                 "severity", "labels", "annotations", "forced_unknown", "last_received_at")
 
 
 def _as_text_time(value):
@@ -509,7 +521,8 @@ def firing_episodes(conn) -> list[dict]:
     """Every episode still firing, oldest first."""
     rows = _run(conn,
                 "SELECT id, fingerprint, starts_at, alertname, host, service, severity,"
-                " labels_json, annotations_json, forced_unknown FROM episodes WHERE status = 'firing'"
+                " labels_json, annotations_json, forced_unknown, last_received_at"
+                " FROM episodes WHERE status = 'firing'"
                 f" AND {NOT_SEED_EPISODE}"
                 " ORDER BY starts_at, id",
                 fetch="all")
@@ -521,6 +534,7 @@ def firing_episodes(conn) -> list[dict]:
         record["labels"] = _as_json(record["labels"])
         record["annotations"] = _as_json(record["annotations"])
         record["forced_unknown"] = bool(record["forced_unknown"])
+        record["last_received_at"] = _as_text_time(record["last_received_at"])
         out.append(record)
     return out
 
