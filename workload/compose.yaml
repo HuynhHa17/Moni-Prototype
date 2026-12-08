@@ -54,8 +54,8 @@ services:
       timeout: 3s
       retries: 3
 
-  # DC-01: simulated Data Center power chain (2 UPS over SNMP, 2 PDU + 1 server
-  # over Redfish). Faults are flipped on the host with dc-sim/simctl.
+  # DC-01/DC-05: simulated Data Center (2 UPS, rack sensor and switch over SNMP;
+  # 2 PDU + 1 server with GPU over Redfish). Faults are flipped with dc-sim/simctl.
   #   docker compose -f workload/compose.yaml --profile dc up -d --build dc-sim
   dc-sim:
     build: ../dc-sim
@@ -66,6 +66,8 @@ services:
     ports:
       - "1161:1161/udp"   # ups-a  SNMP
       - "1162:1162/udp"   # ups-b  SNMP
+      - "1163:1163/udp"   # rack-01-env SNMP (temperature, humidity)
+      - "1164:1164/udp"   # sw-01  SNMP IF-MIB
       - "8001:8001"       # pdu-a  Redfish
       - "8002:8002"       # pdu-b  Redfish
       - "8003:8003"       # dc01-srv01 Redfish (BMC)

@@ -5,7 +5,10 @@ Prometheus passes the target the same way as for blackbox and snmp_exporter.
 
 The exporter walks the service root and reads only what the DC rules use:
     RackPDUs   -> redfish_pdu_power_on, redfish_pdu_input_voltage_volts, redfish_pdu_health
-    Systems    -> redfish_system_power_on, redfish_system_health
+    Systems    -> redfish_system_power_on, redfish_system_health,
+                  EthernetInterfaces -> redfish_nic_link_up,
+                  Processors (ProcessorType GPU) -> redfish_gpu_temperature_celsius,
+                  redfish_gpu_power_watts, redfish_gpu_ecc_uncorrectable_total, redfish_gpu_health
     Chassis/*/Power PowerSupplies -> redfish_psu_input_ok, redfish_psu_health
 Health: 0 OK, 1 Warning, 2 Critical (3 = missing / unknown).
 
@@ -80,6 +83,25 @@ def collect(target: str) -> list[tuple[str, dict, float]]:
         labels = {"system": system.get("Id", "")}
         samples.append(("redfish_system_power_on", labels, 1.0 if system.get("PowerState") == "On" else 0.0))
         samples.append(("redfish_system_health", labels, health(system)))
+        for nic in members(base, system.get("EthernetInterfaces")):
+            samples.append(("redfish_nic_link_up", {**labels, "nic": nic.get("Id", "")},
+                            1.0 if nic.get("LinkStatus") == "LinkUp" else 0.0))
+        for proc in members(base, system.get("Processors")):
+            if proc.get("ProcessorType") != "GPU":
+                continue
+            glabels = {**labels, "gpu": proc.get("Id", "")}
+            samples.append(("redfish_gpu_health", glabels, health(proc)))
+            metrics_link = proc.get("Metrics")
+            if not metrics_link:
+                continue
+            pm = fetch(base, metrics_link["@odata.id"])
+            for key, name in (("TemperatureCelsius", "redfish_gpu_temperature_celsius"),
+                              ("ConsumedPowerWatt", "redfish_gpu_power_watts")):
+                if isinstance(pm.get(key), (int, float)):
+                    samples.append((name, glabels, float(pm[key])))
+            ecc = ((pm.get("CacheMetricsTotal") or {}).get("LifeTime") or {}).get("UncorrectableECCErrorCount")
+            if isinstance(ecc, (int, float)):
+                samples.append(("redfish_gpu_ecc_uncorrectable_total", glabels, float(ecc)))
 
     for chassis in members(base, root.get("Chassis")):
         power_link = chassis.get("Power")
@@ -102,6 +124,11 @@ HELP = {
     "redfish_pdu_input_voltage_volts": "voltage on the PDU input feed",
     "redfish_system_power_on": "1 if the computer system reports PowerState On",
     "redfish_system_health": "system health: 0 OK, 1 Warning, 2 Critical, 3 unknown",
+    "redfish_nic_link_up": "1 if the network interface reports LinkUp",
+    "redfish_gpu_health": "GPU health: 0 OK, 1 Warning, 2 Critical, 3 unknown",
+    "redfish_gpu_temperature_celsius": "GPU temperature",
+    "redfish_gpu_power_watts": "GPU power draw",
+    "redfish_gpu_ecc_uncorrectable_total": "uncorrectable ECC errors over the GPU lifetime",
     "redfish_psu_input_ok": "1 if the power supply is enabled and healthy (has input power)",
     "redfish_psu_health": "power supply health: 0 OK, 1 Warning, 2 Critical, 3 unknown",
 }

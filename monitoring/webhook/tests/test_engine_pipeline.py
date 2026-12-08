@@ -955,6 +955,56 @@ class MainsRootTests(unittest.TestCase):
         self.assertEqual(incidents[0]["blast_radius"]["at_risk"], ["pdu-a"])
 
 
+def dc05_topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "mains", "kind": "mains"},
+        {"id": "ups-a", "kind": "ups", "depends_on": ["mains"]},
+        {"id": "ups-b", "kind": "ups", "depends_on": ["mains"]},
+        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},
+        {"id": "pdu-b", "kind": "pdu", "depends_on": ["ups-b"]},
+        {"id": "dc01-srv01-power", "kind": "power", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
+        {"id": "sw-01", "kind": "switch", "gate": "K_OF_N", "k": 1, "depends_on": ["pdu-a", "pdu-b"]},
+        {"id": "dc01-srv01", "kind": "server", "gate": "ALL", "depends_on": ["dc01-srv01-power", "sw-01"]},
+        {"id": "rack-01-env", "kind": "sensor"},
+    ]})
+
+
+class SwitchAndPowerGroupTests(unittest.TestCase):
+    """DC-05: the server needs power (either feed) and the switch (one gate per node)."""
+
+    def test_dead_switch_is_the_root_of_the_server_losing_network(self):
+        rig = Rig(self, dag=dc05_topology())
+        rig.send(alert("SwitchUnreachable", "fp-sw", at(0), host="sw-01", moni_state="unknown"))
+        rig.clock.advance(60)
+        rig.send(alert("ServerNetworkLinkDown", "fp-net", at(30), severity="critical", host="dc01-srv01"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["sw-01"])
+        radius = incidents[0]["blast_radius"]
+        self.assertEqual(radius["impacted"], ["dc01-srv01"])
+        self.assertEqual(radius["unknown"], ["sw-01"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_one_ups_down_degrades_power_group_and_switch_but_not_the_server(self):
+        rig = Rig(self, dag=dc05_topology())
+        rig.send(alert("UpsOutputLost", "fp-ups-b", at(0), severity="critical", host="ups-b"),
+                 alert("PduNoOutput", "fp-pdu-b", at(1), severity="critical", host="pdu-b"),
+                 alert("ServerPsuRedundancyLost", "fp-psu", at(2), host="dc01-srv01", moni_state="anomaly"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["ups-b"])
+        radius = incidents[0]["blast_radius"]
+        self.assertEqual(radius["impacted"], ["pdu-b"])
+        self.assertEqual(radius["degraded"], ["dc01-srv01-power", "sw-01"])
+        self.assertNotIn("dc01-srv01", radius["impacted"] + radius["degraded"])
+        self.assertIn("ServerPsuRedundancyLost", rig.tg.calls[-1][2])
+
+    def test_rack_temperature_is_an_anomaly_card_of_its_own(self):
+        rig = Rig(self, dag=dc05_topology())
+        rig.send(alert("RackTempHigh", "fp-temp", at(0), host="rack-01-env", moni_state="anomaly"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:rack-01-env"])
+
+
+
+
 class ReconcilerTests(unittest.TestCase):
     def test_restart_replays_wal_catches_up_and_checks_up_before_closing(self):
         rig = Rig(self)

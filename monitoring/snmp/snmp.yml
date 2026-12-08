@@ -36,3 +36,65 @@ modules:
         oid: 1.3.6.1.2.1.33.1.4.1
         type: gauge
         help: upsOutputSource - 1 other, 2 none, 3 normal, 4 bypass, 5 battery, 6 booster, 7 reducer
+
+  # DC-05: rack temperature / humidity probe, ENTITY-SENSOR-MIB (RFC 3433).
+  # entPhySensorType 8 = celsius, 9 = percentRH; dc-sim uses scale units, precision 0.
+  entity_sensor:
+    walk:
+      - 1.3.6.1.2.1.99.1.1.1.1
+      - 1.3.6.1.2.1.99.1.1.1.4
+      - 1.3.6.1.2.1.99.1.1.1.5
+    metrics:
+      - name: ent_phy_sensor_type
+        oid: 1.3.6.1.2.1.99.1.1.1.1
+        type: gauge
+        help: entPhySensorType - 8 celsius, 9 percentRH
+        indexes:
+          - labelname: sensor
+            type: gauge
+      - name: ent_phy_sensor_value
+        oid: 1.3.6.1.2.1.99.1.1.1.4
+        type: gauge
+        help: entPhySensorValue - reading in the unit of entPhySensorType
+        indexes:
+          - labelname: sensor
+            type: gauge
+      - name: ent_phy_sensor_oper_status
+        oid: 1.3.6.1.2.1.99.1.1.1.5
+        type: gauge
+        help: entPhySensorOperStatus - 1 ok, 2 unavailable, 3 nonoperational
+        indexes:
+          - labelname: sensor
+            type: gauge
+
+  # DC-05: switch port status, IF-MIB ifTable (RFC 2863), labelled with ifDescr.
+  if_mib:
+    walk:
+      - 1.3.6.1.2.1.2.2.1.2
+      - 1.3.6.1.2.1.2.2.1.7
+      - 1.3.6.1.2.1.2.2.1.8
+    metrics:
+      - name: if_admin_status
+        oid: 1.3.6.1.2.1.2.2.1.7
+        type: gauge
+        help: ifAdminStatus - 1 up, 2 down, 3 testing
+        indexes:
+          - labelname: ifIndex
+            type: gauge
+        lookups:
+          - labels: [ifIndex]
+            labelname: ifDescr
+            oid: 1.3.6.1.2.1.2.2.1.2
+            type: DisplayString
+      - name: if_oper_status
+        oid: 1.3.6.1.2.1.2.2.1.8
+        type: gauge
+        help: ifOperStatus - 1 up, 2 down, 3 testing, 5 dormant, 7 lowerLayerDown
+        indexes:
+          - labelname: ifIndex
+            type: gauge
+        lookups:
+          - labels: [ifIndex]
+            labelname: ifDescr
+            oid: 1.3.6.1.2.1.2.2.1.2
+            type: DisplayString

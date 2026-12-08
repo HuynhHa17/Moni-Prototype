@@ -123,7 +123,9 @@ groups:
 
       - alert: DcTelemetryMissing
         expr: |
-          (moni:target_expected{job="snmp"} unless on(host) ups_output_source{job="snmp"})
+          (moni:target_expected{job="snmp", snmp_module="ups_mib"} unless on(host) ups_output_source{job="snmp"})
+          or
+          (moni:target_expected{job="snmp", snmp_module="entity_sensor"} unless on(host) ent_phy_sensor_value{job="snmp"})
           or
           (moni:target_expected{job="redfish"} unless on(host) (redfish_up{job="redfish"} == 1))
         for: 2m
@@ -132,7 +134,112 @@ groups:
           moni_state: unknown
         annotations:
           summary: "Không đọc được số liệu SNMP/Redfish của {{ $labels.host }}"
-          description: "Thiết bị có trong inventory nhưng không có số liệu nguồn ít nhất 2 phút. Trạng thái điện của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện."
-          action: "Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1162 / TCP 8001-8003."
+          description: "Thiết bị có trong inventory nhưng không có số liệu ít nhất 2 phút. Trạng thái của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện."
+          action: "Kiểm tra container dc-sim trên VM2 (profile dc), snmp-exporter và redfish-exporter trên VM1, và tường lửa UDP 1161-1164 / TCP 8001-8003."
           dashboard: "/d/moni-overview/"
           runbook: "docs/alerts.md#dctelemetrymissing"
+
+  # DC-05: rack environment, GPU and network of dc01-srv01.
+  - name: dc_env_gpu_network
+    rules:
+      - record: rack_temperature_celsius
+        expr: ent_phy_sensor_value{job="snmp"} and on(host, sensor) (ent_phy_sensor_type{job="snmp"} == 8)
+
+      - record: rack_humidity_percent
+        expr: ent_phy_sensor_value{job="snmp"} and on(host, sensor) (ent_phy_sensor_type{job="snmp"} == 9)
+
+      - alert: RackTempHigh
+        expr: rack_temperature_celsius > 32
+        for: 1m
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "Nhiệt độ tủ {{ $labels.host }} cao: {{ $value }} °C"
+          description: "Cảm biến tủ rack báo trên 32 °C (giới hạn cho phép ASHRAE A1) liên tục ít nhất 1 phút. Thiết bị vẫn chạy nhưng dễ tự hạ xung hoặc tự tắt nếu tiếp tục nóng."
+          action: "Kiểm tra điều hòa/quạt phòng máy, cửa tủ và luồng gió nóng-lạnh; theo dõi nhiệt độ GPU của dc01-srv01."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#racktemphigh"
+
+      - alert: RackHumidityOutOfRange
+        expr: rack_humidity_percent < 20 or rack_humidity_percent > 80
+        for: 1m
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "Độ ẩm tủ {{ $labels.host }} ngoài ngưỡng: {{ $value }}%"
+          description: "Độ ẩm tương đối ngoài khoảng 20–80% liên tục ít nhất 1 phút: quá khô dễ phóng tĩnh điện, quá ẩm dễ đọng nước."
+          action: "Kiểm tra máy tạo/hút ẩm và điều hòa phòng máy."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#rackhumidityoutofrange"
+
+      - alert: GpuOverheat
+        expr: redfish_gpu_temperature_celsius{job="redfish"} > 85
+        for: 1m
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "GPU {{ $labels.gpu }} của {{ $labels.host }} quá nóng: {{ $value }} °C"
+          description: "BMC báo nhiệt độ GPU trên 85 °C liên tục ít nhất 1 phút; GPU sẽ tự giảm xung làm job chậm lại."
+          action: "Kiểm tra quạt máy chủ và nhiệt độ tủ (RackTempHigh); giảm tải GPU nếu cần."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#gpuoverheat"
+
+      - alert: GpuEccErrors
+        expr: redfish_gpu_ecc_uncorrectable_total{job="redfish"} > 0
+        for: 30s
+        labels:
+          severity: critical
+          moni_state: anomaly
+        annotations:
+          summary: "GPU {{ $labels.gpu }} của {{ $labels.host }} có lỗi ECC không sửa được"
+          description: "BMC đếm được lỗi bộ nhớ ECC không sửa được trên GPU. Job đang chạy trên GPU này có thể đã cho kết quả sai hoặc bị dừng."
+          action: "Rút GPU khỏi lịch chạy job, kiểm tra nhật ký driver; lên kế hoạch thay GPU."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#gpueccerrors"
+
+      - alert: SwitchPortDown
+        expr: (if_oper_status{job="snmp"} != 1) and on(host, ifIndex) (if_admin_status{job="snmp"} == 1)
+        for: 30s
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "Cổng {{ $labels.ifDescr }} của switch {{ $labels.host }} mất kết nối"
+          description: "Cổng đang bật (admin up) nhưng mất link liên tục ít nhất 30 giây: cáp, module quang hoặc card mạng phía bên kia có vấn đề."
+          action: "Kiểm tra cáp và card mạng của thiết bị cắm vào cổng này."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#switchportdown"
+
+      # for 30s, faster than ServerNetworkLinkDown (90s): when the switch dies the
+      # Engine must see the switch first, so the server lands under node sw-01.
+      - alert: SwitchUnreachable
+        expr: moni:target_expected{job="snmp", snmp_module="if_mib"} unless on(host) if_oper_status{job="snmp"}
+        for: 30s
+        labels:
+          severity: warning
+          moni_state: unknown
+        annotations:
+          summary: "Switch {{ $labels.host }} không trả lời SNMP"
+          description: "Không đọc được bảng cổng của switch ít nhất 30 giây: switch mất điện, treo hoặc đường quản trị bị đứt. Trạng thái switch là chưa xác định."
+          action: "Kiểm tra nguồn và đèn của switch; nếu máy chủ phía sau cũng mất mạng thì nhiều khả năng switch đã chết."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#switchunreachable"
+
+      - alert: ServerNetworkLinkDown
+        expr: |
+          (max without(nic) (redfish_nic_link_up{job="redfish"}) == 0)
+          and on(host)
+          (redfish_system_power_on{job="redfish"} == 1)
+        for: 90s
+        labels:
+          severity: critical
+          moni_state: down
+        annotations:
+          summary: "Máy chủ {{ $labels.host }} mất hết kết nối mạng"
+          description: "Máy chủ vẫn bật nhưng mọi card mạng báo LinkDown liên tục ít nhất 90 giây; dịch vụ trên máy chủ không còn truy cập được."
+          action: "Kiểm tra switch (SwitchUnreachable / SwitchPortDown) và cáp mạng của máy chủ."
+          dashboard: "/d/moni-overview/"
+          runbook: "docs/alerts.md#servernetworklinkdown"

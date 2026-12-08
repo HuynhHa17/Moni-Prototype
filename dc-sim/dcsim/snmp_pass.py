@@ -1,6 +1,10 @@
-"""snmpd pass_persist handler: serves UPS-MIB (RFC 1628) for one simulated UPS.
+"""snmpd pass_persist handler for one simulated SNMP device.
 
-snmpd.conf:  pass_persist .1.3.6.1.2.1.33 /usr/bin/python3 -m dcsim.snmp_pass ups-a
+    ups-a / ups-b  UPS-MIB (RFC 1628)            .1.3.6.1.2.1.33
+    sw-01          IF-MIB ifTable (RFC 2863)      .1.3.6.1.2.1.2
+    rack-01-env    ENTITY-SENSOR-MIB (RFC 3433)   .1.3.6.1.2.1.99
+
+snmpd.conf:  pass_persist <base> /usr/bin/python3 -m dcsim.snmp_pass <device>
 
 Protocol (net-snmp snmpd.conf(5), pass_persist): snmpd writes "PING" and
 expects "PONG"; "get"/"getnext" followed by an OID line is answered with
@@ -17,16 +21,25 @@ import time
 from dcsim import state as st
 
 BASE = "1.3.6.1.2.1.33"
+IF_BASE = "1.3.6.1.2.1.2"
+SENSOR_BASE = "1.3.6.1.2.1.99.1.1.1"
+DEVICES = (*st.UPS_IDS, st.SWITCH_ID, st.ENV_ID)
+BASE_OF = {**{u: BASE for u in st.UPS_IDS}, st.SWITCH_ID: IF_BASE, st.ENV_ID: "1.3.6.1.2.1.99"}
 
 
 def oid_key(oid: str) -> tuple[int, ...]:
     return tuple(int(part) for part in oid.strip(".").split(".") if part)
 
 
-def table(ups: str, now: float | None = None) -> dict[str, tuple[str, str]]:
-    """Scalars of the UPS-MIB groups the snmp_exporter module walks."""
+def table(device: str, now: float | None = None) -> dict[str, tuple[str, str]]:
+    """Every OID the device answers right now: oid -> (type, value)."""
     now = time.time() if now is None else now
     snap = st.snapshot(st.load(), now)
+    if device == st.SWITCH_ID:
+        return switch_table(snap[device])
+    if device == st.ENV_ID:
+        return sensor_table(snap[device])
+    ups = device
     r = snap[ups]
     return {
         f"{BASE}.1.1.1.0": ("string", "Moni DC-sim"),                       # upsIdentManufacturer
@@ -40,8 +53,33 @@ def table(ups: str, now: float | None = None) -> dict[str, tuple[str, str]]:
     }
 
 
-def answer(command: str, oid: str, ups: str, now: float | None = None) -> list[str]:
-    values = table(ups, now)
+def switch_table(r: dict) -> dict[str, tuple[str, str]]:
+    """IF-MIB of sw-01. A switch without power answers nothing at all."""
+    if not r["alive"]:
+        return {}
+    out = {f"{IF_BASE}.1.0": ("integer", str(len(r["ports"])))}                # ifNumber
+    for index, port in r["ports"].items():
+        out[f"{IF_BASE}.2.1.1.{index}"] = ("integer", str(index))              # ifIndex
+        out[f"{IF_BASE}.2.1.2.{index}"] = ("string", port["descr"])            # ifDescr
+        out[f"{IF_BASE}.2.1.7.{index}"] = ("integer", str(port["admin"]))      # ifAdminStatus
+        out[f"{IF_BASE}.2.1.8.{index}"] = ("integer", str(port["oper"]))       # ifOperStatus
+    return out
+
+
+def sensor_table(r: dict) -> dict[str, tuple[str, str]]:
+    """entPhySensorTable: index 1 temperature (celsius), 2 humidity (percentRH)."""
+    out = {}
+    for index, sensor_type, value in ((1, 8, r["temp"]), (2, 9, r["humidity"])):
+        out[f"{SENSOR_BASE}.1.{index}"] = ("integer", str(sensor_type))        # entPhySensorType
+        out[f"{SENSOR_BASE}.2.{index}"] = ("integer", "9")                     # scale: units
+        out[f"{SENSOR_BASE}.3.{index}"] = ("integer", "0")                     # precision
+        out[f"{SENSOR_BASE}.4.{index}"] = ("integer", str(int(round(value))))  # entPhySensorValue
+        out[f"{SENSOR_BASE}.5.{index}"] = ("integer", "1")                     # operStatus ok
+    return out
+
+
+def answer(command: str, oid: str, device: str, now: float | None = None) -> list[str]:
+    values = table(device, now)
     oid = oid.strip().lstrip(".")
     if command == "get":
         hit = values.get(oid)
@@ -55,7 +93,7 @@ def answer(command: str, oid: str, ups: str, now: float | None = None) -> list[s
     return ["NONE"]
 
 
-def serve(ups: str, stdin=sys.stdin, stdout=sys.stdout) -> None:
+def serve(device: str, stdin=sys.stdin, stdout=sys.stdout) -> None:
     while True:
         line = stdin.readline()
         if not line:
@@ -68,7 +106,7 @@ def serve(ups: str, stdin=sys.stdin, stdout=sys.stdout) -> None:
         elif command in ("get", "getnext"):
             oid = stdin.readline()
             try:
-                out = answer(command, oid, ups)
+                out = answer(command, oid, device)
             except Exception as exc:  # a broken state file must not kill snmpd's helper
                 print(f"dcsim.snmp_pass: {exc}", file=sys.stderr)
                 out = ["NONE"]
@@ -83,6 +121,6 @@ def serve(ups: str, stdin=sys.stdin, stdout=sys.stdout) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in st.UPS_IDS:
-        sys.exit(f"usage: python -m dcsim.snmp_pass {{{'|'.join(st.UPS_IDS)}}}")
+    if len(sys.argv) != 2 or sys.argv[1] not in DEVICES:
+        sys.exit(f"usage: python -m dcsim.snmp_pass {{{'|'.join(DEVICES)}}}")
     serve(sys.argv[1])

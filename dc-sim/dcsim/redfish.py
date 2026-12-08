@@ -3,7 +3,8 @@
 One process, one port per device (default):
     8001 -> pdu-a        /redfish/v1/PowerEquipment/RackPDUs/1
     8002 -> pdu-b        /redfish/v1/PowerEquipment/RackPDUs/1
-    8003 -> dc01-srv01   /redfish/v1/Systems/1, /redfish/v1/Chassis/1/Power
+    8003 -> dc01-srv01   /redfish/v1/Systems/1 (+ EthernetInterfaces, Processors/GPU0),
+                         /redfish/v1/Chassis/1/Power
 
 Only the read-only resources the Moni exporter needs are served. The
 management controllers are assumed to sit on standby power, so they keep
@@ -65,7 +66,32 @@ def server_resources(device: str, reading: dict) -> dict[str, dict]:
              "LineInputVoltage": 230.0 if ok else 0.0}
             for i, (name, ok) in enumerate(reading["psu_ok"].items())]
     all_ok = all(reading["psu_ok"].values())
-    return {
+    gpu = reading["gpu"]
+    nics = reading["nic_link"]
+    gpu_path = f"{system}/Processors/GPU0"
+    extra = {
+        f"{system}/EthernetInterfaces": {
+            "@odata.id": f"{system}/EthernetInterfaces", "Members@odata.count": len(nics),
+            "Members": [{"@odata.id": f"{system}/EthernetInterfaces/{nic}"} for nic in nics]},
+        f"{system}/Processors": {
+            "@odata.id": f"{system}/Processors", "Members@odata.count": 1,
+            "Members": [{"@odata.id": gpu_path}]},
+        gpu_path: {"@odata.id": gpu_path, "Id": "GPU0", "Name": "GPU 0", "ProcessorType": "GPU",
+                   "Model": "SIM-A100", "Status": {"State": "Enabled" if reading["power_on"] else "Disabled",
+                                                   "Health": gpu["health"]},
+                   "Metrics": {"@odata.id": f"{gpu_path}/ProcessorMetrics"}},
+        f"{gpu_path}/ProcessorMetrics": {
+            "@odata.id": f"{gpu_path}/ProcessorMetrics", "Id": "ProcessorMetrics",
+            "TemperatureCelsius": gpu["temp"], "ConsumedPowerWatt": gpu["power_w"],
+            "CacheMetricsTotal": {"LifeTime": {"CorrectableECCErrorCount": 0,
+                                               "UncorrectableECCErrorCount": gpu["ecc_uncorrectable"]}}},
+    }
+    for nic, link in nics.items():
+        extra[f"{system}/EthernetInterfaces/{nic}"] = {
+            "@odata.id": f"{system}/EthernetInterfaces/{nic}", "Id": nic, "Name": nic,
+            "LinkStatus": "LinkUp" if link else "LinkDown",
+            "Status": {"State": "Enabled", "Health": "OK" if link else "Critical"}}
+    return extra | {
         f"{ODATA}": {"@odata.id": ODATA, "Id": "RootService", "Name": f"{device} BMC",
                      "RedfishVersion": "1.17.0",
                      "Systems": {"@odata.id": f"{ODATA}/Systems"},
@@ -73,6 +99,8 @@ def server_resources(device: str, reading: dict) -> dict[str, dict]:
         f"{ODATA}/Systems": {"@odata.id": f"{ODATA}/Systems", "Members": [{"@odata.id": system}],
                              "Members@odata.count": 1},
         system: {"@odata.id": system, "Id": "1", "Name": device, "HostName": device,
+                 "EthernetInterfaces": {"@odata.id": f"{system}/EthernetInterfaces"},
+                 "Processors": {"@odata.id": f"{system}/Processors"},
                  "PowerState": "On" if reading["power_on"] else "Off",
                  "Status": _status(reading["power_on"] and all_ok)},
         f"{ODATA}/Chassis": {"@odata.id": f"{ODATA}/Chassis", "Members": [{"@odata.id": f"{ODATA}/Chassis/1"}],

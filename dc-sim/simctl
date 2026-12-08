@@ -9,6 +9,11 @@ Examples (from the repository root on VM2):
     dc-sim/simctl delay 60                       # next changes reach SNMP/Redfish 60 s late
     dc-sim/simctl pdu-down pdu-a --couple-stop podinfo   # stop a container at the same t0
     dc-sim/simctl normal --couple-start podinfo
+    dc-sim/simctl temp 38                        # rack temperature (DC-05)
+    dc-sim/simctl humidity 85
+    dc-sim/simctl gpu-hot | gpu-cool | gpu-ecc 3
+    dc-sim/simctl switch-down | switch-up         # sw-01 loses power: srv01 off the network
+    dc-sim/simctl port-down 1 | port-up 1         # one NIC port of dc01-srv01
 
 Every command acts physically now (t0) and becomes visible to the agents at
 t0 + delay (``delay`` command or ``--delay``). ``--couple-stop`` /
@@ -64,7 +69,16 @@ def show(state: dict, now: float) -> None:
     for srv in st.SERVER_PSUS:
         r = snap[srv]
         psus = ", ".join(f"{k}={'ok' if v else 'LOST'}" for k, v in r["psu_ok"].items())
-        print(f"  {srv:11} power_on={r['power_on']} ({psus})")
+        nics = ", ".join(f"{k}={'up' if v else 'DOWN'}" for k, v in r["nic_link"].items())
+        g = r["gpu"]
+        print(f"  {srv:11} power_on={r['power_on']} ({psus}) ({nics})")
+        print(f"  {'':11} GPU0 temp={g['temp']}C power={g['power_w']}W ecc_uncorrectable={g['ecc_uncorrectable']}")
+    sw = snap[st.SWITCH_ID]
+    ports = " ".join(f"{i}={'up' if p['oper'] == st.IF_UP else ('admin-down' if p['admin'] != st.IF_UP else 'DOWN')}"
+                     for i, p in sw["ports"].items())
+    print(f"  {st.SWITCH_ID:11} alive={sw['alive']} ports: {ports}")
+    env = snap[st.ENV_ID]
+    print(f"  {st.ENV_ID:11} temp={env['temp']:.0f}C humidity={env['humidity']:.0f}%")
     for entry in state.get("pending", []):
         if entry["at"] > now:
             print(f"  chờ hiện lúc {fmt_ts(entry['at'])} (còn {entry['at'] - now:.0f}s): {sorted(entry['changes'])}")
@@ -99,6 +113,20 @@ def main(argv: list[str] | None = None) -> int:
     add("pdu-up", "PDU switched on", device=tuple(st.PDU_FEEDS))
     sp = sub.add_parser("delay", help="SNMP/Redfish show the next changes this many seconds late")
     sp.add_argument("seconds", type=float)
+    sp = add("temp", "rack temperature in celsius")
+    sp.add_argument("value", type=float)
+    sp = add("humidity", "rack relative humidity in percent")
+    sp.add_argument("value", type=float)
+    add("gpu-hot", "GPU0 of dc01-srv01 overheats")
+    add("gpu-cool", "GPU0 back to normal temperature, ECC counter cleared")
+    sp = add("gpu-ecc", "set the GPU0 uncorrectable ECC error count")
+    sp.add_argument("count", type=int)
+    add("switch-down", "sw-01 loses power / crashes")
+    add("switch-up", "sw-01 back")
+    sp = add("port-down", "break the link of a sw-01 port (cable)")
+    sp.add_argument("port", type=int, choices=sorted(st.SWITCH_PORTS))
+    sp = add("port-up", "restore the link of a sw-01 port")
+    sp.add_argument("port", type=int, choices=sorted(st.SWITCH_PORTS))
 
     args = p.parse_args(argv)
     path = Path(args.state)
@@ -128,6 +156,20 @@ def main(argv: list[str] | None = None) -> int:
             changes.update(st.cmd_on_battery(ups, now, args.runtime))
     elif args.cmd in ("pdu-down", "pdu-up"):
         changes = st.cmd_pdu(args.device, args.cmd == "pdu-up")
+    elif args.cmd == "temp":
+        changes = st.cmd_env(temp=args.value)
+    elif args.cmd == "humidity":
+        changes = st.cmd_env(humidity=args.value)
+    elif args.cmd == "gpu-hot":
+        changes = st.cmd_gpu(hot=True)
+    elif args.cmd == "gpu-cool":
+        changes = st.cmd_gpu(hot=False, ecc=0)
+    elif args.cmd == "gpu-ecc":
+        changes = st.cmd_gpu(ecc=max(0, args.count))
+    elif args.cmd in ("switch-down", "switch-up"):
+        changes = st.cmd_switch(args.cmd == "switch-up")
+    elif args.cmd in ("port-down", "port-up"):
+        changes = st.cmd_port(args.port, args.cmd == "port-up")
     else:  # pragma: no cover - argparse guards this
         p.error(args.cmd)
 
