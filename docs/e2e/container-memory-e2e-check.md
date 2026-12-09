@@ -28,18 +28,18 @@ Chỉ bật profile kiểm thử; không cần restart toàn bộ workload:
 ```bash
 cd ~/Moni-Prototype
 sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml config -q
+  -f deploy/vm2-workload/compose.yaml config -q
 sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml up -d memory-test
+  -f deploy/vm2-workload/compose.yaml up -d memory-test
 sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml ps memory-test
+  -f deploy/vm2-workload/compose.yaml ps memory-test
 ```
 
 Kiểm tra hard limit 256 MiB đã được Docker áp dụng:
 
 ```bash
 CID=$(sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml ps -q memory-test)
+  -f deploy/vm2-workload/compose.yaml ps -q memory-test)
 sudo docker inspect "$CID" --format 'memory={{.HostConfig.Memory}} memory_swap={{.HostConfig.MemorySwap}} oom_killed={{.State.OOMKilled}} restarts={{.RestartCount}}'
 sudo docker stats --no-stream "$CID"
 ```
@@ -85,7 +85,7 @@ khi đạt mức đó:
 cd ~/Moni-Prototype
 date -u '+%Y-%m-%dT%H:%M:%SZ'
 sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml exec -d memory-test \
+  -f deploy/vm2-workload/compose.yaml exec -d memory-test \
   python3 /opt/moni-scripts/container-memory-load.py \
   --target-mib 180 --duration-seconds 240
 ```
@@ -128,7 +128,7 @@ Chờ ca sustained tự kết thúc và metric trở về baseline. Sau đó tr�
 
 ```bash
 sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml exec -d memory-test \
+  -f deploy/vm2-workload/compose.yaml exec -d memory-test \
   python3 /opt/moni-scripts/container-memory-load.py \
   --target-mib 180 --duration-seconds 45
 ```
@@ -144,7 +144,7 @@ nhớ và thoát khi cần. Trên **VM2**:
 
 ```bash
 sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml exec -T memory-test \
+  -f deploy/vm2-workload/compose.yaml exec -T memory-test \
   sh -c 'kill -INT "$(cat /tmp/container-memory-load.pid)"'
 ```
 
@@ -160,7 +160,7 @@ dừng riêng cAdvisor:
 
 ```bash
 date -u '+%Y-%m-%dT%H:%M:%SZ'
-sudo docker compose --env-file .env -f workload/compose.yaml stop cadvisor
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop cadvisor
 ```
 
 Trên VM1 xác nhận `up{job="cadvisor",host="workload-vm2"} = 0` và
@@ -168,7 +168,7 @@ Trên VM1 xác nhận `up{job="cadvisor",host="workload-vm2"} = 0` và
 Khôi phục ngay trên **VM2**:
 
 ```bash
-sudo docker compose --env-file .env -f workload/compose.yaml start cadvisor
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start cadvisor
 ```
 
 Chờ cAdvisor Up và thu metric mới trước khi kết luận RAM container bình thường.
@@ -180,7 +180,7 @@ Sau khi script kết thúc, trên VM2:
 ```bash
 sudo docker stats --no-stream
 CID=$(sudo docker compose --env-file .env --profile ctn-test \
-  -f workload/compose.yaml ps -q memory-test)
+  -f deploy/vm2-workload/compose.yaml ps -q memory-test)
 sudo docker inspect "$CID" --format 'oom_killed={{.State.OOMKilled}} restarts={{.RestartCount}}'
 ```
 

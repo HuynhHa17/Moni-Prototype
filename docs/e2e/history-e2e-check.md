@@ -33,6 +33,6 @@ nginx trên VM2 (`docker compose stop nginx`).
 - Lượt chạy chưa ghi được thư lặp `repeat`: sự cố kéo dài 16 phút 15 giây,
   kết thúc trước nhịp gửi lặp kế tiếp (01:53:28). Thư lặp đã đo ở HIS-05
   (~16 phút); luật ghi `repeat` vào episode cũ có test trong
-  `monitoring/webhook/tests/test_rules.py`.
+  `src/engine/tests/test_rules.py`.
 - Thời gian nhận phụ thuộc `group_wait` 30s, `group_interval` 2m; độ trễ
   resolved lớn ở đây là do chủ động tắt webhook.

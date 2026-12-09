@@ -45,7 +45,7 @@ minh luật đúng trên dữ liệu giả, không thay cho lượt nghiệm thu
 | Mục | Nội dung |
 |---|---|
 | Điều kiện trước | CPU VM2 dưới 85%; `up{job="node"}` = 1; không có `HostHighCpu` firing |
-| Gây lỗi | VM2: `workload/scripts/cpu-load.sh -d 420` (worker = nproc, `nice -n 10`) |
+| Gây lỗi | VM2: `deploy/vm2-workload/chaos/cpu-load.sh -d 420` (worker = nproc, `nice -n 10`) |
 | Kỳ vọng | CPU > 85% đủ `for: 3m` thì `HostHighCpu` firing; webhook nhận `new`; HTTP được ghi riêng trong cùng khoảng |
 | Khôi phục | Tải tự dừng sau 420 giây; CPU giảm dưới 85%; alert hết; webhook nhận `resolve` |
 | Giới hạn | Chỉ chạy trên `workload-vm2`; không suy ra HTTP bị ảnh hưởng nếu probe vẫn tốt |

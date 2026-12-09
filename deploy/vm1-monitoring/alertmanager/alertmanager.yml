@@ -4,7 +4,7 @@
 # Secrets are read from files next to this one, mounted at /etc/alertmanager
 # (gitignored, never committed):
 #   telegram_bot_token  Telegram bot token for the bypass route
-#   deadman_token       Bearer token of the dead man's switch on EC2 (deadman/)
+#   deadman_token       Bearer token of the dead man's switch on EC2 (deploy/ec2-cloud/)
 route:
   receiver: engine
   group_by: ['...']          # one notification per alert: the Engine groups
@@ -63,11 +63,11 @@ receivers:
           Xử lý: {{ .Annotations.action }}
           {{ end }}
 
-  # Dead man's switch (CLN-03): Watchdog pings deadman/ on EC2 every minute,
+  # Dead man's switch (CLN-03): Watchdog pings deploy/ec2-cloud/ on EC2 every minute,
   # outside VM1's failure domain; deadman tells Telegram when the pings stop.
   # Kept empty in Git so a lab without DEADMAN_URL drops Watchdog quietly
   # (zero failed notifications). When DEADMAN_URL is set in .env on VM1,
-  # monitoring/compose.yaml replaces the marker below via sed into
+  # deploy/vm1-monitoring/compose.yaml replaces the marker below via sed into
   # /tmp/alertmanager.yml and validates with amtool before starting.
   - name: deadman
     # __DEADMAN_WEBHOOK__

@@ -10,7 +10,7 @@ Thay cho Cloud Sentinel cũ (bảng quyết định 9 dòng, 2 đường nhịp 
 ## Kiểm thử
 
 ```bash
-python3 -m unittest discover -s deadman/tests -v
+python3 -m unittest discover -s deploy/ec2-cloud/tests -v
 ```
 
 ## Triển khai trên EC2 (`systemd` và `Caddy` HTTPS)
@@ -18,14 +18,14 @@ python3 -m unittest discover -s deadman/tests -v
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin deadman
 sudo mkdir -p /opt/moni-deadman /etc/moni-deadman
-sudo cp deadman/deadman.py /opt/moni-deadman/
+sudo cp src/agents/deadman.py /opt/moni-deadman/
 openssl rand -hex 32 | sudo tee /etc/moni-deadman/token > /dev/null
 sudo nano /etc/moni-deadman/telegram_bot_token
-sudo cp deadman/deadman.env.example /etc/moni-deadman/deadman.env
+sudo cp deploy/ec2-cloud/deadman.env.example /etc/moni-deadman/deadman.env
 sudo nano /etc/moni-deadman/deadman.env        # điền TELEGRAM_CHAT_ID
 sudo chown -R root:deadman /etc/moni-deadman
 sudo sh -c 'chmod 750 /etc/moni-deadman && chmod 640 /etc/moni-deadman/*'
-sudo cp deadman/moni-deadman.service /etc/systemd/system/
+sudo cp deploy/ec2-cloud/moni-deadman.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now moni-deadman
 ```
 
@@ -41,7 +41,7 @@ Kiểm tra nhanh: `curl -s https://deadman.example.com/healthz` trả về `{"si
 
 ## Nối với VM1
 
-1. Chép cùng token sang `monitoring/alertmanager/deadman_token` trên `VM1` (file này được gitignore).
+1. Chép cùng token sang `deploy/vm1-monitoring/alertmanager/deadman_token` trên `VM1` (file này được gitignore).
 2. Trong `.env` đặt `DEADMAN_URL=https://deadman.example.com`.
 3. Chạy `docker compose up -d alertmanager`. Khi khởi động, `compose.yaml` chèn `webhook_configs` (`<DEADMAN_URL>/ping`, Bearer token) vào receiver `deadman`.
 

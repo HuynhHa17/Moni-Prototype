@@ -22,8 +22,10 @@
 
 ---
 
-**Moni-Prototype** là nền tảng giám sát hạ tầng đa lớp (máy chủ Linux, container, Cloud và trung tâm dữ liệu) kết hợp cảnh báo chuẩn SRE.  
-Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng gây lỗi (`VM2`, `VM Cloud`, `DC giả lập`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bảng Grafana, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`).
+**Moni-Prototype** là nền tảng giám sát hạ tầng đa lớp (máy chủ Linux, container, Cloud AWS EC2 và trung tâm dữ liệu mô phỏng) kết hợp tương quan sự cố chuẩn SRE, xây dựng theo đề tài **`N4.7 – Xây dựng hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu`**.  
+Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng được theo dõi (`VM2` On-Prem, `AWS EC2` Cloud, `DC mô phỏng`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bộ **7 Dashboard Grafana (`01` → `07`)**, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`, kiểm tra đường dẫn & rò rỉ dữ liệu).
+
+> **Đối chiếu đề bài `N4.7`:** Xem bảng ánh xạ đầy đủ mục tiêu, công nghệ gợi ý vs. thành phần nhóm tự phát triển (kèm lý do kỹ thuật) và nguồn dữ liệu thực nghiệm + **NAB** tại **[docs/n47-alignment.md](docs/n47-alignment.md)**.
 
 ---
 
@@ -58,7 +60,7 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 | **2. Mất dữ liệu & Self-Health** | Ngăn lỗi chết trong im lặng | `ExporterDown`, `ProbeScrapeFailed`, `TargetMissing` *(khớp theo `job, host, target_id`)*, `PrometheusConfigReloadFailed`, `PrometheusRuleEvaluationFailures`, `AlertmanagerNotificationFailed`, `PrometheusTSDBNearCap` |
 | **3. Triệu chứng dịch vụ (M2b)** | Chất lượng trải nghiệm người dùng | `ServiceSloFastBurn` & `ServiceSloSlowBurn` (đa cửa sổ + low-traffic guard), `ContainerDown`, `ContainerHighMemory` |
 | **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly`, `HttpTrafficAnomaly`, `HttpLatencyAnomaly` (z-score 5m so với nền 6h) |
-| **5. Cloud & công tắc người chết (CLN-03)** | Đứt hầm VPN làm node Cloud thành `UNKNOWN`; báo khi chính `VM1` im lặng | `VpnTunnelDown` + `Watchdog` → `deadman/deadman.py` trên EC2 |
+| **5. Cloud & công tắc người chết (CLN-03)** | Đứt hầm VPN làm node Cloud thành `UNKNOWN`; báo khi chính `VM1` im lặng | `VpnTunnelDown` + `Watchdog` → `src/agents/deadman.py` trên EC2 |
 
 ---
 
@@ -71,7 +73,7 @@ Moni-Prototype/
 │   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, nginx/, backup/, chaos/ (cpu-load, disktest, mem-load)
 │   ├── ec2-cloud/               # [Miền 3 — EC2] compose.yaml, Caddyfile, cloudwatch-exporter.yml, deadman.service
 │   ├── dc-sim/                  # [Mô phỏng] compose.yaml (--profile sim), snmp/snmp.yml, state/
-│   └── inventories/             # inventory.example.yml, inventory.sim.example.yml
+│   └── inventories/             # deploy/inventories/inventory.example.yml, deploy/inventories/inventory.sim.example.yml
 ├── src/                         # Toàn bộ mã nguồn Python, tách biệt theo từng thành phần
 │   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
 │   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py & tests/

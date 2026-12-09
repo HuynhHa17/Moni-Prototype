@@ -1,9 +1,9 @@
 # SIMULATED Data Center (CLN-06). Full inventory: everything of
-# inventory.example.yml plus the dc-sim power chain, rack sensor, switch and GPU
-# server. Use it instead of inventory.example.yml only when dc-sim runs:
-#   VM2: docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
-#   VM1: cp inventory.sim.example.yml inventory.yml  (fill in the IPs)
-#        docker compose ... -f monitoring/compose.yaml --profile sim up -d redfish-exporter snmp-exporter
+# deploy/inventories/inventory.example.yml plus the dc-sim power chain, rack sensor, switch and GPU
+# server. Use it instead of deploy/inventories/inventory.example.yml only when dc-sim runs:
+#   VM2: docker compose -f deploy/vm2-workload/compose.yaml --profile sim up -d --build dc-sim
+#   VM1: cp deploy/inventories/inventory.sim.example.yml inventory.yml  (fill in the IPs)
+#        docker compose ... -f deploy/vm1-monitoring/compose.yaml --profile sim up -d redfish-exporter snmp-exporter
 # Every DC node carries simulated: true; its alerts and cards say "(mô phỏng)".
 # Copy to inventory.yml at the repository root (gitignored) and fill in lab IPs.
 # Never commit real lab IPs, tokens or passwords to Git.
@@ -64,7 +64,7 @@ hosts:
         target_id: http-workload-vm2-moni-nginx-upstream
 
   # SIMULATED (CLN-06): Data Center devices answered by dc-sim on VM2
-  # (workload/compose.yaml, profile sim).
+  # (deploy/vm2-workload/compose.yaml, profile sim).
   - host: ups-a
     address: CHANGE_ME
     team: idc

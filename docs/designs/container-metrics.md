@@ -10,11 +10,11 @@
   metric không dùng (percpu, sched, tcp, udp, process, hugetlb,
   referenced_memory, cpu_topology, resctrl, advtcp).
 - VM1: job `cadvisor` lấy target từ `.runtime/prometheus/targets/cadvisor.json`
-  do `scripts/render_targets.py` sinh; bỏ series có `name=""` (cgroup hệ
+  do `src/tools/render_targets.py` sinh; bỏ series có `name=""` (cgroup hệ
   thống). Job nằm trong inventory nên `TargetMissing` và `ExporterDown` áp dụng.
 - Danh sách container cần chạy được khai báo riêng trong `expected_containers`
   của mỗi host trong `inventory.yml`, theo đúng nhãn Compose project/service
-  mà cAdvisor xuất. `scripts/render_targets.py` sinh recording rules
+  mà cAdvisor xuất. `src/tools/render_targets.py` sinh recording rules
   `moni:container_expected`; rule `ContainerDown` ghép theo host/project/service,
   không phụ thuộc tên hoặc ID thay đổi khi recreate.
 
