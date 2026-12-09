@@ -1,0 +1,44 @@
+# Simulated Data Center services (CLN-06, --profile sim).
+# Extended by deploy/vm1-monitoring/compose.yaml (snmp-exporter, redfish-exporter)
+# and deploy/vm2-workload/compose.yaml (dc-sim) only when --profile sim is active.
+services:
+  dc-sim:
+    build:
+      context: ../../src/dcsim
+      dockerfile: Dockerfile
+    image: moni-dc-sim:local
+    profiles: ["sim"]
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: "0.25"
+    ports:
+      - "${DC_SIM_UPS_A_PORT:-1161}:1161/udp"
+      - "${DC_SIM_UPS_B_PORT:-1162}:1162/udp"
+      - "${DC_SIM_ENV_PORT:-1163}:1163/udp"
+      - "${DC_SIM_SW_PORT:-1164}:1164/udp"
+      - "${DC_SIM_PDU_A_PORT:-8001}:8001"
+      - "${DC_SIM_PDU_B_PORT:-8002}:8002"
+      - "${DC_SIM_SRV_PORT:-8003}:8003"
+    volumes:
+      - ../dc-sim/state:/state
+
+  snmp-exporter:
+    image: prom/snmp-exporter:v0.28.0
+    profiles: ["sim"]
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.25"
+    command:
+      - --config.file=/etc/snmp_exporter/snmp.yml
+    volumes:
+      - ../dc-sim/snmp/snmp.yml:/etc/snmp_exporter/snmp.yml:ro
+
+  redfish-exporter:
+    build:
+      context: ../../src/dcsim
+      dockerfile: Dockerfile.redfish
+    image: moni-redfish-exporter:local
+    profiles: ["sim"]
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.25"

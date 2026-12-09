@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "workload" / "scripts" / "container-memory-load.py"
+SCRIPT = ROOT / "deploy" / "vm2-workload" / "chaos" / "container-memory-load.py"
 
 
 class ContainerMemoryLoadTests(unittest.TestCase):

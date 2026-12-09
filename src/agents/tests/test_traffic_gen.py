@@ -4,8 +4,8 @@ from pathlib import Path
 import unittest
 import urllib.error
 
-ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("traffic_gen", ROOT / "monitoring/traffic-gen/traffic_gen.py")
+HERE = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("traffic_gen", HERE / "traffic_gen.py")
 traffic_gen = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(traffic_gen)
 

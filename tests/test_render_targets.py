@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("render_targets", ROOT / "scripts/render_targets.py")
+spec = importlib.util.spec_from_file_location("render_targets", ROOT / "src/tools/render_targets.py")
 render = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(render)
 
@@ -215,7 +215,7 @@ hosts:
             env = path / ".env"
             output = path / "targets"
             env.write_text("WORKLOAD_IP=192.0.2.21\n", encoding="utf-8")
-            command = [sys.executable, str(ROOT / "scripts/render_targets.py"), "--env-file", str(env), "--output-dir", str(output)]
+            command = [sys.executable, str(ROOT / "src/tools/render_targets.py"), "--env-file", str(env), "--output-dir", str(output)]
             good = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(good.returncode, 0, good.stderr)
             previous = {file.name: file.read_bytes() for file in output.iterdir()}
@@ -287,13 +287,13 @@ class TopologyRenderingTests(unittest.TestCase):
     """The optional topology: block compiles to .runtime/dag.json (spec v12, 5.1)."""
 
     def example_inventory(self, directory: Path, name: str = "inventory.example.yml") -> Path:
-        text = (ROOT / name).read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
+        text = (ROOT / "deploy/inventories" / name).read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
         path = directory / "inventory.yml"
         path.write_text(text, encoding="utf-8")
         return path
 
     def run_cli(self, inventory: Path, directory: Path):
-        command = [sys.executable, str(ROOT / "scripts/render_targets.py"),
+        command = [sys.executable, str(ROOT / "src/tools/render_targets.py"),
                    "--inventory-file", str(inventory),
                    "--output-dir", str(directory / "targets"),
                    "--dag-output", str(directory / "dag.json")]

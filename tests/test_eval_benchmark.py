@@ -8,12 +8,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-eval_spec = importlib.util.spec_from_file_location("eval_benchmark", ROOT / "scripts/eval_benchmark.py")
+eval_spec = importlib.util.spec_from_file_location("eval_benchmark", ROOT / "src/tools/eval_benchmark.py")
 eval_bench = importlib.util.module_from_spec(eval_spec)
 sys.modules[eval_spec.name] = eval_bench
 eval_spec.loader.exec_module(eval_bench)
 
-rto_spec = importlib.util.spec_from_file_location("backup_restore_bench", ROOT / "scripts/backup_restore_bench.py")
+rto_spec = importlib.util.spec_from_file_location("backup_restore_bench", ROOT / "src/tools/backup_restore_bench.py")
 rto_bench = importlib.util.module_from_spec(rto_spec)
 sys.modules[rto_spec.name] = rto_bench
 rto_spec.loader.exec_module(rto_bench)

@@ -16,7 +16,7 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - type: bind
-        source: ../.runtime/prometheus/targets
+        source: ../../.runtime/prometheus/targets
         target: /etc/prometheus/targets
         read_only: true
         bind:
@@ -123,7 +123,7 @@ services:
       - alertmanager-data:/alertmanager
 
   webhook:
-    build: ./webhook
+    build: ../../src/engine
     image: moni-webhook:local
     restart: unless-stopped
     mem_limit: 256m
@@ -144,7 +144,7 @@ services:
     volumes:
       - webhook-data:/data
       - type: bind
-        source: ../.runtime
+        source: ../../.runtime
         target: /etc/moni
         read_only: true
         bind:
@@ -166,29 +166,20 @@ services:
       TRAFFIC_WRITE_RATIO: "${TRAFFIC_WRITE_RATIO:-0.2}"
     command: ["python", "/app/traffic_gen.py"]
     volumes:
-      - ./traffic-gen/traffic_gen.py:/app/traffic_gen.py:ro
+      - ../../src/agents/traffic_gen.py:/app/traffic_gen.py:ro
 
-  # DC-01 exporters. Idle unless --profile sim is enabled.
+  # DC-01/CLN-06 simulated exporters (defined in deploy/dc-sim/compose.yaml).
   snmp-exporter:
-    image: prom/snmp-exporter:v0.28.0
+    extends:
+      file: ../dc-sim/compose.yaml
+      service: snmp-exporter
     profiles: ["sim"]
-    restart: unless-stopped
-    mem_limit: 64m
-    cpus: "0.25"
-    command:
-      - --config.file=/etc/snmp_exporter/snmp.yml
-    volumes:
-      - ./snmp/snmp.yml:/etc/snmp_exporter/snmp.yml:ro
 
-  # CLN-06: only dc-sim speaks Redfish in the lab, so this exporter of simulated
-  # data runs with --profile sim. snmp-exporter stays: it also serves real snmpd.
   redfish-exporter:
-    build: ./redfish-exporter
-    image: moni-redfish-exporter:local
+    extends:
+      file: ../dc-sim/compose.yaml
+      service: redfish-exporter
     profiles: ["sim"]
-    restart: unless-stopped
-    mem_limit: 64m
-    cpus: "0.25"
 
   # Optional AWS CloudWatch Control Plane exporter (CLD, --profile cloudwatch).
   cloudwatch-exporter:
@@ -202,7 +193,7 @@ services:
       AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
       AWS_REGION: "${AWS_REGION:-ap-southeast-2}"
     volumes:
-      - ../cloud/cloudwatch-exporter.yml:/config/config.yml:ro
+      - ../ec2-cloud/cloudwatch-exporter.yml:/config/config.yml:ro
     command:
       - /config/config.yml
 

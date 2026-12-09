@@ -66,33 +66,20 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 
 ```text
 Moni-Prototype/
-├── monitoring/                  # [Miền 1 — VM1] Toàn bộ Monitoring Stack
-│   ├── compose.yaml
-│   ├── prometheus/              # Cấu hình scrape, recording/alerting rules & promtool tests
-│   ├── alertmanager/            # Cấu hình Pure-Transport & định tuyến bypass tự giám sát
-│   ├── grafana/                 # Provisioning & Dashboards JSON
-│   ├── blackbox/                # Cấu hình HTTP / ICMP probe
-│   └── webhook/                 # Correlation & Blast Radius Engine (~3.540 dòng Python / 14 module)
-│       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics — 178 dòng)
-│       ├── engine.py            # Bộ điều phối pipeline tương quan 4 bước & watermark (952 dòng)
-│       ├── core/                # Thuật toán lõi: dag.py, correlator.py, watermark.py, clock.py
-│       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store.py) & đồng bộ khởi động (reconciler.py)
-│       ├── delivery/            # Chuẩn hóa payload.py, metrics.py & Telegram Notifier (notifier.py)
-│       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
-│       └── tests/               # Bộ unit tests & property tests của Engine (7 file test)
-├── deadman/                     # [Miền 3 — EC2] Công tắc người chết (~90 dòng Python): nhận Watchdog, báo khi VM1 im lặng
-│   ├── deadman.py               # HTTP server /ping & /healthz (stdlib) + systemd service
-│   └── tests/                   # Unit tests cho deadman
-├── workload/                    # [Miền 2 — VM2] Workload thật (Nginx, items-api, PostgreSQL, pg-backup) & bộ mô phỏng DC
-│   ├── compose.yaml
-│   ├── nginx/                   # Cấu hình reverse proxy sang items-api
-│   ├── backup/                  # Sao lưu pg_dump hằng ngày (giữ 7 bản) & xuất metric textfile
-│   ├── scripts/                 # Công cụ gây tải thử nghiệm an toàn (CPU, RAM container, loopback disk)
-│   └── dc-sim/                  # [Profile sim] Mô phỏng chuỗi nguồn/tủ rack DC qua SNMP & Redfish (--profile sim)
-├── cloud/                       # [Miền 3 — EC2] Caddy HTTPS & items-api (memory backend, read_only)
-├── scripts/                     # Trình biên dịch targets/DAG (render_targets.py) & công cụ đo kiểm
-├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards
-└── docs/                        # Tài liệu kiến trúc, ADR, alerts, setup, rollout-cutover, designs/ & e2e/
+├── deploy/                      # Cấu hình hạ tầng & script vận hành, chia theo từng máy
+│   ├── vm1-monitoring/          # [Miền 1 — VM1] compose.yaml, prometheus/, alertmanager/, grafana/, blackbox/
+│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, nginx/, backup/, chaos/ (cpu-load, disktest, mem-load)
+│   ├── ec2-cloud/               # [Miền 3 — EC2] compose.yaml, Caddyfile, cloudwatch-exporter.yml, deadman.service
+│   ├── dc-sim/                  # [Mô phỏng] compose.yaml (--profile sim), snmp/snmp.yml, state/
+│   └── inventories/             # inventory.example.yml, inventory.sim.example.yml
+├── src/                         # Toàn bộ mã nguồn Python, tách biệt theo từng thành phần
+│   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
+│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py & tests/
+│   ├── dcsim/                   # Bộ mô phỏng DC (SNMP/Redfish, simctl) + redfish_exporter.py & tests/ (MÔ PHỎNG)
+│   └── tools/                   # Công cụ CLI: render_targets.py, eval_benchmark.py, backup_restore_bench.py, http_load.py
+├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark)
+├── docs/                        # Tài liệu kiến trúc, ADR, alerts, setup, rollout-cutover, evaluation, designs/ & e2e/
+└── README.md
 ```
 
 ---
@@ -106,32 +93,32 @@ git clone https://github.com/HuynhHa17/Moni-Prototype.git
 cd Moni-Prototype
 
 cp .env.example .env
-cp inventory.example.yml inventory.yml
+cp deploy/inventories/inventory.example.yml inventory.yml
 ```
 
 Điền IP máy `VM2` và mật khẩu Grafana/PostgreSQL vào `.env` và `inventory.yml`, sau đó sinh danh sách target:
 
 ```bash
-python3 scripts/render_targets.py --inventory-file inventory.yml
+python3 src/tools/render_targets.py --inventory-file inventory.yml
 ```
 
-*(Vẫn tương thích ngược với chế độ `.env`: `python3 scripts/render_targets.py --env-file .env`.)*
+*(Vẫn tương thích ngược với chế độ `.env`: `python3 src/tools/render_targets.py --env-file .env`.)*
 
 ### 2. Khởi chạy stack `VM2` (Workload) và `VM1` (Monitoring)
 
 ```bash
 # Trên VM2 (Workload)
-docker compose --env-file .env -f workload/compose.yaml up -d
+docker compose --env-file .env -f deploy/vm2-workload/compose.yaml up -d
 
 # Trên VM1 (Monitoring)
-docker compose --env-file .env -f monitoring/compose.yaml up -d
+docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d
 ```
 
 ### 3. Kiểm tra sức khỏe & truy vấn lịch sử sự cố
 
 ```bash
 # Kiểm tra sẵn sàng Webhook & kết nối PostgreSQL 16
-docker compose -f monitoring/compose.yaml exec webhook \
+docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
 ```
 
@@ -146,10 +133,10 @@ Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành ph�
 
 ```bash
 # Gây lỗi trên VM2
-docker compose -f workload/compose.yaml stop nginx
+docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx
 
 # Khôi phục trên VM2
-docker compose -f workload/compose.yaml start nginx
+docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx
 ```
 Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` mới trong PostgreSQL và tự chuyển `resolved` kèm thời lượng khi bật lại.
 
@@ -160,7 +147,7 @@ Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` m�
 
 ```bash
 # Gây tải trên VM2 (worker = nproc, tự dừng sau 240 giây, ghi log ~/cpu-load.log)
-bash workload/scripts/cpu-load.sh -d 240
+bash deploy/vm2-workload/chaos/cpu-load.sh -d 240
 ```
 Xác minh trung bình 2 phút vượt 85% liên tục 3 phút bắn `HostHighCpu`, đồng thời các gai tải ngắn 30 giây không gây báo giả.
 
@@ -171,11 +158,11 @@ Xác minh trung bình 2 phút vượt 85% liên tục 3 phút bắn `HostHighCpu
 
 ```bash
 # Chạy trên phân vùng loopback 256 MiB riêng biệt tại VM2 (không chạm đĩa gốc /)
-sudo bash workload/scripts/disktest.sh setup
-sudo bash workload/scripts/disktest.sh fill 95
+sudo bash deploy/vm2-workload/chaos/disktest.sh setup
+sudo bash deploy/vm2-workload/chaos/disktest.sh fill 95
 
 # Dọn sạch và xác minh tự động resolved
-sudo bash workload/scripts/disktest.sh clean
+sudo bash deploy/vm2-workload/chaos/disktest.sh clean
 ```
 
 </details>
@@ -184,20 +171,20 @@ sudo bash workload/scripts/disktest.sh clean
 <summary><strong>Bộ kiểm chứng tự động (Unit Tests · promtool · amtool)</strong></summary>
 
 ```bash
-# Python unit tests (inventory, topology/DAG, alert runbooks, dashboard, Engine, deadman, dc-sim)
+# Python unit tests (cấp repo + từng thành phần trong src/)
 python3 -m unittest discover -s tests -v
-python3 -m unittest discover -s monitoring/webhook/tests -v
-python3 -m unittest discover -s deadman/tests -v
-python3 -m unittest discover -s workload/dc-sim/tests -v
+python3 -m unittest discover -s src/engine/tests -v
+python3 -m unittest discover -s src/agents/tests -v
+python3 -m unittest discover -s src/dcsim/tests -v
 
 # Kiểm thử cú pháp và kịch bản PromQL bằng promtool
 docker run --rm --entrypoint sh \
-  -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+  -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/prometheus:ro" \
   prom/prometheus:v3.5.0 -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
 
 # Kiểm tra cú pháp cấu hình Alertmanager
 docker run --rm --entrypoint amtool \
-  -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+  -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
   prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
 ```
 

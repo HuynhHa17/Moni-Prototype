@@ -9,7 +9,7 @@ import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DASHBOARD = ROOT / "monitoring/grafana/dashboards/host.json"
+DASHBOARD = ROOT / "deploy/vm1-monitoring/grafana/dashboards/host.json"
 
 
 class HostDashboardTests(unittest.TestCase):
@@ -142,7 +142,7 @@ class HostDashboardTests(unittest.TestCase):
 
 class ServiceDashboardTests(unittest.TestCase):
     def setUp(self):
-        path = ROOT / "monitoring/grafana/dashboards/service.json"
+        path = ROOT / "deploy/vm1-monitoring/grafana/dashboards/service.json"
         self.dashboard = json.loads(path.read_text(encoding="utf-8"))
         self.panels = {panel["id"]: panel for panel in self.dashboard["panels"]}
         self.content = [p for p in self.dashboard["panels"] if p["type"] != "row"]
@@ -208,7 +208,7 @@ class ContainerDashboardTests(unittest.TestCase):
     """DSH-14: only hosts with cAdvisor, and a clear text for a host without it."""
 
     def setUp(self):
-        path = ROOT / "monitoring/grafana/dashboards/container.json"
+        path = ROOT / "deploy/vm1-monitoring/grafana/dashboards/container.json"
         self.dashboard = json.loads(path.read_text(encoding="utf-8"))
         self.panels = {panel["id"]: panel for panel in self.dashboard["panels"]}
 
@@ -235,7 +235,7 @@ class AllDashboardsSuiteTests(unittest.TestCase):
     EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service", "moni-dc"}
 
     def setUp(self):
-        dash_dir = ROOT / "monitoring/grafana/dashboards"
+        dash_dir = ROOT / "deploy/vm1-monitoring/grafana/dashboards"
         self.dashboards = {
             name: json.loads((dash_dir / name).read_text(encoding="utf-8"))
             for name in self.FILES
@@ -296,9 +296,9 @@ class AllDashboardsSuiteTests(unittest.TestCase):
 
 
 
-INCIDENTS = ROOT / "monitoring/grafana/dashboards/incidents.json"
-SEED = ROOT / "monitoring/webhook/tests/fixtures/seed_incidents.sql"
-SCHEMA_PG = ROOT / "monitoring/webhook/sql/schema_pg.sql"
+INCIDENTS = ROOT / "deploy/vm1-monitoring/grafana/dashboards/incidents.json"
+SEED = ROOT / "src/engine/tests/fixtures/seed_incidents.sql"
+SCHEMA_PG = ROOT / "src/engine/sql/schema_pg.sql"
 
 
 def sql_targets(dashboard):
@@ -337,7 +337,7 @@ class IncidentsDashboardTests(unittest.TestCase):
         self.assertEqual(self.dashboard["templating"]["list"][0]["datasource"]["uid"], "postgres-history")
         urls = [link["url"] for link in self.dashboard["links"]]
         self.assertTrue(any("/d/moni-overview/" in u for u in urls))
-        overview = json.loads((ROOT / "monitoring/grafana/dashboards/overview.json").read_text(encoding="utf-8"))
+        overview = json.loads((ROOT / "deploy/vm1-monitoring/grafana/dashboards/overview.json").read_text(encoding="utf-8"))
         self.assertTrue(any("/d/moni-incidents/" in link["url"] for link in overview["links"]))
 
     def test_incident_table_has_every_column_and_the_four_levels(self):

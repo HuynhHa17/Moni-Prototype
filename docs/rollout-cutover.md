@@ -28,8 +28,8 @@ Trên `VM2`, đặt `WORKLOAD_APP_BIND_IP=<IP_LAN_HOẶC_TAILSCALE_CỦA_VM2>` t
 ```bash
 cd ~/Moni-Prototype
 git pull origin main
-sudo docker compose --env-file .env -f workload/compose.yaml pull
-sudo docker compose --env-file .env -f workload/compose.yaml up -d --remove-orphans
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml pull
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml up -d --remove-orphans
 ```
 
 ### Bước 3 — Cập nhật `EC2` (Cloud Edge Service)
@@ -37,19 +37,19 @@ Trên `EC2`, đặt `CLOUD_TAILSCALE_IP=<IP_TAILSCALE_CỦA_EC2>` trong `.env`, 
 ```bash
 cd ~/Moni-Prototype
 git pull origin main
-sudo docker compose --env-file .env -f cloud/compose.yaml pull
-sudo docker compose --env-file .env -f cloud/compose.yaml up -d --remove-orphans
-# Cập nhật /etc/caddy/Caddyfile theo mẫu cloud/Caddyfile (chỉ proxy cổng 9898 và /ping 9097)
+sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml pull
+sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml up -d --remove-orphans
+# Cập nhật /etc/caddy/Caddyfile theo mẫu deploy/ec2-cloud/Caddyfile (chỉ proxy cổng 9898 và /ping 9097)
 sudo systemctl reload caddy
 ```
 
 ### Bước 4 — Cập nhật `VM1` (Monitoring, DAG & Traffic Generator)
-Trên `VM1`, cập nhật `inventory.yml` theo cấu trúc mới của `inventory.example.yml` (gồm 4 probe tách biệt trên `VM2` và nhánh `cloud-workload`), đặt `TRAFFIC_TARGETS` trong `.env`, biên dịch lại targets + `dag.json` và khởi động lại stack giám sát:
+Trên `VM1`, cập nhật `inventory.yml` theo cấu trúc mới của `deploy/inventories/inventory.example.yml` (gồm 4 probe tách biệt trên `VM2` và nhánh `cloud-workload`), đặt `TRAFFIC_TARGETS` trong `.env`, biên dịch lại targets + `dag.json` và khởi động lại stack giám sát:
 ```bash
 cd ~/Moni-Prototype
 git pull origin main
-python3 scripts/render_targets.py --inventory-file inventory.yml
-sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build \
+python3 src/tools/render_targets.py --inventory-file inventory.yml
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --build \
   --force-recreate prometheus alertmanager webhook traffic-gen
 ```
 
@@ -66,7 +66,7 @@ curl -fsS https://<CLOUD_DOMAIN>/readyz
 curl -fsS http://<VM2_IP>:9100/metrics | grep moni_pg_backup_last_status
 
 # 4. Kiểm tra sức khỏe Engine và phiên bản DAG trên VM1
-sudo docker compose --env-file .env -f monitoring/compose.yaml logs --tail=15 webhook traffic-gen
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml logs --tail=15 webhook traffic-gen
 ```
 
 ---
@@ -76,21 +76,21 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml logs --tail=15 we
 Khi phát hiện lỗi ở phiên bản mới, thực hiện quay lui theo **chiều ngược lại** mà không xóa bất kỳ Docker volume nào (`postgres-data`, `prometheus-data`, `workload-pg-data`, `workload-pg-backups`):
 
 1. **Quay lui phiên bản Image ứng dụng (nếu lỗi do bản cập nhật `items-api`):**
-   - Sửa tag và `@sha256:...` của `items-api` trong `workload/compose.yaml` và `cloud/compose.yaml` về bản ổn định trước đó, chạy lại `docker compose up -d` trên `VM2` và `EC2`.
+   - Sửa tag và `@sha256:...` của `items-api` trong `deploy/vm2-workload/compose.yaml` và `deploy/ec2-cloud/compose.yaml` về bản ổn định trước đó, chạy lại `docker compose up -d` trên `VM2` và `EC2`.
 2. **Quay lui cấu hình Giám sát / Luật / DAG trên `Moni-Prototype`:**
    ```bash
    git revert --no-edit <COMMIT_SHA>
    # Trên VM1:
-   python3 scripts/render_targets.py --inventory-file inventory.yml
-   sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build \
+   python3 src/tools/render_targets.py --inventory-file inventory.yml
+   sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --build \
      --force-recreate prometheus alertmanager webhook
    ```
 3. **Khôi phục CSDL từ bản sao lưu `pg_dump` (nếu dữ liệu ứng dụng bị hỏng):**
    ```bash
    # Liệt kê bản backup mới nhất trong volume workload-pg-backups trên VM2
-   sudo docker compose --env-file .env -f workload/compose.yaml exec -T pg-backup \
+   sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T pg-backup \
      sh -c 'ls -1t /backups/*.dump | head -n 1'
    # Khôi phục nguyên tử bằng pg_restore --clean --if-exists
-   sudo docker compose --env-file .env -f workload/compose.yaml exec -T pg-backup \
+   sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T pg-backup \
      sh -c 'pg_restore -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists "$(ls -1t /backups/*.dump | head -n 1)"'
    ```
