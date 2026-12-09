@@ -1,6 +1,6 @@
 {
   "uid": "moni-incidents",
-  "title": "Moni · Sự cố gốc & Vùng ảnh hưởng",
+  "title": "02 · Sự cố gốc & Vùng ảnh hưởng",
   "description": "Các sự cố Correlation Engine đã gom (gốc, 4 lớp vùng ảnh hưởng, trạng thái chốt), đọc thẳng từ PostgreSQL (DSH-12).",
   "tags": [
     "moni",
@@ -9,32 +9,60 @@
   ],
   "schemaVersion": 39,
   "version": 1,
-  "editable": false,
+  "editable": true,
   "timezone": "browser",
-  "refresh": "30s",
+  "refresh": "15s",
   "time": {
     "from": "now-24h",
     "to": "now"
   },
   "links": [
     {
-      "title": "Tổng quan",
+      "title": "01 · Tổng quan",
       "type": "link",
       "url": "/d/moni-overview/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Host",
+      "title": "02 · Sự cố",
+      "type": "link",
+      "url": "/d/moni-incidents/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "03 · Cloud & Hybrid",
+      "type": "link",
+      "url": "/d/moni-cloud/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "04 · Dịch vụ & SLO",
+      "type": "link",
+      "url": "/d/moni-service/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Máy chủ",
       "type": "link",
       "url": "/d/moni-vm2/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Service",
+      "title": "06 · Container",
       "type": "link",
-      "url": "/d/moni-service/?${__url_time_range}",
+      "url": "/d/moni-container/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "07 · DC (Mô phỏng)",
+      "type": "link",
+      "url": "/d/moni-dc/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     }
@@ -49,8 +77,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "postgres-history"
         },
-        "definition": "SELECT id AS __value, '#' || id || ' ' || root_cause || ' (' || status || ')' AS __text FROM incidents ORDER BY (status = 'open') DESC, id DESC LIMIT 200",
-        "query": "SELECT id AS __value, '#' || id || ' ' || root_cause || ' (' || status || ')' AS __text FROM incidents ORDER BY (status = 'open') DESC, id DESC LIMIT 200",
+        "definition": "SELECT id AS __value, id || ' · ' || root_cause || ' (' || status || ')' AS __text FROM incidents ORDER BY (status = 'open') DESC, id DESC LIMIT 200",
+        "query": "SELECT id AS __value, id || ' · ' || root_cause || ' (' || status || ')' AS __text FROM incidents ORDER BY (status = 'open') DESC, id DESC LIMIT 200",
         "refresh": 2,
         "sort": 0,
         "multi": false,
@@ -164,7 +192,7 @@
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
@@ -226,7 +254,7 @@
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
@@ -288,7 +316,7 @@
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
@@ -358,7 +386,7 @@
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
@@ -432,6 +460,10 @@
               {
                 "id": "noValue",
                 "value": "chưa chốt"
+              },
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           },
@@ -444,6 +476,10 @@
               {
                 "id": "noValue",
                 "value": "chưa chốt"
+              },
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           },
@@ -455,7 +491,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 70
+                "value": 76
               },
               {
                 "id": "links",
@@ -503,7 +539,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 95
+                "value": 105
               }
             ]
           },
@@ -547,7 +583,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 85
+                "value": 95
               },
               {
                 "id": "noValue",
@@ -586,6 +622,10 @@
               {
                 "id": "noValue",
                 "value": "—"
+              },
+              {
+                "id": "custom.width",
+                "value": 95
               }
             ]
           },
@@ -607,6 +647,14 @@
                 "value": {
                   "type": "color-text"
                 }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 165
               }
             ]
           },
@@ -628,6 +676,14 @@
                 "value": {
                   "type": "color-text"
                 }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 135
               }
             ]
           },
@@ -649,6 +705,14 @@
                 "value": {
                   "type": "color-text"
                 }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 135
               }
             ]
           },
@@ -670,6 +734,66 @@
                 "value": {
                   "type": "color-text"
                 }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gốc"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "t0"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 155
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Đóng lúc"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 155
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "dag_version"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           }
@@ -725,8 +849,8 @@
       "gridPos": {
         "x": 0,
         "y": 16,
-        "w": 9,
-        "h": 8
+        "w": 8,
+        "h": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -799,6 +923,18 @@
                 "value": 80
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
           }
         ]
       },
@@ -836,10 +972,10 @@
         "uid": "postgres-history"
       },
       "gridPos": {
-        "x": 9,
+        "x": 8,
         "y": 16,
-        "w": 15,
-        "h": 8
+        "w": 16,
+        "h": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -865,12 +1001,12 @@
                     "type": "value",
                     "options": {
                       "root": {
-                        "text": "root",
+                        "text": "GỐC",
                         "color": "red",
                         "index": 0
                       },
                       "symptom": {
-                        "text": "symptom",
+                        "text": "TRIỆU CHỨNG",
                         "color": "blue",
                         "index": 1
                       }
@@ -887,7 +1023,73 @@
               },
               {
                 "id": "custom.width",
-                "value": 85
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cảnh báo"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 195
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Đối tượng"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "moni_state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Loại tín hiệu"
+              },
+              {
+                "id": "custom.width",
+                "value": 115
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "down": {
+                        "text": "Sập (down)",
+                        "color": "red"
+                      },
+                      "anomaly": {
+                        "text": "Bất thường",
+                        "color": "orange"
+                      },
+                      "unknown": {
+                        "text": "Mù quan sát",
+                        "color": "gray"
+                      },
+                      "buffering": {
+                        "text": "Dự phòng",
+                        "color": "yellow"
+                      }
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -904,12 +1106,12 @@
                     "type": "value",
                     "options": {
                       "firing": {
-                        "text": "firing",
+                        "text": "ĐANG NỔ",
                         "color": "red",
                         "index": 0
                       },
                       "resolved": {
-                        "text": "resolved",
+                        "text": "ĐÃ ĐÓNG",
                         "color": "green",
                         "index": 1
                       }
@@ -926,7 +1128,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 90
+                "value": 95
               }
             ]
           },
@@ -938,7 +1140,7 @@
             "properties": [
               {
                 "id": "noValue",
-                "value": "đang firing"
+                "value": "Đang nổ"
               }
             ]
           },
@@ -951,6 +1153,22 @@
               {
                 "id": "noValue",
                 "value": "—"
+              },
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gắn vào sự cố"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
               }
             ]
           }

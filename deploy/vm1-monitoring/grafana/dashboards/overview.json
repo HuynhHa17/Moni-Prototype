@@ -1,7 +1,7 @@
 {
   "uid": "moni-overview",
-  "title": "Moni · Tổng quan Hạ tầng & Cảnh báo",
-  "description": "Trạng thái chung của toàn bộ các host trong lab. Bấm vào tên host hoặc chỉ số trong bảng để mở trang chi tiết tương ứng.",
+  "title": "01 · Tổng quan Hạ tầng Hybrid & Cảnh báo",
+  "description": "Bức tranh toàn cảnh On-Prem + Cloud AWS EC2 + Kết nối VPN Hybrid. Bấm tên host hoặc ô kết nối Cloud để đi sâu vào từng miền.",
   "tags": [
     "moni",
     "overview"
@@ -16,42 +16,49 @@
   },
   "links": [
     {
-      "title": "Tổng quan",
+      "title": "01 · Tổng quan",
       "type": "link",
       "url": "/d/moni-overview/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Host",
-      "type": "link",
-      "url": "/d/moni-vm2/?var-host=${host}&${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "Container",
-      "type": "link",
-      "url": "/d/moni-container/?var-host=${host}&${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "Service",
-      "type": "link",
-      "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "Sự cố",
+      "title": "02 · Sự cố",
       "type": "link",
       "url": "/d/moni-incidents/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "DC (Mô phỏng)",
+      "title": "03 · Cloud & Hybrid",
+      "type": "link",
+      "url": "/d/moni-cloud/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "04 · Dịch vụ & SLO",
+      "type": "link",
+      "url": "/d/moni-service/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Máy chủ",
+      "type": "link",
+      "url": "/d/moni-vm2/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "06 · Container",
+      "type": "link",
+      "url": "/d/moni-container/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "07 · DC (Mô phỏng)",
       "type": "link",
       "url": "/d/moni-dc/?${__url_time_range}",
       "keepTime": true,
@@ -61,7 +68,7 @@
   "panels": [
     {
       "id": 1,
-      "title": "Host",
+      "title": "Tổng số Máy chủ",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -71,7 +78,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -108,7 +115,7 @@
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -130,17 +137,17 @@
     },
     {
       "id": 2,
-      "title": "Cảnh báo firing",
+      "title": "Cảnh báo đang nổ",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Tổng số cảnh báo đang ở trạng thái firing.",
+      "description": "Tổng số cảnh báo thực tế đang firing (đã loại trừ nhịp tim nội bộ Watchdog).",
       "gridPos": {
-        "x": 6,
+        "x": 4,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -194,7 +201,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(ALERTS{alertstate=\"firing\"}) or on() vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"}) or on() vector(0)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -202,8 +209,87 @@
       ]
     },
     {
+      "id": 5,
+      "title": "Kết nối Cloud & VPN",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Tổng hợp hầm VPN Tailscale (ICMP tới EC2) và cổng HTTPS Công cộng Caddy. Bấm để mở trang Cloud & Hybrid.",
+      "gridPos": {
+        "x": 9,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "Mở 03 · Cloud & Hybrid",
+          "url": "/d/moni-cloud/?${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "SỰ CỐ HYBRID",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "VPN + HTTPS TỐT",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(probe_success{job=~\"icmp|http\",host=\"cloud-workload\"} and on(job, instance) (up{job=~\"icmp|http\",host=\"cloud-workload\"} == 1)) or on() vector(-1)",
+          "legendFormat": "hybrid",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
       "id": 3,
-      "title": "Target mất scrape",
+      "title": "Target mất thu thập",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -211,9 +297,9 @@
       },
       "description": "Số target hiện có up = 0.",
       "gridPos": {
-        "x": 12,
+        "x": 14,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -276,17 +362,17 @@
     },
     {
       "id": 4,
-      "title": "Alertmanager · Webhook",
+      "title": "Lõi Engine · Alertmanager",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Trạng thái scrape của Alertmanager và Webhook trên VM1.",
+      "description": "Trạng thái sẵn sàng của Correlation Engine (kèm kết nối CSDL) và Alertmanager trên VM1.",
       "gridPos": {
-        "x": 18,
+        "x": 19,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -339,7 +425,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(up{job=~\"alertmanager|webhook\"}) or on() vector(-1)",
+          "expr": "(min(up{job=~\"alertmanager|webhook\"}) * min(moni_engine_ready{job=\"webhook\"})) or on() vector(-1)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -358,7 +444,7 @@
       "gridPos": {
         "x": 0,
         "y": 4,
-        "w": 16,
+        "w": 15,
         "h": 9
       },
       "fieldConfig": {
@@ -373,19 +459,27 @@
             },
             "properties": [
               {
+                "id": "custom.width",
+                "value": 145
+              },
+              {
                 "id": "links",
                 "value": [
                   {
-                    "title": "Xem Host",
+                    "title": "Xem Máy chủ",
                     "url": "/d/moni-vm2/?var-host=${__value.raw}&${__url_time_range}"
                   },
                   {
-                    "title": "Xem Container",
-                    "url": "/d/moni-container/?var-host=${__value.raw}&${__url_time_range}"
+                    "title": "Xem Dịch vụ",
+                    "url": "/d/moni-service/?var-host=${__value.raw}&${__url_time_range}"
                   },
                   {
-                    "title": "Xem Service",
-                    "url": "/d/moni-service/?var-host=${__value.raw}&${__url_time_range}"
+                    "title": "Xem Cloud & Hybrid",
+                    "url": "/d/moni-cloud/?${__url_time_range}"
+                  },
+                  {
+                    "title": "Xem Container",
+                    "url": "/d/moni-container/?${__url_time_range}"
                   }
                 ]
               }
@@ -394,7 +488,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "^(CPU|RAM|Disk).*"
+              "options": "^(CPU|RAM|Disk)$"
             },
             "properties": [
               {
@@ -406,10 +500,14 @@
                 "value": 1
               },
               {
+                "id": "custom.width",
+                "value": 85
+              },
+              {
                 "id": "links",
                 "value": [
                   {
-                    "title": "Xem Host",
+                    "title": "Xem Máy chủ",
                     "url": "/d/moni-vm2/?var-host=${__data.fields.Host}&${__url_time_range}"
                   }
                 ]
@@ -423,6 +521,10 @@
             },
             "properties": [
               {
+                "id": "custom.width",
+                "value": 125
+              },
+              {
                 "id": "custom.cellOptions",
                 "value": {
                   "type": "color-background"
@@ -434,6 +536,10 @@
                   {
                     "type": "value",
                     "options": {
+                      "-2": {
+                        "text": "Không chạy Web",
+                        "color": "dark-blue"
+                      },
                       "-1": {
                         "text": "CHƯA XÁC ĐỊNH",
                         "color": "gray"
@@ -464,7 +570,7 @@
                 "id": "links",
                 "value": [
                   {
-                    "title": "Xem Service",
+                    "title": "Xem Dịch vụ",
                     "url": "/d/moni-service/?var-host=${__data.fields.Host}&${__url_time_range}"
                   }
                 ]
@@ -498,10 +604,18 @@
                 "value": 2
               },
               {
+                "id": "custom.width",
+                "value": 90
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
                 "id": "links",
                 "value": [
                   {
-                    "title": "Xem Service",
+                    "title": "Xem Dịch vụ",
                     "url": "/d/moni-service/?var-host=${__data.fields.Host}&${__url_time_range}"
                   }
                 ]
@@ -511,7 +625,8 @@
         ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -529,7 +644,7 @@
               "host": "Host",
               "Value #B": "CPU",
               "Value #C": "RAM",
-              "Value #D": "Disk đầy nhất",
+              "Value #D": "Disk",
               "Value #E": "HTTP",
               "Value #F": "Lỗi 5xx"
             }
@@ -567,7 +682,7 @@
         },
         {
           "refId": "E",
-          "expr": "min by(host) (probe_success{job=\"http\"} and on(job, instance, host) (up{job=\"http\"} == 1))",
+          "expr": "min by(host) (probe_success{job=\"http\"} and on(job, instance, host) (up{job=\"http\"} == 1)) or ((max by(host) (moni:target_expected{job=\"http\"}) * 0 - 1)) or (max by(host) (0 * (moni:target_expected or up)) - 2)",
           "format": "table",
           "instant": true,
           "range": false
@@ -589,11 +704,11 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Series ALERTS từ Prometheus. pending = đang chờ đủ thời gian for; firing = đã gửi sang Alertmanager.",
+      "description": "Các cảnh báo thực tế đang firing trong Prometheus (đã ẩn nhịp tim nội bộ Watchdog).",
       "gridPos": {
-        "x": 16,
+        "x": 15,
         "y": 4,
-        "w": 8,
+        "w": 9,
         "h": 9
       },
       "fieldConfig": {
@@ -672,7 +787,8 @@
         ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -696,7 +812,11 @@
               "team": true,
               "module": true,
               "target_id": true,
-              "container_label_com_docker_compose_project": true
+              "container_label_com_docker_compose_project": true,
+              "moni_state": true,
+              "path": true,
+              "node": true,
+              "alertstate": true
             },
             "renameByName": {
               "alertname": "Cảnh báo",
@@ -712,7 +832,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{alertstate=\"firing\"}",
+          "expr": "ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"}",
           "format": "table",
           "instant": true,
           "range": false
@@ -745,7 +865,7 @@
         "x": 0,
         "y": 14,
         "w": 14,
-        "h": 8
+        "h": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -804,11 +924,47 @@
                 ]
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dịch vụ"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "—"
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "empty",
+                      "result": {
+                        "text": "—"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -861,7 +1017,7 @@
         "x": 14,
         "y": 14,
         "w": 10,
-        "h": 8
+        "h": 9
       },
       "fieldConfig": {
         "defaults": {
