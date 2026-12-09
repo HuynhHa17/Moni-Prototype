@@ -25,7 +25,7 @@
 **Moni-Prototype** là nền tảng giám sát hạ tầng đa lớp (máy chủ Linux, container, Cloud AWS EC2 và trung tâm dữ liệu mô phỏng) kết hợp tương quan sự cố chuẩn SRE, xây dựng theo đề tài **`N4.7 – Xây dựng hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu`**.  
 Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng được theo dõi (`VM2` On-Prem, `AWS EC2` Cloud, `DC mô phỏng`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bộ **7 Dashboard Grafana (`01` → `07`)**, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`, kiểm tra đường dẫn & rò rỉ dữ liệu).
 
-> **Đối chiếu đề bài `N4.7`:** Xem bảng ánh xạ đầy đủ mục tiêu, công nghệ gợi ý vs. thành phần nhóm tự phát triển (kèm lý do kỹ thuật) và nguồn dữ liệu thực nghiệm + **NAB** tại **[docs/n47-alignment.md](docs/n47-alignment.md)**.
+> **Runbook xử lý cảnh báo:** Danh mục đầy đủ toàn bộ cảnh báo và quy trình kiểm tra/xử lý từng loại nằm tại **[docs/alerts.md](docs/alerts.md)**.
 
 ---
 
@@ -49,8 +49,6 @@ Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đ
 ---
 
 ## Chiến lược cảnh báo nhiều tầng
-
-Kiến trúc chi tiết, phân vai công cụ và lý do phân tách miền lỗi nằm ở [docs/architecture.md](docs/architecture.md), quyết định kiến trúc tại [docs/architecture-decision.md](docs/architecture-decision.md) và đặc tả thuật toán tương quan tại [docs/designs/correlation-design-v12.md](docs/designs/correlation-design-v12.md).
 
 Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng dẫn xử lý tương ứng tại [docs/alerts.md](docs/alerts.md):
 
@@ -78,12 +76,12 @@ Moni-Prototype/
 │   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
 │   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py & tests/
 │   ├── dcsim/                   # Bộ mô phỏng DC (SNMP/Redfish, simctl) + redfish_exporter.py & tests/ (MÔ PHỎNG)
-│   └── tools/                   # Công cụ CLI: render_targets.py, eval_benchmark.py, backup_restore_bench.py, http_load.py
+│   └── tools/                   # Công cụ CLI: render_targets.py, extract_baseline.py, eval_benchmark.py, backup_restore_bench.py
 ├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark, hygiene)
-├── docs/                        # Tài liệu kiến trúc, ADR, alerts, setup, rollout-cutover, evaluation, n47-alignment
-├── evidence/                    # Thư mục lưu CSV thực nghiệm & ảnh thẻ Telegram đã che thông tin nhạy cảm
+├── docs/                        # Runbook xử lý cảnh báo (alerts.md) và tài nguyên hình ảnh (assets/)
+├── evidence/                    # Thư mục lưu CSV thực nghiệm (baseline.md, eval_live.csv, restore_rto.csv) & ảnh thẻ Telegram
 ├── bootstrap.sh                 # Công cụ kiểm tra preflight (CHANGE_ME, bind IP, secret) & dựng idempotent theo máy
-├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 15 kịch bản lỗi
+├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 17 kịch bản lỗi
 └── README.md
 ```
 

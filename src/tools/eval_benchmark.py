@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -100,13 +101,13 @@ SCENARIOS: dict[str, ScenarioSpec] = {
     ),
     "slo_5xx_burn": ScenarioSpec(
         name="slo_5xx_burn",
-        driver="POST /admin/fault (error_rate=0.25, t0=app_fault_active)",
-        theoretical_limit_s=135.0,
+        driver="POST /admin/fault (error_rate=0.25, ttl_s=600, t0=app_fault_active)",
+        theoretical_limit_s=360.0,
         expected_roots=("anomaly:items-api",),
         raw_alerts_count=1,
-        simulated_detect_s=124.0,
+        simulated_detect_s=240.0,
         simulated_resolve_s=65.0,
-        description="Error budget fast burn triggered via isolated /admin/fault endpoint",
+        description="Error budget fast burn (rate5m & rate1h > 1.44% for 2m) via /admin/fault",
     ),
     "disk_almost_full": ScenarioSpec(
         name="disk_almost_full",
@@ -120,13 +121,43 @@ SCENARIOS: dict[str, ScenarioSpec] = {
     ),
     "host_high_cpu": ScenarioSpec(
         name="host_high_cpu",
-        driver="deploy/vm2-workload/chaos/cpu-load.sh",
-        theoretical_limit_s=195.0,
+        driver="deploy/vm2-workload/chaos/cpu-load.sh -d 360",
+        theoretical_limit_s=315.0,
         expected_roots=("anomaly:workload-vm2",),
         raw_alerts_count=1,
-        simulated_detect_s=184.0,
+        simulated_detect_s=285.0,
         simulated_resolve_s=35.0,
-        description="Host CPU above 85% hysteresis threshold for 3m",
+        description="Host CPU above 85% hysteresis threshold (rate[2m] + for: 3m, 6m load)",
+    ),
+    "cpu_usage_anomaly": ScenarioSpec(
+        name="cpu_usage_anomaly",
+        driver="demo.sh cpu-anomaly (cpu-load.sh -p 50 -d 1200)",
+        theoretical_limit_s=960.0,
+        expected_roots=("anomaly:workload-vm2",),
+        raw_alerts_count=1,
+        simulated_detect_s=870.0,
+        simulated_resolve_s=60.0,
+        description="Moderate ~55% CPU (< 85% static) triggers 6h z-score CpuUsageAnomaly (~14-15m)",
+    ),
+    "http_latency_anomaly": ScenarioSpec(
+        name="http_latency_anomaly",
+        driver="demo.sh latency-high (latency_ms=650, ttl_s=900 refreshed every 10m)",
+        theoretical_limit_s=960.0,
+        expected_roots=("anomaly:items-api",),
+        raw_alerts_count=1,
+        simulated_detect_s=885.0,
+        simulated_resolve_s=60.0,
+        description="Sustained p95 latency jump triggers 6h z-score HttpLatencyAnomaly (~14-15m)",
+    ),
+    "http_traffic_anomaly": ScenarioSpec(
+        name="http_traffic_anomaly",
+        driver="demo.sh traffic-drop (stop traffic-gen for ~20m)",
+        theoretical_limit_s=960.0,
+        expected_roots=("anomaly:items-api",),
+        raw_alerts_count=1,
+        simulated_detect_s=875.0,
+        simulated_resolve_s=60.0,
+        description="Traffic drop >50% below 6h baseline triggers HttpTrafficAnomaly (~14-15m)",
     ),
     "vpn_tunnel_cut": ScenarioSpec(
         name="vpn_tunnel_cut",
@@ -282,6 +313,18 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
     elif spec.name == "host_high_cpu":
         pairs = [
             ("HostHighCpu", "cpu", {"host": "workload-vm2", "job": "node"}, "warning", "anomaly"),
+        ]
+    elif spec.name == "cpu_usage_anomaly":
+        pairs = [
+            ("CpuUsageAnomaly", "cpu-anom", {"host": "workload-vm2", "job": "node"}, "warning", "anomaly"),
+        ]
+    elif spec.name == "http_latency_anomaly":
+        pairs = [
+            ("HttpLatencyAnomaly", "lat-anom", {"host": "workload-vm2", "service": "items-api", "job": "items-api"}, "warning", "anomaly"),
+        ]
+    elif spec.name == "http_traffic_anomaly":
+        pairs = [
+            ("HttpTrafficAnomaly", "trf-anom", {"host": "workload-vm2", "service": "items-api", "job": "items-api"}, "warning", "anomaly"),
         ]
     elif spec.name == "vpn_tunnel_cut":
         pairs = [
@@ -491,6 +534,11 @@ def _invoke_demo_sh(scenario: str, action: str, args, *, dry_run: bool = False) 
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
+def _live_wait_timeout_s(spec: ScenarioSpec) -> float:
+    """Allow at least +60s slack for short rules and +15% slack (e.g. 18.4m) for 15m anomaly rules."""
+    return spec.theoretical_limit_s + max(60.0, round(spec.theoretical_limit_s * 0.15, 1))
+
+
 def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
     """Execute one real end-to-end fault/recovery cycle in the 3-VM lab via demo.sh."""
     alert_map = {
@@ -501,6 +549,9 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
         "slo_5xx_burn": "ServiceSloFastBurn",
         "disk_almost_full": "FilesystemAlmostFull",
         "host_high_cpu": "HostHighCpu",
+        "cpu_usage_anomaly": "CpuUsageAnomaly",
+        "http_latency_anomaly": "HttpLatencyAnomaly",
+        "http_traffic_anomaly": "HttpTrafficAnomaly",
         "vpn_tunnel_cut": "VpnTunnelDown",
         "vpn_cut_with_cloud_down": "VpnTunnelDown",
         "dc_2n_blackout": "MainsPowerLost",
@@ -508,8 +559,8 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
     target_alert = alert_map[spec.name]
     if spec.name == "vm2_host_outage":
         raise ValueError("Live automated toggle unsupported for vm2_host_outage (power off VM2 manually)")
-    if spec.name == "slo_5xx_burn" and not args.fault_token:
-        raise ValueError("--fault-token is required for live slo_5xx_burn")
+    if spec.name in ("slo_5xx_burn", "http_latency_anomaly") and not args.fault_token:
+        raise ValueError(f"--fault-token is required for live {spec.name}")
 
     def cleanup():
         _invoke_demo_sh(spec.name, "stop", args)
@@ -518,11 +569,13 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
     _invoke_demo_sh(spec.name, "start", args)
     if spec.name == "slo_5xx_burn":
         t0 = _wait_prom_metric(args.prom_url, 'app_fault_active{type="error_rate"}', 1.0, 45.0)
+    elif spec.name == "http_latency_anomaly":
+        t0 = _wait_prom_metric(args.prom_url, 'app_fault_active{type="latency"}', 1.0, 45.0)
 
     detected = 0
     t_alert = t0
     try:
-        t_alert = _wait_alert_firing(args.prom_url, target_alert, spec.theoretical_limit_s + 60.0)
+        t_alert = _wait_alert_firing(args.prom_url, target_alert, _live_wait_timeout_s(spec))
         detected = 1
     except TimeoutError:
         detected = 0

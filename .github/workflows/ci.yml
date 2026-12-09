@@ -89,7 +89,7 @@ jobs:
           bash bootstrap.sh --role vm1 --dry-run --env-file .runtime/ci.env --inventory .runtime/ci.inventory.yml
           bash bootstrap.sh --role vm2 --dry-run --env-file .runtime/ci.env
           # Verify demo.sh --dry-run across all scenario groups
-          for sc in preflight status reset cpu-high disk-full nginx-down app-down db-down exporter-down slo-5xx latency-high vpn-cut vpn-and-cloud-down caddy-down engine-down engine-db-down dc-ups-single dc-blackout; do
+          for sc in preflight status reset cpu-high cpu-anomaly disk-full nginx-down app-down db-down exporter-down slo-5xx latency-high traffic-drop vpn-cut vpn-and-cloud-down caddy-down engine-down engine-db-down dc-ups-single dc-blackout; do
             if [ "$sc" = "preflight" ] || [ "$sc" = "status" ] || [ "$sc" = "reset" ]; then
               bash demo.sh --dry-run "$sc"
             else

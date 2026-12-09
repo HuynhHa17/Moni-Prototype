@@ -1,7 +1,7 @@
 import csv
-import csv
 import importlib.util
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -54,7 +54,39 @@ class EvalBenchmarkTests(unittest.TestCase):
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), len(selected) * 20)
             self.assertIn("db_outage", md_text)
+            self.assertIn("cpu_usage_anomaly", md_text)
+            self.assertIn("http_latency_anomaly", md_text)
+            self.assertIn("http_traffic_anomaly", md_text)
             self.assertIn("vpn_cut_with_cloud_down", md_text)
+
+    def test_cpu_and_anomaly_windows_match_rule_persistence_and_demo_sh(self):
+        # HostHighCpu requires rate[2m] > 85% + for: 3m (~5m), so limit & live wait must exceed 300s
+        cpu_spec = eval_bench.SCENARIOS["host_high_cpu"]
+        self.assertGreaterEqual(cpu_spec.theoretical_limit_s, 300.0)
+        self.assertGreater(eval_bench._live_wait_timeout_s(cpu_spec), 360.0)
+
+        # 6h z-score anomaly rules have 5m avg + for: 10m (~14-15m), so limit >= 900s and live wait > 1000s
+        for anom_key in ("cpu_usage_anomaly", "http_latency_anomaly", "http_traffic_anomaly"):
+            spec = eval_bench.SCENARIOS[anom_key]
+            self.assertGreaterEqual(spec.theoretical_limit_s, 900.0)
+            self.assertGreater(eval_bench._live_wait_timeout_s(spec), 1000.0)
+
+        # Verify demo.sh implements every live scenario alias, ttl_s=900 refresh loop, 6m CPU, 20m anomaly, and [ETA]
+        demo_sh = (ROOT / "demo.sh").read_text(encoding="utf-8")
+        for pattern in (
+            r"cpu-high\|host_high_cpu",
+            r"cpu-load\.sh -d 360",
+            r"cpu-anomaly\|cpu_usage_anomaly",
+            r"cpu-load\.sh -p 50 -d 1200",
+            r"latency-high\|http_latency_anomaly",
+            r'"latency_ms": 650, "ttl_s": 900',
+            r"sleep 600",
+            r"traffic-drop\|http_traffic_anomaly",
+            r"stop traffic-gen",
+            r"start traffic-gen",
+            r"print_eta ",
+        ):
+            self.assertRegex(demo_sh, re.compile(pattern), f"Missing pattern {pattern!r} in demo.sh")
 
     def test_backup_restore_dry_run_records_rto_and_parity(self):
         with tempfile.TemporaryDirectory() as tmp:

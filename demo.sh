@@ -14,6 +14,9 @@ PROM_URL="${PROM_URL:-http://127.0.0.1:9090}"
 ADMIN_URL="${ADMIN_URL:-http://127.0.0.1:9999}"
 ENV_FILE=".env"
 
+LATENCY_PID_FILE="${ROOT_DIR}/.runtime/demo-latency-high.pid"
+TRAFFIC_PID_FILE="${ROOT_DIR}/.runtime/demo-traffic-drop.pid"
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -32,14 +35,16 @@ Options:
   -h, --help             Show this help message
 
 Scenarios (aliases in parentheses):
-  cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2
+  cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2 for 6 minutes (~4.5-5m to fire)
+  cpu-anomaly         (cpu_usage_anomaly)        Moderate CPU ~55-60% (< 85% static) for 20 minutes (~14-15m to fire)
   disk-full           (disk_almost_full)         Fill isolated 256 MiB loopback /mnt/moni-disktest to 95%
   nginx-down          (nginx_outage)             Stop Nginx reverse proxy container on VM2
   app-down            (items_api_outage)         Stop items-api container on VM2
   db-down             (db_outage)                Stop PostgreSQL container on VM2 (/livez=200, /readyz=503)
   exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
-  slo-5xx             (slo_5xx_burn)             Inject 25% HTTP 500 error rate via /admin/fault
-  latency-high                                   Inject 650ms HTTP latency via /admin/fault
+  slo-5xx             (slo_5xx_burn)             Inject 25% HTTP 500 error rate (ttl_s=600) via /admin/fault
+  latency-high        (http_latency_anomaly)     Inject 650ms latency (ttl_s=900, refreshed every 10m in background)
+  traffic-drop        (http_traffic_anomaly)     Stop traffic-gen on VM1 for ~20 minutes (~14-15m to fire)
   vpn-cut             (vpn_tunnel_cut)           Bring Tailscale tunnel down on VM1 (public HTTPS stays 200)
   vpn-and-cloud-down  (vpn_cut_with_cloud_down)  Stop Cloud items-api on EC2 + cut Tailscale on VM1
   caddy-down                                     Stop public Caddy reverse proxy on EC2
@@ -103,6 +108,32 @@ fi
 
 FAULT_TOKEN="${WORKLOAD_FAULT_TOKEN:-${FAULT_TOKEN:-}}"
 
+print_eta() {
+  printf '[ETA] %s\n' "$1"
+}
+
+stop_pidfile() {
+  local pidfile="$1"
+  local label="${2:-background loop}"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][LOCAL] Stop %s (%s) if running\n' "$label" "$pidfile"
+    return 0
+  fi
+  if [[ -f "$pidfile" ]]; then
+    local pid
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+    fi
+    rm -f "$pidfile"
+  fi
+}
+
 run_local() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[DRY-RUN][LOCAL] %s\n' "$*"
@@ -143,7 +174,7 @@ post_fault() {
     printf '[DRY-RUN][HTTP POST %s/admin/fault] %s\n' "${ADMIN_URL%/}" "$payload"
     return 0
   fi
-  if [[ -z "$FAULT_TOKEN" ]]; then
+  if [[ -z "$FAULT_TOKEN" && -z "$VM2_SSH" ]]; then
     echo "[ERROR] WORKLOAD_FAULT_TOKEN is required for /admin/fault injection." >&2
     exit 1
   fi
@@ -151,6 +182,10 @@ post_fault() {
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" \
       "cd ~/Moni-Prototype && source .env && curl -fsS -X POST '${ADMIN_URL%/}/admin/fault' -H \"Authorization: Bearer \${WORKLOAD_FAULT_TOKEN}\" -H 'Content-Type: application/json' -d '$payload' && echo"
   else
+    if [[ -z "$FAULT_TOKEN" ]]; then
+      echo "[ERROR] WORKLOAD_FAULT_TOKEN is required for /admin/fault injection." >&2
+      exit 1
+    fi
     curl -fsS -X POST "${ADMIN_URL%/}/admin/fault" \
       -H "Authorization: Bearer ${FAULT_TOKEN}" \
       -H "Content-Type: application/json" \
@@ -170,6 +205,51 @@ clear_fault() {
     curl -fsS -X DELETE "${ADMIN_URL%/}/admin/fault" \
       -H "Authorization: Bearer ${FAULT_TOKEN}" >/dev/null || true
   fi
+}
+
+start_latency_refresh_loop() {
+  local payload='{"latency_ms": 650, "ttl_s": 900}'
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][LOCAL] Start background refresh loop (every 600s -> POST %s/admin/fault ttl_s=900, pidfile=%s)\n' "${ADMIN_URL%/}" "$LATENCY_PID_FILE"
+    return 0
+  fi
+  mkdir -p "$(dirname "$LATENCY_PID_FILE")"
+  (
+    sleep_pid=""
+    trap 'if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2>/dev/null || true; fi; exit 0' INT TERM
+    while true; do
+      sleep 600 &
+      sleep_pid="$!"
+      wait "$sleep_pid" || exit 0
+      sleep_pid=""
+      post_fault "$payload" >/dev/null 2>&1 || true
+    done
+  ) >/dev/null 2>&1 </dev/null &
+  local bg_pid="$!"
+  echo "$bg_pid" > "$LATENCY_PID_FILE"
+  printf '[INFO] latency-high refresh loop running in background (PID %s, refreshes ttl_s=900 every 10m).\n' "$bg_pid"
+}
+
+start_traffic_auto_resume_timer() {
+  local hold_s=1200
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][LOCAL] Start %ss auto-resume timer for traffic-gen (pidfile=%s)\n' "$hold_s" "$TRAFFIC_PID_FILE"
+    return 0
+  fi
+  mkdir -p "$(dirname "$TRAFFIC_PID_FILE")"
+  (
+    sleep_pid=""
+    trap 'if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2>/dev/null || true; fi; exit 0' INT TERM
+    sleep "$hold_s" &
+    sleep_pid="$!"
+    wait "$sleep_pid" || exit 0
+    sleep_pid=""
+    sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml start traffic-gen >/dev/null 2>&1 || true
+    rm -f "$TRAFFIC_PID_FILE"
+  ) >/dev/null 2>&1 </dev/null &
+  local bg_pid="$!"
+  echo "$bg_pid" > "$TRAFFIC_PID_FILE"
+  printf '[INFO] traffic-gen auto-resume timer set for 20 minutes (PID %s; call '\''./demo.sh traffic-drop stop'\'' to restore earlier).\n' "$bg_pid"
 }
 
 do_preflight() {
@@ -229,8 +309,10 @@ PY
 
 do_reset() {
   echo "Resetting all fault injections and restoring normal lab state..."
+  stop_pidfile "$LATENCY_PID_FILE" "latency-high refresh loop"
+  stop_pidfile "$TRAFFIC_PID_FILE" "traffic-drop auto-resume timer"
   clear_fault || true
-  run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true"
+  run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
   run_vm2 "cd ~/Moni-Prototype && if [ -d /mnt/moni-disktest ]; then sudo bash deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
   run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres items-api nginx cadvisor node-exporter postgres-exporter pg-backup >/dev/null 2>&1 || true"
   run_vm2 "cd ~/Moni-Prototype && if [ -f deploy/dc-sim/state/state.json ]; then python3 src/dcsim/simctl normal || true; fi"
@@ -238,7 +320,7 @@ do_reset() {
     run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start items-api >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
   fi
   run_local "if command -v tailscale >/dev/null 2>&1; then sudo tailscale up >/dev/null 2>&1 || true; fi"
-  run_local "if [ -f deploy/vm1-monitoring/compose.yaml ]; then sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres webhook alertmanager prometheus >/dev/null 2>&1 || true; fi"
+  run_local "if [ -f deploy/vm1-monitoring/compose.yaml ]; then sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres webhook alertmanager prometheus traffic-gen >/dev/null 2>&1 || true; fi"
   echo "Reset complete."
 }
 
@@ -265,15 +347,26 @@ fi
 case "$CMD" in
   cpu-high|host_high_cpu)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -d 240 >/dev/null 2>&1 &"
+      run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -d 360 >/dev/null 2>&1 &"
+      print_eta "HostHighCpu dự kiến bật sau khoảng 4.5–5 phút (cửa sổ rate[2m] vượt 85% + for: 3m; tải CPU 100% duy trì 6 phút)."
     else
-      run_vm2 "pkill -f cpu-load.sh || true"
+      run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
+    fi
+    ;;
+
+  cpu-anomaly|cpu_usage_anomaly)
+    if [[ "$ACTION" == "start" ]]; then
+      run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -p 50 -d 1200 >/dev/null 2>&1 &"
+      print_eta "CpuUsageAnomaly dự kiến bật sau khoảng 14–15 phút (tải vừa ~55–60% giữ HostHighCpu >85% im lặng trong khi z-score báo; duy trì 20 phút; cần >= 3 giờ dữ liệu nền)."
+    else
+      run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
     fi
     ;;
 
   disk-full|disk_almost_full)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh setup && sudo bash deploy/vm2-workload/chaos/disktest.sh fill 95"
+      print_eta "FilesystemAlmostFull dự kiến bật sau khoảng 2–2.5 phút (for: 2m trên loopback /mnt/moni-disktest)."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh clean"
     fi
@@ -282,6 +375,7 @@ case "$CMD" in
   nginx-down|nginx_outage)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx"
+      print_eta "ServiceHttpDown & ContainerDown (gốc: moni-nginx) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx"
     fi
@@ -290,6 +384,7 @@ case "$CMD" in
   app-down|items_api_outage)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop items-api"
+      print_eta "ServiceHttpDown & ContainerDown (gốc: items-api, ảnh hưởng: moni-nginx) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start items-api"
     fi
@@ -298,6 +393,7 @@ case "$CMD" in
   db-down|db_outage)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop postgres"
+      print_eta "WorkloadDatabaseDown & ServiceHttpDown (gốc: workload-db, ảnh hưởng: items-api, moni-nginx) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres"
     fi
@@ -306,6 +402,7 @@ case "$CMD" in
   exporter-down)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop cadvisor"
+      print_eta "ExporterDown (trạng thái UNKNOWN, không báo DOWN giả) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start cadvisor"
     fi
@@ -313,23 +410,41 @@ case "$CMD" in
 
   slo-5xx|slo_5xx_burn)
     if [[ "$ACTION" == "start" ]]; then
-      post_fault '{"error_rate": 0.25, "ttl_s": 300}'
+      post_fault '{"error_rate": 0.25, "ttl_s": 600}'
+      print_eta "ServiceSloFastBurn dự kiến bật sau khoảng 2.5–5.5 phút (cửa sổ rate5m & rate1h vượt 1.44% + for: 2m; lỗi giữ ttl_s=600)."
     else
       clear_fault
     fi
     ;;
 
-  latency-high)
+  latency-high|http_latency_anomaly)
     if [[ "$ACTION" == "start" ]]; then
-      post_fault '{"latency_ms": 650, "ttl_s": 300}'
+      stop_pidfile "$LATENCY_PID_FILE" "latency-high refresh loop"
+      post_fault '{"latency_ms": 650, "ttl_s": 900}'
+      start_latency_refresh_loop
+      print_eta "HttpLatencyAnomaly dự kiến bật sau khoảng 14–15 phút (rate5m + avg5m + for: 10m; tự gửi lại ttl_s=900 mỗi 10 phút tới khi gọi 'latency-high stop'; cần >= 3 giờ dữ liệu nền)."
     else
+      stop_pidfile "$LATENCY_PID_FILE" "latency-high refresh loop"
       clear_fault
+    fi
+    ;;
+
+  traffic-drop|http_traffic_anomaly)
+    if [[ "$ACTION" == "start" ]]; then
+      stop_pidfile "$TRAFFIC_PID_FILE" "traffic-drop auto-resume timer"
+      run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml stop traffic-gen"
+      start_traffic_auto_resume_timer
+      print_eta "HttpTrafficAnomaly dự kiến bật sau khoảng 14–15 phút (rate5m + avg5m sụt >50% + for: 10m; dừng traffic-gen khoảng 20 phút; cần >= 3 giờ dữ liệu nền)."
+    else
+      stop_pidfile "$TRAFFIC_PID_FILE" "traffic-drop auto-resume timer"
+      run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start traffic-gen"
     fi
     ;;
 
   vpn-cut|vpn_tunnel_cut)
     if [[ "$ACTION" == "start" ]]; then
       run_local "sudo tailscale down"
+      print_eta "VpnTunnelDown (gốc: vpn-tunnel, nhánh Tailscale sang UNKNOWN) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_local "sudo tailscale up"
     fi
@@ -339,6 +454,7 @@ case "$CMD" in
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop items-api"
       run_local "sudo tailscale down"
+      print_eta "VpnTunnelDown + ServiceHttpDown public (2 gốc: vpn-tunnel & cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_local "sudo tailscale up"
       run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start items-api"
@@ -348,6 +464,7 @@ case "$CMD" in
   caddy-down)
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "sudo systemctl stop caddy"
+      print_eta "ServiceHttpDown (path=public trên cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_ec2 "sudo systemctl start caddy"
     fi
@@ -356,6 +473,7 @@ case "$CMD" in
   engine-down)
     if [[ "$ACTION" == "start" ]]; then
       run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml stop webhook"
+      print_eta "EngineDown (đi thẳng Telegram qua Alertmanager) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start webhook"
     fi
@@ -364,6 +482,7 @@ case "$CMD" in
   engine-db-down)
     if [[ "$ACTION" == "start" ]]; then
       run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml stop postgres"
+      print_eta "EngineFailOpenRelay (khi có cảnh báo khác đang nổ và moni_engine_ready=0) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres"
     fi
@@ -372,6 +491,7 @@ case "$CMD" in
   dc-ups-single)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl on-battery ups-a --runtime 900"
+      print_eta "UpsOnBattery (vùng AT_RISK kèm dự báo TTL pin, mô phỏng) dự kiến bật sau khoảng 45–60 giây (for: 30s)."
     else
       run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl normal"
     fi
@@ -380,6 +500,7 @@ case "$CMD" in
   dc-blackout|dc_2n_blackout)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl blackout"
+      print_eta "MainsPowerLost (gốc: mains, sập nguồn kép 2N mô phỏng) dự kiến bật sau khoảng 60–150 giây (for: 30s–1m)."
     else
       run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl normal"
     fi

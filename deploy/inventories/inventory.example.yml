@@ -1,6 +1,6 @@
 # Copy to inventory.yml at the repository root (gitignored) and fill in lab IPs.
 # Never commit real lab IPs, tokens or passwords to Git.
-# Reference: ADR-04.1 (docs/architecture-decision.md).
+# Compiled by src/tools/render_targets.py into file_sd targets and .runtime/dag.json.
 
 environment: lab
 
@@ -82,8 +82,7 @@ hosts:
         target_id: http-cloud-workload-public-readyz
 
 
-# Dependency topology for the Correlation Engine (spec v12, section 5.1;
-# docs/designs/correlation-design-v12.md).
+# Dependency topology for the Correlation Engine (compiled to .runtime/dag.json):
 #
 #   gate: ALL (default) | ANY | K_OF_N (needs k)
 #   depends_on: operational parents (provider -> consumer), counted by the gate
