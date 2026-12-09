@@ -62,3 +62,63 @@ tests:
         alertname: VpnTunnelDown
         exp_alerts: []
 
+  - name: High CPU steal on Cloud node fires CloudCpuStealHigh as anomaly
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{cpu="0",mode="steal",host="cloud-workload",path="tailscale",environment="lab"}'
+        values: '0+3x40'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CloudCpuStealHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              host: cloud-workload
+              environment: lab
+            exp_annotations:
+              summary: "CPU Steal trên máy Cloud cloud-workload vượt 10% (20.0%)"
+              description: "Hypervisor của nhà cung cấp Cloud đang giữ lại 20.0% thời gian CPU liên tục 3 phút (hết CPU Credit hoặc noisy neighbor). Ứng dụng trên Cloud có thể chậm dù tải bên trong OS thấp."
+              action: "Kiểm tra AWS CloudWatch CPUCreditBalance và mức tải nền trên cloud-workload; cân nhắc giảm tác vụ nền hoặc nâng cấu hình instance."
+              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+              runbook: "docs/alerts.md#cloudcpustealhigh"
+
+  - name: AWS CloudWatch StatusCheckFailed and low CPUCreditBalance fire with public_api path
+    interval: 15s
+    input_series:
+      - series: 'aws_ec2_status_check_failed_maximum{dimension_InstanceId="i-0123456789abcdef0",host="cloud-workload"}'
+        values: '1x28'
+      - series: 'aws_ec2_cpucredit_balance_minimum{dimension_InstanceId="i-0123456789abcdef0",host="cloud-workload"}'
+        values: '12x28'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CloudVmStatusCheckFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: down
+              path: public_api
+              dimension_InstanceId: i-0123456789abcdef0
+              host: cloud-workload
+            exp_annotations:
+              summary: "AWS CloudWatch báo StatusCheckFailed trên instance i-0123456789abcdef0"
+              description: "Kiểm tra hệ thống hoặc instance từ Control Plane AWS (path=public_api) thất bại liên tục 1 phút."
+              action: "Đăng nhập AWS EC2 Console (region ap-southeast-2) kiểm tra Instance/System Status Checks và reboot/khôi phục máy nếu cần."
+              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+              runbook: "docs/alerts.md#cloudvmstatuscheckfailed"
+      - eval_time: 6m
+        alertname: CloudCpuCreditsLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              path: public_api
+              dimension_InstanceId: i-0123456789abcdef0
+              host: cloud-workload
+            exp_annotations:
+              summary: "Quỹ CPU Credits trên AWS EC2 i-0123456789abcdef0 xuống thấp (12.0)"
+              description: "Số dư CPU Credit của dòng burstable t3/t4g dưới 20 liên tục 5 phút; sắp bị giới hạn xung nhịp CPU về mức nền."
+              action: "Kiểm tra tiến trình tiêu thụ CPU trên EC2 và giảm tải không cần thiết."
+              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+              runbook: "docs/alerts.md#cloudcpucreditslow"
+

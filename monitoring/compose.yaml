@@ -172,6 +172,22 @@ services:
     mem_limit: 64m
     cpus: "0.25"
 
+  # Optional AWS CloudWatch Control Plane exporter (CLD, --profile cloudwatch).
+  cloudwatch-exporter:
+    image: prom/cloudwatch-exporter:v0.16.0
+    profiles: ["cloudwatch"]
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.25"
+    environment:
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
+      AWS_REGION: "${AWS_REGION:-ap-southeast-2}"
+    volumes:
+      - ../cloud/cloudwatch-exporter.yml:/config/config.yml:ro
+    command:
+      - /config/config.yml
+
 volumes:
   prometheus-data:
   grafana-data:

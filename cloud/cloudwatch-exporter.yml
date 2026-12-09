@@ -1,0 +1,18 @@
+# Optional AWS CloudWatch Exporter config (monitoring/compose.yaml --profile cloudwatch).
+# Collects EC2 Control Plane metrics over public HTTPS (path=public_api).
+region: ap-southeast-2
+period_seconds: 60
+range_seconds: 300
+metrics:
+  - aws_namespace: AWS/EC2
+    aws_metric_name: StatusCheckFailed
+    aws_dimensions: [InstanceId]
+    aws_statistics: [Maximum]
+  - aws_namespace: AWS/EC2
+    aws_metric_name: CPUUtilization
+    aws_dimensions: [InstanceId]
+    aws_statistics: [Average]
+  - aws_namespace: AWS/EC2
+    aws_metric_name: CPUCreditBalance
+    aws_dimensions: [InstanceId]
+    aws_statistics: [Minimum]

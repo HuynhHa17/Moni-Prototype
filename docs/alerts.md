@@ -559,3 +559,21 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** kết nối Tailscale giữa `VM2` và `EC2`, `pg_stat_replication` trên primary `VM2`, và tải CPU/I/O của `EC2`.
 - **Không kết luận:** replica đã chết — nó vẫn đọc được dữ liệu cũ hơn tối đa vài chục giây.
 - **Hết cảnh báo:** khi độ trễ đồng bộ WAL giảm xuống dưới `30s`.
+
+## CloudCpuStealHigh
+
+- **Quan sát:** tỷ lệ `CPU steal` của máy Cloud (`mode="steal"`, `path="tailscale"`) vượt `10%` liên tục 3 phút (`moni_state: anomaly`).
+- **Kiểm tra đầu tiên:** `CPUCreditBalance` trên AWS CloudWatch và mức tải nền trên EC2.
+- **Hết cảnh báo:** khi `CPU steal` giảm xuống dưới `10%`.
+
+## CloudVmStatusCheckFailed
+
+- **Quan sát:** `aws_ec2_status_check_failed_maximum > 0` từ CloudWatch Exporter (`path="public_api"`) liên tục 1 phút.
+- **Kiểm tra đầu tiên:** trạng thái Instance/System Status Checks trong AWS EC2 Console (`ap-southeast-2`).
+- **Hết cảnh báo:** khi AWS báo status check đạt (`0`).
+
+## CloudCpuCreditsLow
+
+- **Quan sát:** `aws_ec2_cpucredit_balance_minimum < 20` liên tục 5 phút (`moni_state: anomaly`).
+- **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t3.micro` hoặc cân nhắc nâng loại instance.
+- **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
