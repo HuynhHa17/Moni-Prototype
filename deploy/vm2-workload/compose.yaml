@@ -95,7 +95,7 @@ services:
       - workload-textfile:/textfile
 
   items-api:
-    image: ghcr.io/huynhha17/items-api:v1.0.0@sha256:3cdfe5a1e4830a299892f62243aa13f27a3026c58bce631b93bc78253c74f174
+    image: ghcr.io/huynhha17/items-api:v1.0.1@sha256:d971db41fe779c2898b24e04b9d698684a14a23af1694fbecd84b38779e5d853
     restart: unless-stopped
     mem_limit: 96m
     cpus: "0.5"
