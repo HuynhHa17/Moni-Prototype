@@ -125,7 +125,7 @@ class EngineStateLabelTests(unittest.TestCase):
                "UpsOutputLost", "PduNoOutput", "ServerPowerOff", "MainsPowerLost",
                "ServerNetworkLinkDown"}
     LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing",
-                        "SwitchUnreachable"}
+                        "SwitchUnreachable", "ExternalDeadmanDown"}
     BUFFERING = {"UpsOnBattery", "UpsBatteryLow"}
     ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",

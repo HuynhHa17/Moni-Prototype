@@ -464,18 +464,26 @@ class Notifier:
 
     def publish(self, conn, incident_id, text: str, severity: str = "warning",
                 resolved: bool = False,
-                kind: str = "incident") -> str:
+                kind: str = "incident",
+                deferred_sends: list | None = None) -> str:
         """Bring the incident's card in line with ``text``.
 
-        * no card yet: send a new one at once;
+        * no card yet: send a new one at once (or append to ``deferred_sends``);
         * card exists, same hash: nothing to do;
         * card exists, new text: queue a coalesced edit.
 
-        Returns what happened: sent, queued or unchanged.
+        Returns what happened: sent, deferred, queued or unchanged.
         """
         severity = (severity or "warning").lower()
         card = self.card(conn, incident_id)
         if card is None:
+            if deferred_sends is not None:
+                for idx, entry in enumerate(deferred_sends):
+                    if entry[0] == "new" and entry[1] == incident_id:
+                        deferred_sends[idx] = ("new", incident_id, text, severity, None)
+                        return "deferred"
+                deferred_sends.append(("new", incident_id, text, severity, None))
+                return "deferred"
             message_id = self.telegram.send(self.chat_id, text)
             self.sent += 1
             card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity)
@@ -489,9 +497,12 @@ class Notifier:
             # A closed incident never rings: its card is only being edited to RESOLVED.
             if severity == "critical" and not resolved:
                 noun = "Bất thường" if kind == "anomaly" else "Sự cố"
-                self.telegram.send(self.chat_id, f"‼️ {noun} #{incident_id} tăng lên CRITICAL",
-                                   reply_to=card.message_id)
-                self.replies += 1
+                reply_text = f"‼️ {noun} #{incident_id} tăng lên CRITICAL"
+                if deferred_sends is not None:
+                    deferred_sends.append(("reply", incident_id, reply_text, severity, card.message_id))
+                else:
+                    self.telegram.send(self.chat_id, reply_text, reply_to=card.message_id)
+                    self.replies += 1
             card.severity = severity
             severity_changed = True
 
@@ -513,6 +524,35 @@ class Notifier:
                 pending.due = min(now + self.quiet, pending.first + self.max_wait)
         self._persist_pending(conn, incident_id, card, pending)
         return "queued"
+
+    def deliver_deferred(self, sends: list, conn_factory, metrics=None) -> None:
+        """Execute deferred Telegram sendMessage/reply calls outside Engine._lock."""
+        if not sends:
+            return
+        sent_cards = []
+        for kind, incident_id, text, severity, reply_to in sends:
+            try:
+                if kind == "new":
+                    message_id = self.telegram.send(self.chat_id, text)
+                    self.sent += 1
+                    card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity, persisted=False)
+                    with self._lock:
+                        self.cards[incident_id] = card
+                    sent_cards.append((incident_id, card))
+                else:
+                    self.telegram.send(self.chat_id, text, reply_to=reply_to)
+                    self.replies += 1
+            except TelegramError as exc:
+                if metrics is not None:
+                    metrics.inc_telegram_error()
+                log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s", incident_id, exc)
+        if sent_cards:
+            conn = conn_factory()
+            try:
+                for incident_id, card in sent_cards:
+                    self._persist(conn, incident_id, card)
+            finally:
+                conn.close()
 
     def _edit_now(self, card: Card, text: str) -> None:
         self.telegram.edit(self.chat_id, card.message_id, text)

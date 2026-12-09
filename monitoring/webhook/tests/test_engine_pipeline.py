@@ -1594,6 +1594,49 @@ class CloudVpnPipelineTests(unittest.TestCase):
         self.assertEqual(open_[0]["blast_radius"]["unknown"], ["cloud-workload"])
 
 
+class ReadinessAndLockTests(unittest.TestCase):
+    """PR 1 (FIX): moni_engine_ready flips to 0 on DB errors and Telegram runs outside Engine._lock."""
+
+    def test_ready_metric_drops_to_zero_on_db_error_and_recovers(self):
+        rig = Rig(self)
+        self.assertIn("moni_engine_ready 1", rig.metrics.render())
+        with mock.patch.object(rig.engine, "connect", side_effect=db_down):
+            _, code = rig.send(alert("HostDown", "fp-db", at(30), host="dc01-srv01"))
+        self.assertEqual(code, 500)
+        self.assertIn("moni_engine_ready 0", rig.metrics.render())
+
+        _, code = rig.send(alert("HostDown", "fp-db", at(30), host="dc01-srv01"))
+        self.assertEqual(code, 200)
+        self.assertIn("moni_engine_ready 1", rig.metrics.render())
+
+    def test_telegram_send_runs_outside_engine_lock(self):
+        import threading
+        rig = Rig(self)
+        can_acquire_from_other_thread = []
+        orig_send = rig.tg.send
+
+        def spy_send(*args, **kwargs):
+            acquired = []
+
+            def probe():
+                ok = rig.engine._lock.acquire(blocking=False)
+                if ok:
+                    rig.engine._lock.release()
+                acquired.append(ok)
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=2)
+            can_acquire_from_other_thread.extend(acquired)
+            return orig_send(*args, **kwargs)
+
+        rig.tg.send = spy_send
+        rig.send(alert("HostDown", "fp-lock", at(30), severity="warning", host="dc01-srv01"))
+        rig.clock.advance(5)
+        rig.send(alert("HostDown", "fp-lock-2", at(35), severity="critical", host="dc01-srv01"))
+        self.assertEqual(can_acquire_from_other_thread, [True, True])
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()

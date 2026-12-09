@@ -141,22 +141,35 @@ groups:
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginelagging"
 
-      # CLN-02: Fail-Open bằng Prometheus thay cho failopen.py + WAL.
-      # Khi Engine không được thu thập (up = 0 hoặc mất series), mọi alert đang
-      # firing được chuyển thẳng qua route telegram-direct. Không cần code Python.
+      # CLN-02 + FIX: Fail-Open bằng Prometheus thay cho failopen.py + WAL.
+      # Kích hoạt cả khi Engine ngừng scrape (up != 1) LẪN khi tiến trình còn
+      # sống nhưng mất kết nối PostgreSQL (moni_engine_ready == 0).
       - alert: EngineFailOpenRelay
         expr: |
           max without (alertstate) (
             label_replace(
-              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*"},
+              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*|ExternalDeadmanDown"},
               "relayed_alert", "$1", "alertname", "(.*)"
             )
           )
-          unless on () (up{job="webhook"} == 1)
+          unless on () (moni_engine_ready{job="webhook"} == 1 and up{job="webhook"} == 1)
         for: 1m
         annotations:
           summary: "[FAIL-OPEN] {{ $labels.relayed_alert }} ({{ $labels.host }})"
-          description: "Engine không hoạt động nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine chạy lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
-          action: "Xử lý cảnh báo gốc theo runbook của nó; song song khôi phục webhook (xem EngineDown)."
+          description: "Engine không hoạt động hoặc mất kết nối PostgreSQL nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine sẵn sàng trở lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
+          action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginefailopenrelay"
+
+      - alert: ExternalDeadmanDown
+        expr: up{job="deadman"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          moni_state: unknown
+        annotations:
+          summary: "Không liên lạc được trạm canh ngoài miền lỗi deadman trên EC2 ({{ $labels.instance }})"
+          description: "Prometheus trên VM1 không scrape được /healthz của tiến trình deadman ngoài miền lỗi liên tục 2 phút. Kênh báo động dự phòng khi VM1 sập hiện đang mất tác dụng."
+          action: "Kiểm tra dịch vụ moni-deadman và Caddy/Tailscale trên máy EC2; xác nhận VM1 vẫn còn định tuyến ra Internet/Tailscale."
+          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#externaldeadmandown"

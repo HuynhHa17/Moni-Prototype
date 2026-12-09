@@ -175,6 +175,14 @@ scrape_configs:
           - /etc/prometheus/targets/cloud*.json
         refresh_interval: 30s
 
+  # Giám sát 2 chiều tiến trình deadman ngoài miền lỗi (chỉ bật khi có targets/deadman*.json).
+  - job_name: deadman
+    metrics_path: /healthz
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/deadman*.json
+        refresh_interval: 30s
+
 rule_files:
   - /etc/prometheus/rules/*.yml
   - /etc/prometheus/targets/*.rules.yml

@@ -61,9 +61,10 @@ jobs:
           docker compose -f workload/compose.yaml config -q
           docker compose -f monitoring/compose.yaml --profile sim config -q
           docker compose -f workload/compose.yaml --profile sim config -q
-          # CLN-06: without --profile sim neither simulator nor redfish-exporter starts.
+          # CLN-06: without --profile sim neither simulator nor snmp/redfish exporters start.
           ! docker compose -f workload/compose.yaml config --services | grep -qx dc-sim
           ! docker compose -f monitoring/compose.yaml config --services | grep -qx redfish-exporter
+          ! docker compose -f monitoring/compose.yaml config --services | grep -qx snmp-exporter
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \
@@ -83,10 +84,17 @@ jobs:
           printf 'ci-placeholder-deadman-token\n' > monitoring/alertmanager/deadman_token
       - name: Validate Alertmanager config with amtool
         run: |
-          docker run --rm --entrypoint amtool \
+          docker run --rm --entrypoint /bin/sh \
             -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+            -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
+            -e AM_DEADMAN_URL=https://deadman.example.com/ \
             prom/alertmanager:v0.28.1 \
-            check-config /etc/alertmanager/alertmanager.yml
+            -c '
+              amtool check-config /etc/alertmanager/alertmanager.yml
+              sed "s/chat_id: -1000000000000\$/chat_id: ${AM_TELEGRAM_CHAT_ID:--1000000000000}/" /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
+              sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:\n      - url: ${AM_DEADMAN_URL%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token|" /tmp/alertmanager.yml
+              amtool check-config /tmp/alertmanager.yml
+            '
           docker run --rm --entrypoint /bin/sh \
             -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
             -e AM_TELEGRAM_CHAT_ID=-1001234567890 \

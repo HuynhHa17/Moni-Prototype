@@ -25,9 +25,9 @@ route:
       receiver: engine
       group_wait: 0s
       repeat_interval: 1m
-    # Bypass: alerts about the Engine itself must not depend on the Engine.
+    # Bypass: alerts about the Engine or Alertmanager delivery itself must not depend on the Engine.
     - matchers:
-        - alertname=~"EngineDown|EngineLagging"
+        - alertname=~"EngineDown|EngineLagging|AlertmanagerNotificationFailed"
       receiver: telegram-direct
       group_wait: 0s
       repeat_interval: 5m
@@ -65,8 +65,9 @@ receivers:
 
   # Dead man's switch (CLN-03): Watchdog pings deadman/ on EC2 every minute,
   # outside VM1's failure domain; deadman tells Telegram when the pings stop.
-  # Kept as the last receiver with no webhook_configs in Git so a lab without
-  # DEADMAN_URL drops Watchdog quietly (zero failed notifications). When
-  # DEADMAN_URL is set in .env on VM1, monitoring/compose.yaml appends the
-  # Bearer-authenticated webhook_configs into /tmp/alertmanager.yml at start.
+  # Kept empty in Git so a lab without DEADMAN_URL drops Watchdog quietly
+  # (zero failed notifications). When DEADMAN_URL is set in .env on VM1,
+  # monitoring/compose.yaml replaces the marker below via sed into
+  # /tmp/alertmanager.yml and validates with amtool before starting.
   - name: deadman
+    # __DEADMAN_WEBHOOK__
