@@ -6,7 +6,7 @@ import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("http_load", ROOT / "scripts/http_load.py")
+spec = importlib.util.spec_from_file_location("http_load", ROOT / "src/tools/http_load.py")
 load = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(load)
 

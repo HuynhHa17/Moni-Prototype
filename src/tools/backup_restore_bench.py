@@ -130,7 +130,7 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("dry-run", "live"), default="dry-run")
-    parser.add_argument("--compose-file", type=Path, default=Path("workload/compose.yaml"))
+    parser.add_argument("--compose-file", type=Path, default=Path("deploy/vm2-workload/compose.yaml"))
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     parser.add_argument("--readyz-url", default="http://127.0.0.1:9898/readyz")
     parser.add_argument("--csv-out", type=Path, default=None)

@@ -6,8 +6,8 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-RULES = sorted((ROOT / "monitoring/prometheus/rules").glob("*.yml"))
-DASHBOARDS = sorted((ROOT / "monitoring/grafana/dashboards").glob("*.json"))
+RULES = sorted((ROOT / "deploy/vm1-monitoring/prometheus/rules").glob("*.yml"))
+DASHBOARDS = sorted((ROOT / "deploy/vm1-monitoring/grafana/dashboards").glob("*.json"))
 DASHBOARD_UIDS = {json.loads(p.read_text(encoding="utf-8"))["uid"] for p in DASHBOARDS}
 CATALOG = (ROOT / "docs/alerts.md").read_text(encoding="utf-8")
 REQUIRED = ("summary", "description", "action", "dashboard", "runbook")
@@ -160,12 +160,12 @@ class InventoryTopologyContractTests(unittest.TestCase):
     CLN-06: checked on the simulated inventory, a superset of the default one
     (the default one is checked by the same test for its own hosts below)."""
 
-    INVENTORY = "inventory.sim.example.yml"
+    INVENTORY = "deploy/inventories/inventory.sim.example.yml"
 
     @classmethod
     def setUpClass(cls):
-        cls.render = _load_module("moni_render_targets", ROOT / "scripts/render_targets.py")
-        cls.dagmod = _load_module("moni_webhook_dag", ROOT / "monitoring/webhook/core/dag.py")
+        cls.render = _load_module("moni_render_targets", ROOT / "src/tools/render_targets.py")
+        cls.dagmod = _load_module("moni_webhook_dag", ROOT / "src/engine/core/dag.py")
         cls.inventory = cls.render.read_inventory(ROOT / cls.INVENTORY)
         for host in cls.inventory.get("hosts", []):
             if host.get("address") == "CHANGE_ME":
@@ -209,7 +209,7 @@ class InventoryTopologyContractTests(unittest.TestCase):
 class DefaultInventoryTopologyContractTests(InventoryTopologyContractTests):
     """The default inventory (no simulated DC) is consistent on its own hosts."""
 
-    INVENTORY = "inventory.example.yml"
+    INVENTORY = "deploy/inventories/inventory.example.yml"
 
     def test_rule_node_labels_resolve_in_dag(self):
         self.skipTest("node=mains belongs to the simulated DC rules; checked on the sim inventory")

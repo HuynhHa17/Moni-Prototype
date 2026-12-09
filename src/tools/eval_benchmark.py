@@ -36,8 +36,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
-WEBHOOK_DIR = ROOT / "monitoring/webhook"
+ROOT = Path(__file__).resolve().parents[2]
+WEBHOOK_DIR = ROOT / "src/engine"
 
 
 def _ensure_webhook_imports() -> None:
@@ -110,7 +110,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
     ),
     "disk_almost_full": ScenarioSpec(
         name="disk_almost_full",
-        driver="workload/scripts/disktest.sh fill",
+        driver="deploy/vm2-workload/chaos/disktest.sh fill",
         theoretical_limit_s=135.0,
         expected_roots=("anomaly:workload-vm2",),
         raw_alerts_count=1,
@@ -120,7 +120,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
     ),
     "host_high_cpu": ScenarioSpec(
         name="host_high_cpu",
-        driver="workload/scripts/cpu-load.sh",
+        driver="deploy/vm2-workload/chaos/cpu-load.sh",
         theoretical_limit_s=195.0,
         expected_roots=("anomaly:workload-vm2",),
         raw_alerts_count=1,
@@ -150,7 +150,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
     ),
     "dc_2n_blackout": ScenarioSpec(
         name="dc_2n_blackout",
-        driver="workload/dc-sim/simctl blackout",
+        driver="src/dcsim/simctl blackout",
         theoretical_limit_s=150.0,
         expected_roots=("mains",),
         raw_alerts_count=6,  # MainsPowerLost, UpsOnBattery x2, PduNoOutput x2, ServerPowerOff
@@ -201,7 +201,7 @@ def _iso_from_epoch(ts: float) -> str:
 
 
 def _build_replay_topology(render_mod):
-    inv_text = (ROOT / "inventory.sim.example.yml").read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
+    inv_text = (ROOT / "deploy/inventories/inventory.sim.example.yml").read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "inventory.yml"
         p.write_text(inv_text, encoding="utf-8")
@@ -211,8 +211,9 @@ def _build_replay_topology(render_mod):
 
 
 def _load_render_targets():
-    spec = importlib.util.spec_from_file_location("render_targets", ROOT / "scripts/render_targets.py")
+    spec = importlib.util.spec_from_file_location("render_targets", ROOT / "src/tools/render_targets.py")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -491,11 +492,11 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
 
     def cleanup():
         if spec.name == "db_outage":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml start postgres")
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres")
         elif spec.name == "items_api_outage":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml start items-api")
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start items-api")
         elif spec.name == "nginx_outage":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml start nginx")
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx")
         elif spec.name == "slo_5xx_burn":
             _http_json(
                 f"{args.admin_url.rstrip('/')}/admin/fault",
@@ -503,27 +504,27 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
                 headers={"Authorization": f"Bearer {args.fault_token}"},
             )
         elif spec.name == "disk_almost_full":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo bash workload/scripts/disktest.sh clean")
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh clean")
         elif spec.name == "host_high_cpu":
             _ssh(vm2, "pkill -f cpu-load.sh || true")
         elif spec.name == "vpn_tunnel_cut":
             subprocess.run(["sudo", "tailscale", "up"], check=False)
         elif spec.name == "vpn_cut_with_cloud_down":
             subprocess.run(["sudo", "tailscale", "up"], check=False)
-            _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f cloud/compose.yaml start items-api")
+            _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start items-api")
         elif spec.name == "dc_2n_blackout":
-            _ssh(vm2, "cd ~/Moni-Prototype && workload/dc-sim/simctl normal")
+            _ssh(vm2, "cd ~/Moni-Prototype && src/dcsim/simctl normal")
 
     # Inject fault and record exact t0
     if spec.name == "db_outage":
         t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml stop postgres")
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop postgres")
     elif spec.name == "items_api_outage":
         t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml stop items-api")
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop items-api")
     elif spec.name == "nginx_outage":
         t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml stop nginx")
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx")
     elif spec.name == "slo_5xx_burn":
         if not args.fault_token:
             raise ValueError("--fault-token is required for live slo_5xx_burn")
@@ -536,20 +537,20 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
         t0 = _wait_prom_metric(args.prom_url, 'app_fault_active{type="error_rate"}', 1.0, 45.0)
     elif spec.name == "disk_almost_full":
         t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo bash workload/scripts/disktest.sh fill")
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh fill")
     elif spec.name == "host_high_cpu":
         t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && nohup bash workload/scripts/cpu-load.sh 210 >/dev/null 2>&1 &")
+        _ssh(vm2, "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh 210 >/dev/null 2>&1 &")
     elif spec.name == "vpn_tunnel_cut":
         t0 = time.time()
         subprocess.run(["sudo", "tailscale", "down"], check=True)
     elif spec.name == "vpn_cut_with_cloud_down":
         t0 = time.time()
-        _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f cloud/compose.yaml stop items-api")
+        _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop items-api")
         subprocess.run(["sudo", "tailscale", "down"], check=True)
     elif spec.name == "dc_2n_blackout":
         t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && workload/dc-sim/simctl blackout")
+        _ssh(vm2, "cd ~/Moni-Prototype && src/dcsim/simctl blackout")
     else:
         raise ValueError(f"Live automated toggle unsupported for {spec.name}")
 

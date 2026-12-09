@@ -1,6 +1,7 @@
-# Python
+# Python & test caches
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
 venv/
 
@@ -9,8 +10,9 @@ venv/
 .env.*
 !.env.example
 inventory.yml
-monitoring/alertmanager/telegram_bot_token
-monitoring/alertmanager/deadman_token
+deploy/inventories/inventory.yml
+deploy/vm1-monitoring/alertmanager/telegram_bot_token
+deploy/vm1-monitoring/alertmanager/deadman_token
 
 # Runtime data
 *.db

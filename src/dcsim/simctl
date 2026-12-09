@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE))
 
 from dcsim import state as st  # noqa: E402
 
-COMPOSE_FILE = Path(os.environ.get("DCSIM_COMPOSE_FILE", HERE.parent / "compose.yaml"))
+COMPOSE_FILE = Path(os.environ.get("DCSIM_COMPOSE_FILE", HERE.parents[1] / "deploy" / "vm2-workload" / "compose.yaml"))
 
 
 def compose(action: str, services: list[str]) -> None:

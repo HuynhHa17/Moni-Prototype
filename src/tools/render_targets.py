@@ -15,13 +15,13 @@ import re
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 INVENTORY_KEYS = {
     "WORKLOAD_IP", "WORKLOAD_HOST", "WORKLOAD_HTTP_PORT", "ENVIRONMENT",
     "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
 VALID_PROFILES = {"node", "http", "cadvisor", "items-api", "postgres", "icmp", "snmp", "redfish"}
-DAG_MODULE = ROOT / "monitoring/webhook/core/dag.py"
+DAG_MODULE = ROOT / "src/engine/core/dag.py"
 
 
 def _load_dag_module():

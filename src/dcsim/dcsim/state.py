@@ -57,7 +57,7 @@ OUTPUT_NONE, OUTPUT_NORMAL, OUTPUT_BATTERY = 2, 3, 5
 BATTERY_UNKNOWN, BATTERY_NORMAL, BATTERY_LOW, BATTERY_DEPLETED = 1, 2, 3, 4
 
 DEFAULT_PATH = Path(os.environ.get(
-    "DCSIM_STATE", Path(__file__).resolve().parents[1] / "state" / "state.json"))
+    "DCSIM_STATE", Path(__file__).resolve().parents[3] / "deploy" / "dc-sim" / "state" / "state.json"))
 
 
 def default_devices() -> dict:

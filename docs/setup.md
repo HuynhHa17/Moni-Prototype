@@ -8,10 +8,10 @@ Tạo file cấu hình cục bộ từ file mẫu (không ghi đè nếu đã c�
 
 ```bash
 test -f .env || cp .env.example .env
-test -f inventory.yml || cp inventory.example.yml inventory.yml
+test -f inventory.yml || cp deploy/inventories/inventory.example.yml inventory.yml
 ```
 
-Cả `.env` và `inventory.yml` đều đã nằm trong `.gitignore` — **tuyệt đối không commit IP thật hoặc mật khẩu lên Git**, không sửa `inventory.example.yml` để điền địa chỉ cá nhân.
+Cả `.env` và `inventory.yml` đều đã nằm trong `.gitignore` — **tuyệt đối không commit IP thật hoặc mật khẩu lên Git**, không sửa `deploy/inventories/inventory.example.yml` để điền địa chỉ cá nhân.
 
 1. **Trong `.env` (trên cả `VM1` và `VM2`):**
    - Điền `WORKLOAD_IP` (IP thực của `VM2`), `WORKLOAD_HOST=workload-vm2`, `WORKLOAD_HTTP_PORT=8080`, `WORKLOAD_CADVISOR_PORT=8081`.
@@ -27,7 +27,7 @@ Cả `.env` và `inventory.yml` đều đã nằm trong `.gitignore` — **tuy�
    - Thay `address: CHANGE_ME` của `workload-vm2` bằng IP thực của `VM2` (giữ `host: workload-vm2` nhất quán).
    - Trong `expected_containers`, khai báo đúng cặp `project`/`service` của Compose trên `VM2` (không dùng container ID). Có thể xác minh trên `VM2` bằng:
      ```bash
-     CID=$(sudo docker compose --env-file .env -f workload/compose.yaml ps -q nginx)
+     CID=$(sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps -q nginx)
      sudo docker inspect "$CID" --format '{{ index .Config.Labels "com.docker.compose.project" }} {{ index .Config.Labels "com.docker.compose.service" }}'
      ```
 
@@ -39,10 +39,10 @@ Chạy script sinh `file_sd` và recording rules `expected.rules.yml` trước k
 
 ```bash
 # Khuyến nghị (dùng inventory.yml theo ADR-04.1):
-python3 scripts/render_targets.py --inventory-file inventory.yml
+python3 src/tools/render_targets.py --inventory-file inventory.yml
 
 # Hoặc chế độ tương thích ngược đọc trực tiếp từ .env:
-python3 scripts/render_targets.py --env-file .env
+python3 src/tools/render_targets.py --env-file .env
 ```
 
 Đầu ra tạo nguyên tử tại `.runtime/prometheus/targets/` gồm `node.json`, `http.json`, `cadvisor.json` (kèm bộ nhãn chuẩn `environment`, `site`, `rack`, `team`, `host`, `target_id`) và `expected.rules.yml`.
@@ -84,30 +84,30 @@ Sau khi sửa `topology:`, chạy lại `render_targets.py` rồi recreate webho
 ## 3. Khởi chạy `VM2` — Workload
 
 ```bash
-sudo docker compose --env-file .env -f workload/compose.yaml config -q
-sudo docker compose --env-file .env -f workload/compose.yaml up -d
-sudo docker compose --env-file .env -f workload/compose.yaml ps
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml config -q
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml up -d
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps
 ```
 
 > **Lưu ý tường lửa (`ufw`) và bind IP trên `VM2`:** đặt `WORKLOAD_APP_BIND_IP=<IP_LAN_HOẶC_TAILSCALE_CỦA_VM2>` trong `.env` (không mở `0.0.0.0` ra mọi interface). Nếu bật `ufw`, cho phép IP của `VM1` truy cập cổng `8080` (Nginx), `9100` (Node Exporter), `8081` (cAdvisor), `9898` (`/livez` & `/readyz` của `items-api`), `9797` (`/metrics` của `items-api`) và `9187` (`postgres-exporter`).
 >
-> **Container thử giới hạn RAM (`CTN-02`):** mặc định không khởi chạy; khi cần kiểm thử `ContainerHighMemory`, bật riêng bằng `sudo docker compose --env-file .env --profile ctn-test -f workload/compose.yaml up -d memory-test` (chi tiết tại [e2e/container-memory-e2e-check.md](e2e/container-memory-e2e-check.md), không thêm `memory-test` vào `expected_containers`).
+> **Container thử giới hạn RAM (`CTN-02`):** mặc định không khởi chạy; khi cần kiểm thử `ContainerHighMemory`, bật riêng bằng `sudo docker compose --env-file .env --profile ctn-test -f deploy/vm2-workload/compose.yaml up -d memory-test` (chi tiết tại [e2e/container-memory-e2e-check.md](e2e/container-memory-e2e-check.md), không thêm `memory-test` vào `expected_containers`).
 
 ---
 
 ## 4. Khởi chạy `VM1` — Monitoring Stack
 
 ```bash
-python3 scripts/render_targets.py --inventory-file inventory.yml
-sudo docker compose --env-file .env -f monitoring/compose.yaml config -q
+python3 src/tools/render_targets.py --inventory-file inventory.yml
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml config -q
 
 # Kiểm tra cú pháp cấu hình Prometheus trước khi chạy
-sudo docker compose --env-file .env -f monitoring/compose.yaml run --rm --no-deps \
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml run --rm --no-deps \
   --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
 
 # Build image webhook (có psycopg cho PostgreSQL 16) và khởi chạy toàn bộ stack
-sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build
-sudo docker compose --env-file .env -f monitoring/compose.yaml ps
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --build
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml ps
 ```
 
 ### 4.1. Secret của Alertmanager (đường đi vòng và deadman)
@@ -146,10 +146,10 @@ Alertmanager đọc bản trong `/tmp`, nên sau mỗi lần `git pull` đổi
 `--force-recreate` (không dùng `/-/reload`). Kiểm tra rồi nạp lại:
 
 ```bash
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec alertmanager \
   amtool check-config /tmp/alertmanager.yml
-sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate alertmanager
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec alertmanager \
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --force-recreate alertmanager
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec alertmanager \
   grep -E 'chat_id|/ping' /tmp/alertmanager.yml
 ```
 
@@ -174,7 +174,7 @@ luôn giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí v
 3. **Khai báo `cloud-workload` trên `VM1`:** bỏ comment mục `cloud-workload`
    (`path: tailscale`, `profiles: [node, icmp]`) trong `inventory.yml` với IP
    Tailscale của máy Cloud (topology đã có `observed_via: [vpn-tunnel]`), chạy lại
-   `python3 scripts/render_targets.py --inventory-file inventory.yml` và đặt
+   `python3 src/tools/render_targets.py --inventory-file inventory.yml` và đặt
    `DEADMAN_URL` trong `.env`.
 
 Khi đường hầm đứt, Prometheus bắn `VpnTunnelDown`; Engine mở **một** sự cố gốc
@@ -187,7 +187,7 @@ không còn cách nào biết máy Cloud sống hay chết.
 > `dc-sim` giả các thiết bị đó để thử Engine trên chuỗi nguồn và mạng. Mặc
 > định **không** chạy: `docker compose up -d` không có `--profile sim` thì
 > không có `dc-sim` (VM2) lẫn `redfish-exporter` (VM1), và
-> `inventory.example.yml` không có target `snmp`/`redfish` nào. Mọi node mô
+> `deploy/inventories/inventory.example.yml` không có target `snmp`/`redfish` nào. Mọi node mô
 > phỏng có `simulated: true` trong topology, thẻ Telegram ghi thêm `(mô phỏng)`
 > sau tên node.
 
@@ -200,7 +200,7 @@ A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến t�
 
 1. **VM2:** bật container (profile `sim`) và mở tường lửa cho `VM1`:
    ```bash
-   sudo docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
+   sudo docker compose -f deploy/vm2-workload/compose.yaml --profile sim up -d --build dc-sim
    python3 workload/dc-sim/simctl status
    # nếu bật ufw (thay <IP_VM1>):
    sudo ufw allow from <IP_VM1> to any port 1161:1164 proto udp
@@ -211,14 +211,14 @@ A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến t�
    của thiết bị DC = IP của `VM2`), rồi:
    ```bash
    cp inventory.sim.example.yml inventory.yml   # rồi điền IP
-   python3 scripts/render_targets.py --inventory-file inventory.yml
-   sudo docker compose --env-file .env -f monitoring/compose.yaml --profile sim up -d --build snmp-exporter redfish-exporter
-   sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --force-recreate prometheus webhook
+   python3 src/tools/render_targets.py --inventory-file inventory.yml
+   sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml --profile sim up -d --build snmp-exporter redfish-exporter
+   sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --force-recreate prometheus webhook
    ```
 3. **Kiểm tra:** Prometheus → Status → Targets có job `snmp` (4 target) và
    `redfish` (3 target) đều `UP`; truy vấn `ups_output_source` trả 2 dòng giá trị 3.
 
-Tắt mô phỏng: chép lại `inventory.example.yml` thành `inventory.yml`, chạy lại
+Tắt mô phỏng: chép lại `deploy/inventories/inventory.example.yml` thành `inventory.yml`, chạy lại
 `render_targets.py`, recreate `prometheus webhook`, rồi `docker compose
 --profile sim stop dc-sim` (VM2) và `... --profile sim stop redfish-exporter` (VM1).
 
@@ -260,10 +260,10 @@ git pull origin main
 nano .env
 
 # 2. Sinh lại targets và expected.rules.yml có target_id mới
-python3 scripts/render_targets.py --inventory-file inventory.yml
+python3 src/tools/render_targets.py --inventory-file inventory.yml
 
 # 3. Build lại webhook, nạp postgres:16-alpine, node-exporter VM1 và recreate prometheus
-sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build --force-recreate prometheus
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --build --force-recreate prometheus
 ```
 
 ---
@@ -275,7 +275,7 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml up -d --build --f
 curl --fail --show-error http://127.0.0.1:9090/-/ready
 
 # 2. Webhook khỏe và kết nối thành công tới PostgreSQL 16
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec webhook \
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
 ```
 
@@ -307,7 +307,7 @@ bảng `incidents`, `incident_episodes`, `episodes` qua datasource
 episode có fingerprint bắt đầu bằng `seed-`); nạp lại nhiều lần không sao:
 
 ```bash
-sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
   sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < monitoring/webhook/tests/fixtures/seed_incidents.sql
 ```
@@ -318,7 +318,7 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres 
 
   ```bash
   (echo "SET moni.allow_seed = 'on';"; cat monitoring/webhook/tests/fixtures/seed_incidents.sql) | \
-    sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+    sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
   ```
 
@@ -331,7 +331,7 @@ sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres 
   dag_snapshots) và chỉ đụng tới hàng mẫu:
 
   ```bash
-  sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+  sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
     < monitoring/webhook/tests/fixtures/unseed_incidents.sql
   ```

@@ -35,12 +35,12 @@ jobs:
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Run root tests
         run: python -m unittest discover -s tests -v
-      - name: Run webhook tests
-        run: python -m unittest discover -s monitoring/webhook/tests -v
-      - name: Run deadman tests
-        run: python -m unittest discover -s deadman/tests -v
+      - name: Run engine tests
+        run: python -m unittest discover -s src/engine/tests -v
+      - name: Run agent tests
+        run: python -m unittest discover -s src/agents/tests -v
       - name: Run dc-sim tests
-        run: python -m unittest discover -s workload/dc-sim/tests -v
+        run: python -m unittest discover -s src/dcsim/tests -v
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks
@@ -49,46 +49,49 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render sample targets for validation
         run: |
-          python3 scripts/render_targets.py \
-            --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' inventory.example.yml) \
+          python3 src/tools/render_targets.py \
+            --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.example.yml) \
             --output-dir .runtime/prometheus/targets
           # CLN-06: the simulated DC inventory must compile too (not used for promtool).
-          python3 scripts/render_targets.py             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' inventory.sim.example.yml)             --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
+          python3 src/tools/render_targets.py \
+            --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.sim.example.yml) \
+            --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
       - name: Validate Docker Compose files
         run: |
           cp .env.example .env
-          docker compose -f monitoring/compose.yaml config -q
-          docker compose -f workload/compose.yaml config -q
-          docker compose -f cloud/compose.yaml config -q
-          docker compose -f monitoring/compose.yaml --profile sim config -q
-          docker compose -f monitoring/compose.yaml --profile cloudwatch config -q
-          docker compose -f workload/compose.yaml --profile sim config -q
+          docker compose -f deploy/vm1-monitoring/compose.yaml config -q
+          docker compose -f deploy/vm2-workload/compose.yaml config -q
+          docker compose -f deploy/ec2-cloud/compose.yaml config -q
+          docker compose -f deploy/dc-sim/compose.yaml --profile sim config -q
+          docker compose -f deploy/vm1-monitoring/compose.yaml --profile sim config -q
+          docker compose -f deploy/vm1-monitoring/compose.yaml --profile cloudwatch config -q
+          docker compose -f deploy/vm2-workload/compose.yaml --profile sim config -q
           # CLN-06: without --profile sim neither simulator nor snmp/redfish exporters start.
-          ! docker compose -f workload/compose.yaml config --services | grep -qx dc-sim
-          ! docker compose -f monitoring/compose.yaml config --services | grep -qx redfish-exporter
-          ! docker compose -f monitoring/compose.yaml config --services | grep -qx snmp-exporter
-          ! docker compose -f monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
+          ! docker compose -f deploy/vm2-workload/compose.yaml config --services | grep -qx dc-sim
+          ! docker compose -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx redfish-exporter
+          ! docker compose -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx snmp-exporter
+          ! docker compose -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \
-            -v "$PWD/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
-            -v "$PWD/monitoring/prometheus/rules:/etc/prometheus/rules:ro" \
+            -v "$PWD/deploy/vm1-monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            -v "$PWD/deploy/vm1-monitoring/prometheus/rules:/etc/prometheus/rules:ro" \
             -v "$PWD/.runtime/prometheus/targets:/etc/prometheus/targets:ro" \
             prom/prometheus:v3.5.0 \
             check config /etc/prometheus/prometheus.yml
           docker run --rm --entrypoint sh \
-            -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+            -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/prometheus:ro" \
             prom/prometheus:v3.5.0 \
             -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
       - name: Create placeholder secret files for Alertmanager
         run: |
           # Real tokens live only on VM1 (gitignored); CI needs the files to exist.
-          printf '000000000:ci-placeholder-telegram-token\n' > monitoring/alertmanager/telegram_bot_token
-          printf 'ci-placeholder-deadman-token\n' > monitoring/alertmanager/deadman_token
+          printf '000000000:ci-placeholder-telegram-token\n' > deploy/vm1-monitoring/alertmanager/telegram_bot_token
+          printf 'ci-placeholder-deadman-token\n' > deploy/vm1-monitoring/alertmanager/deadman_token
       - name: Validate Alertmanager config with amtool
         run: |
           docker run --rm --entrypoint /bin/sh \
-            -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+            -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
             -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
             -e AM_DEADMAN_URL=https://deadman.example.com/ \
             prom/alertmanager:v0.28.1 \
@@ -99,7 +102,7 @@ jobs:
               amtool check-config /tmp/alertmanager.yml
             '
           docker run --rm --entrypoint /bin/sh \
-            -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+            -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
             -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
             -e AM_DEADMAN_URL=https://deadman.example.com/ \
             prom/alertmanager:v0.28.1 \
@@ -112,7 +115,7 @@ jobs:
         run: |
           route() {
             docker run --rm --entrypoint amtool \
-              -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+              -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
               prom/alertmanager:v0.28.1 \
               config routes test --config.file=/etc/alertmanager/alertmanager.yml \
               --verify.receivers="$1" "${@:2}"

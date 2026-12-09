@@ -122,26 +122,13 @@ services:
       timeout: 3s
       retries: 3
 
-  # DC-01/DC-05: simulated Data Center (2 UPS, rack sensor and switch over SNMP;
-  # 2 PDU + 1 server with GPU over Redfish). Faults are flipped with workload/dc-sim/simctl.
-  #   docker compose -f workload/compose.yaml --profile sim up -d --build dc-sim
+  # DC-01/DC-05: simulated Data Center defined in deploy/dc-sim/compose.yaml.
+  #   docker compose -f deploy/vm2-workload/compose.yaml --profile sim up -d --build dc-sim
   dc-sim:
-    build: ./dc-sim
-    image: moni-dc-sim:local
+    extends:
+      file: ../dc-sim/compose.yaml
+      service: dc-sim
     profiles: ["sim"]
-    restart: unless-stopped
-    mem_limit: 96m
-    cpus: "0.25"
-    ports:
-      - "${DC_SIM_UPS_A_PORT:-1161}:1161/udp"
-      - "${DC_SIM_UPS_B_PORT:-1162}:1162/udp"
-      - "${DC_SIM_ENV_PORT:-1163}:1163/udp"
-      - "${DC_SIM_SW_PORT:-1164}:1164/udp"
-      - "${DC_SIM_PDU_A_PORT:-8001}:8001"
-      - "${DC_SIM_PDU_B_PORT:-8002}:8002"
-      - "${DC_SIM_SRV_PORT:-8003}:8003"
-    volumes:
-      - ./dc-sim/state:/state
 
 volumes:
   workload-pg-data:

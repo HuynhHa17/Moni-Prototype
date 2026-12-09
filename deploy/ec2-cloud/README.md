@@ -17,5 +17,6 @@ Miền Cloud trên `EC2` vận hành dịch vụ web `items-api` độc lập �
 
 ## Triển khai trên EC2
 
-1. Đặt `CLOUD_TAILSCALE_IP=<EC2_TAILSCALE_IP>` trong `.env` và chạy `docker compose --env-file .env -f cloud/compose.yaml up -d`.
-2. Cấu hình `/etc/caddy/Caddyfile` theo mẫu `cloud/Caddyfile` với tên miền thật, rồi `sudo systemctl reload caddy`.
+1. Đặt `CLOUD_TAILSCALE_IP=<EC2_TAILSCALE_IP>` trong `.env` và chạy `docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml up -d`.
+2. Cấu hình `/etc/caddy/Caddyfile` theo mẫu `deploy/ec2-cloud/Caddyfile` với tên miền thật, rồi `sudo systemctl reload caddy`.
+3. Cài đặt dịch vụ `deadman` (`src/agents/deadman.py`, `deploy/ec2-cloud/deadman.service`, `deploy/ec2-cloud/deadman.env.example`) theo chi tiết trong [deadman.md](deadman.md).
