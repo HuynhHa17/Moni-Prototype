@@ -26,7 +26,7 @@ Trên **VM2**, kiểm tra services trước khi thử:
 
 ```bash
 cd ~/Moni-Prototype
-sudo docker compose --env-file .env -f workload/compose.yaml ps
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps
 curl -fsS http://127.0.0.1:8081/healthz
 ```
 
@@ -51,7 +51,7 @@ Ví dụ dưới đây dùng Nginx. Dừng đúng một service trên **VM2**:
 ```bash
 cd ~/Moni-Prototype
 date -u
-sudo docker compose --env-file .env -f workload/compose.yaml stop nginx
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx
 ```
 
 Theo dõi trên **VM1**:
@@ -83,8 +83,8 @@ Khôi phục Nginx trên **VM2**:
 
 ```bash
 date -u
-sudo docker compose --env-file .env -f workload/compose.yaml start nginx
-sudo docker compose --env-file .env -f workload/compose.yaml ps nginx
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps nginx
 ```
 
 Trên VM1, xác nhận `container_last_seen` mới xuất hiện, alert hết firing và
@@ -98,7 +98,7 @@ Chỉ chạy sau khi TC-CTN-STOP đã resolve. Trên **VM2**:
 
 ```bash
 date -u
-sudo docker compose --env-file .env -f workload/compose.yaml restart nginx
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml restart nginx
 ```
 
 Trên **VM1**, theo dõi `container_last_seen` và `ALERTS`. Kỳ vọng container mới
@@ -113,7 +113,7 @@ Chỉ chạy sau khi container đã healthy và không còn `ContainerDown`. Tr�
 
 ```bash
 date -u
-sudo docker compose --env-file .env -f workload/compose.yaml stop cadvisor
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop cadvisor
 ```
 
 Trên **VM1**, đợi ít nhất thời gian `for` của `ExporterDown`, rồi kiểm tra:
@@ -129,8 +129,8 @@ Kỳ vọng: `up` cAdvisor bằng `0`, `ExporterDown` có thể firing, nhưng k
 Khôi phục ngay trên **VM2**:
 
 ```bash
-sudo docker compose --env-file .env -f workload/compose.yaml start cadvisor
-sudo docker compose --env-file .env -f workload/compose.yaml ps
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start cadvisor
+sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps
 ```
 
 Trên VM1 xác nhận `up` trở lại `1`; đợi cAdvisor thu lại metric trước khi kết

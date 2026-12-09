@@ -1,7 +1,7 @@
 # Kiểm tra filesystem gần đầy toàn luồng (DSK-01..05)
 
-Ngày chạy: 21/11/2026, giờ UTC. Công cụ: `workload/scripts/disktest.sh` trên
-VM2; rule `FilesystemAlmostFull` trong `monitoring/prometheus/rules/resources.yml`.
+Ngày chạy: 21/11/2026, giờ UTC. Công cụ: `deploy/vm2-workload/chaos/disktest.sh` trên
+VM2; rule `FilesystemAlmostFull` trong `deploy/vm1-monitoring/prometheus/rules/resources.yml`.
 
 ## Thiết kế
 

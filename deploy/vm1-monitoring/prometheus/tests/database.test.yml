@@ -53,7 +53,7 @@ tests:
             exp_annotations:
               summary: "Bản sao lưu pg_dump trên workload-vm2 bị lỗi hoặc cũ hơn 26 giờ"
               description: "Job pg-backup trên workload-vm2 báo lỗi (status = 0) hoặc bản sao lưu thành công gần nhất đã quá 26 giờ. Khả năng khôi phục dữ liệu (RPO 24h) đang bị đe dọa."
-              action: "Kiểm tra container pg-backup trên workload-vm2 (docker compose -f workload/compose.yaml logs pg-backup), dung lượng volume workload-pg-backups và file /textfile/pg_backup.prom."
+              action: "Kiểm tra container pg-backup trên workload-vm2 (docker compose -f deploy/vm2-workload/compose.yaml logs pg-backup), dung lượng volume workload-pg-backups và file /textfile/pg_backup.prom."
               dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#backupstale"
 
@@ -83,6 +83,6 @@ tests:
             exp_annotations:
               summary: "Bản sao lưu pg_dump trên workload-vm2 bị lỗi hoặc cũ hơn 26 giờ"
               description: "Job pg-backup trên workload-vm2 báo lỗi (status = 0) hoặc bản sao lưu thành công gần nhất đã quá 26 giờ. Khả năng khôi phục dữ liệu (RPO 24h) đang bị đe dọa."
-              action: "Kiểm tra container pg-backup trên workload-vm2 (docker compose -f workload/compose.yaml logs pg-backup), dung lượng volume workload-pg-backups và file /textfile/pg_backup.prom."
+              action: "Kiểm tra container pg-backup trên workload-vm2 (docker compose -f deploy/vm2-workload/compose.yaml logs pg-backup), dung lượng volume workload-pg-backups và file /textfile/pg_backup.prom."
               dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#backupstale"

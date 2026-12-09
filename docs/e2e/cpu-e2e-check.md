@@ -1,6 +1,6 @@
 # Kiểm tra CPU cao toàn luồng (CPU-04)
 
-Ngày chạy: 21/11/2026, giờ UTC. Tải: `workload/scripts/cpu-load.sh -d 420`
+Ngày chạy: 21/11/2026, giờ UTC. Tải: `deploy/vm2-workload/chaos/cpu-load.sh -d 420`
 trên VM2 (2 worker / 2 vCPU, `nice -n 10`). Số liệu HTTP và trạng thái cảnh
 báo lấy lại từ Prometheus bằng `query_range`, bước 30 giây.
 

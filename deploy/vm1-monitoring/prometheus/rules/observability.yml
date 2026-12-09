@@ -43,7 +43,7 @@ groups:
         annotations:
           summary: "Target {{ $labels.job }} ({{ $labels.target_id }}) của {{ $labels.host }} không còn trong Prometheus"
           description: "Inventory kỳ vọng có target này nhưng Prometheus không còn series up (mất khỏi service discovery hoặc bị relabel loại). Không có dữ liệu để đánh giá; các cảnh báo khác của target có thể đã hết firing vì thiếu dữ liệu."
-          action: "Chạy lại scripts/render_targets.py, kiểm tra .runtime/prometheus/targets và trang Targets của Prometheus; ExporterDown không thay được cảnh báo này."
+          action: "Chạy lại src/tools/render_targets.py, kiểm tra .runtime/prometheus/targets và trang Targets của Prometheus; ExporterDown không thay được cảnh báo này."
           dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#targetmissing"
 
@@ -125,7 +125,7 @@ groups:
         annotations:
           summary: "Correlation Engine (webhook) không được Prometheus thu thập"
           description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
-          action: "Trên VM1 chạy docker compose -f monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
+          action: "Trên VM1 chạy docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginedown"
 

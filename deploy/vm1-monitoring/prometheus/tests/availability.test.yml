@@ -110,7 +110,7 @@ tests:
             exp_annotations:
               summary: "Container nginx trên alpha không còn được quan sát"
               description: "Container service nginx thuộc project moni-workload không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
-              action: "Trên alpha, từ repo chạy sudo docker compose --env-file .env -f workload/compose.yaml ps và sudo docker compose --env-file .env -f workload/compose.yaml logs nginx; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
+              action: "Trên alpha, từ repo chạy sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps và sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml logs nginx; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
               dashboard: "/d/moni-container/?var-host=alpha"
               runbook: "docs/alerts.md#containerdown"
   - name: A replacement container with stable Compose labels prevents a false alert

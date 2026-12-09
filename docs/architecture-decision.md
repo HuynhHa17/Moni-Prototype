@@ -12,7 +12,7 @@ VM1 tập trung các thành phần giám sát/lịch sử, tách khỏi nơi gâ
 VM3 chỉ thêm tại lab tích hợp để kiểm thử nhiều host, cô lập nhãn/cảnh báo
 và khả năng tiếp tục quan sát workload còn lại khi tắt một VM.
 
-VM3 dùng cùng `workload/compose.yaml`, inventory/IP/host riêng. Không tách
+VM3 dùng cùng `deploy/vm2-workload/compose.yaml`, inventory/IP/host riêng. Không tách
 Grafana sang VM riêng hoặc sao chép stack thành cấu hình khác. Cả ba VM
 có thể vẫn chia sẻ laptop nên không tạo HA; thêm VM tăng tài nguyên cần cấp.
 
@@ -57,9 +57,9 @@ Nhằm đáp ứng nghiệm thu UTH–VNPT (giữa tháng 01/2027) mà không t�
 mở rộng lên hạ tầng doanh nghiệp, nhóm chốt 6 quyết định bổ sung:
 
 1. **ADR-04.1 — Inventory & bộ nhãn chuẩn:** Tách `inventory.yml` (gitignored,
-   mẫu ở `inventory.example.yml`) khai báo target theo profile (`node`, `http`,
+   mẫu ở `deploy/inventories/inventory.example.yml`) khai báo target theo profile (`node`, `http`,
    `cadvisor`, `snmp`, `redfish`); giữ tương thích ngược `.env` qua
-   `scripts/render_targets.py`. Mọi target đều có bộ nhãn `environment`, `site`,
+   `src/tools/render_targets.py`. Mọi target đều có bộ nhãn `environment`, `site`,
    `rack`, `team`, `host`, `target_id`. Luật `TargetMissing` so khớp theo
    `(job, host, target_id)` để không bị che khi một host có nhiều target cùng job.
 2. **ADR-04.2 — Kho lịch sử PostgreSQL 16 (chốt):** Triển khai `postgres:16-alpine`
@@ -86,7 +86,7 @@ mở rộng lên hạ tầng doanh nghiệp, nhóm chốt 6 quyết định bổ
 6. **ADR-04.6 — Kiểm chứng CI tự động:** Mọi commit/PR chạy tự động `unittest`,
    `docker compose config -q`, `promtool check/test rules` và `amtool check-config`.
 
-## ADR-05 — DAG Compiler, Correlation Engine và Azure Sentinel (06/12/2026)
+## ADR-05 — DAG Compiler, Correlation Engine và Trạm canh Cloud ngoài miền lỗi (06/12/2026, chuẩn hóa sang AWS EC2 tại ADR-06)
 
 Đặc tả đầy đủ, đóng băng ở bản v12: `docs/designs/correlation-design-v12.md`. Kế hoạch
 triển khai gồm Giai đoạn 0 và các PR 1, 2a, 2b, 3, 4, 5. ADR này ghi các quyết
@@ -95,8 +95,7 @@ triển khai gồm Giai đoạn 0 và các PR 1, 2a, 2b, 3, 4, 5. ADR này ghi c
 1. **ADR-05.1 — Ba thành phần do nhóm tự phát triển:** `render_targets.py` biên
    dịch khối `topology:` trong `inventory.yml` thành DAG (kiểm tra chu trình bằng
    Kahn, `dag_version = sha256(canonical_dag)[:12]`); `webhook` nâng cấp thành
-   Correlation & Blast Radius Engine; `Azure Sentinel` chạy trên 1 VM `B1s`, ngoài
-   miền lỗi của phòng lab.
+   Correlation & Blast Radius Engine; trạm canh ngoài miền lỗi trên 1 VM Cloud (`AWS EC2 t3.micro/t4g.micro`, thay cho bản phác thảo Azure `B1s` ban đầu), nằm ngoài miền lỗi của phòng lab.
 2. **ADR-05.2 — Alertmanager chỉ vận chuyển:** `group_by: ['...']`,
    `group_wait: 0s`, không dùng `inhibit_rules`. Engine gom sự cố, tính vùng ảnh
    hưởng và gửi Telegram (gửi ngay, sau đó sửa tin bằng `editMessageText`).
@@ -107,7 +106,7 @@ triển khai gồm Giai đoạn 0 và các PR 1, 2a, 2b, 3, 4, 5. ADR này ghi c
    `K_OF_N`) khỏi cạnh quan sát (`vpn-tunnel`). Quy thuộc nhiều gốc bằng phép thử
    `but-for`. Giữ nguyên tắc ADR-02: mất dữ liệu không suy ra đã khỏe.
 4. **ADR-05.4 — Watermark theo nhánh sự cố:** chỉ chờ độ trễ của các nguồn trên
-   nhánh liên quan (Prometheus 30s, SNMP/Redfish 90s, Azure Monitor 300s), trần
+   nhánh liên quan (Prometheus 30s, SNMP/Redfish 90s, AWS CloudWatch API 300s), trần
    chờ 10 phút kèm cờ `stabilized_by_timeout`.
 5. **ADR-05.5 — Tự giám sát ngoài miền lỗi:** Watchdog gửi 2 chặng (`am`,
    `engine`) × 2 đường (`tailscale`, `public`) lên Sentinel, cộng probe VM2 qua
@@ -137,10 +136,10 @@ Các điểm bổ sung khi triển khai, chưa có trong đặc tả v12:
 
 Căn cứ góp ý mentor VNPT (11/11 và 24/11: *"tránh trùng lặp với các chức năng sẵn có của Prometheus, Grafana và Alertmanager"*, *"làm rõ những nội dung nhóm sẽ nghiên cứu và phát triển"*) và góp ý đàn anh (webhook/CSDL làm ở mức vừa đủ, tách bạch dữ liệu mô phỏng), nhóm thực hiện đợt tinh gọn `CLN-01 → CLN-07`:
 
-1. **Nguyên tắc phân vai:** Việc gì Prometheus, Alertmanager hoặc Grafana làm được bằng cấu hình chuẩn thì trả về cho chúng; Engine (`monitoring/webhook`, giảm còn ~3.540 dòng Python / 14 module, riêng `engine.py` 952 dòng) chỉ giữ 4 phần không công cụ sẵn có nào làm được: **DAG + suy luận nhân quả (`IMPACTED` / `DEGRADED` / `AT_RISK` / `UNKNOWN`) + Watermark theo nhánh sự cố + bảng `incidents` + thẻ Telegram tự sửa tại chỗ (`editMessageText`)**.
+1. **Nguyên tắc phân vai:** Việc gì Prometheus, Alertmanager hoặc Grafana làm được bằng cấu hình chuẩn thì trả về cho chúng; Engine (`src/engine`, giảm còn ~3.540 dòng Python / 14 module, riêng `engine.py` 952 dòng) chỉ giữ 4 phần không công cụ sẵn có nào làm được: **DAG + suy luận nhân quả (`IMPACTED` / `DEGRADED` / `AT_RISK` / `UNKNOWN`) + Watermark theo nhánh sự cố + bảng `incidents` + thẻ Telegram tự sửa tại chỗ (`editMessageText`)**.
 2. **Các thành phần đã chuyển giao hoặc tách khỏi luồng chính:**
-   - **CLN-06 (Mô phỏng DC ra profile `sim`):** `dc-sim` và `redfish-exporter` chỉ chạy khi bật `--profile sim` cùng `inventory.sim.example.yml`; mọi node giả gắn `simulated: true` và hiện hậu tố `(mô phỏng)` trên thẻ Telegram. Luồng mặc định (`inventory.example.yml`) chỉ giám sát hạ tầng thật.
-   - **CLN-03 (Bỏ Sentinel & Azure, chuyển sang công tắc người chết chuẩn):** Xoá dịch vụ Sentinel, client Sentinel trong Engine và cấu hình Azure chết; thay bằng Alertmanager gửi `Watchdog` thẳng ra `deadman/deadman.py` trên EC2 (`POST /ping`, quá 3 phút mất nhịp thì báo Telegram). Khi `VpnTunnelDown` firing, node có `observed_via: vpn-tunnel` suy ra `UNKNOWN`, không bao giờ suy ra `DOWN`.
+   - **CLN-06 (Mô phỏng DC ra profile `sim`):** `dc-sim` và `redfish-exporter` chỉ chạy khi bật `--profile sim` cùng `deploy/inventories/inventory.sim.example.yml`; mọi node giả gắn `simulated: true` và hiện hậu tố `(mô phỏng)` trên thẻ Telegram. Luồng mặc định (`deploy/inventories/inventory.example.yml`) chỉ giám sát hạ tầng thật.
+   - **CLN-03 (Chốt hạ tầng Cloud trên AWS EC2 + Caddy HTTPS + `deadman` chuẩn):** Gỡ toàn bộ dịch vụ Sentinel đa chặng và cấu hình phác thảo cũ; triển khai thực tế trên **AWS EC2** gồm `items-api` (`memory` mode) sau `Caddy` HTTPS công cộng (`path=public`), `cloudwatch-exporter` (`StatusCheckFailed`, `CPUCreditBalance`, `path=public_api`) và `src/agents/deadman.py` nhận `Watchdog` (`POST /ping`, quá 3 phút mất nhịp thì thăm dò ngược `VM2` qua Tailscale và báo Telegram). Khi `VpnTunnelDown` firing, chỉ các tín hiệu đi qua `path=tailscale` bị ép về `UNKNOWN`, còn tín hiệu độc lập qua `public`/`public_api` giữ nguyên trạng thái để vẫn phát hiện được khi EC2 sập thật.
    - **CLN-02 (Fail-Open bằng rule Prometheus thay cho code Python + WAL):** Xoá toàn bộ nhánh Fail-Open ghi/phát lại WAL trong Engine; thay bằng rule `EngineFailOpenRelay` trên chuỗi `ALERTS` của Prometheus kết hợp route `telegram-direct` của Alertmanager. Lỗi CSDL trong một batch khi Engine còn sống trả HTTP 500 để Alertmanager tự gửi lại.
    - **CLN-01 (Chống nhấp nháy bằng `keep_firing_for`):** Xoá bộ đếm nhấp nháy và cờ `[FLAPPING]` trong Engine; đặt `keep_firing_for: 1m` cho các rule lỗi cứng/mất thu thập và `5m` cho `HostHighCpu` cùng các rule `*Anomaly` trên Prometheus.
    - **CLN-04 (Tính TTL ngay trong rule Prometheus):** Xoá module gọi HTTP API Prometheus từ Engine để hỏi TTL; các rule `moni_state: buffering` (`UpsOnBattery`, `UpsBatteryLow`) gắn sẵn annotation `ttl_seconds`, Engine đọc từ payload và trừ lùi thời gian đã trôi.

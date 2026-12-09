@@ -124,7 +124,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   project/service và host, không dùng container ID hoặc tên sinh ra khi
   container được tạo.
 - **Kiểm tra đầu tiên:** trên VM workload, chạy
-  `sudo docker compose --env-file .env -f workload/compose.yaml ps` và lệnh
+  `sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps` và lệnh
   tương ứng với `logs <service>` từ thư mục repo; đối chiếu nhãn
   `com.docker.compose.project` và
   `com.docker.compose.service` với inventory. Kiểm tra thêm
@@ -211,9 +211,9 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## TargetMissing
 
 - **Quan sát:** target có trong inventory kỳ vọng (`expected.rules.yml`, sinh
-  bởi `scripts/render_targets.py`) nhưng Prometheus không còn series `up`
+  bởi `src/tools/render_targets.py`) nhưng Prometheus không còn series `up`
   liên tục 2 phút: target mất khỏi service discovery hoặc bị relabel loại.
-- **Kiểm tra đầu tiên:** chạy lại `scripts/render_targets.py`, xem
+- **Kiểm tra đầu tiên:** chạy lại `src/tools/render_targets.py`, xem
   `.runtime/prometheus/targets` và trang Targets của Prometheus.
 - **Không kết luận:** host hay dịch vụ ổn vì các cảnh báo khác đã hết firing;
   chúng hết vì không còn dữ liệu.
@@ -264,7 +264,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## ServiceSloFastBurn
 
 - **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `items-api` vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="items-api"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
-- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `items-api` và `nginx` (`sudo docker compose --env-file .env -f workload/compose.yaml logs --tail=100 items-api nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
+- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `items-api` và `nginx` (`sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml logs --tail=100 items-api nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
 - **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="items-api"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
 - **Hết cảnh báo:** ngay khi tỷ lệ lỗi 5xx trong cửa sổ ngắn `5m` giảm xuống `<= 1.44%` với `up = 1` (không phải chờ hết cửa sổ `1h`).
 
@@ -322,7 +322,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Quan sát:** Prometheus không scrape được webhook (`up{job="webhook"} == 0`)
   hoặc target biến mất (`absent`), liên tục 1 phút. Đi thẳng Telegram qua
   `telegram-direct`.
-- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps webhook`
+- **Kiểm tra đầu tiên:** `docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook`
   và `logs --tail=100 webhook` trên VM1; `/health` của webhook; scrape job
   `webhook` trong `prometheus.yml`.
 - **Không kết luận:** không có sự cố hạ tầng nào khác; trong lúc Engine chết
@@ -350,7 +350,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   gom một tin mỗi phút (`group_by: ['alertname']`, `group_interval: 1m`,
   `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên alert gốc; tin Telegram
   ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt `[FAIL-OPEN] <tên gốc> (<host>)`.
-- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps webhook postgres`
+- **Kiểm tra đầu tiên:** `docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook postgres`
   và logs `webhook`/`postgres`; song song xử lý alert gốc theo runbook của nó.
 - **Không kết luận:** các alert này độc lập với nhau (chưa được tương quan nên
   không có gốc chung và không có vùng ảnh hưởng).
@@ -407,7 +407,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Engine:** `moni_state=down` tại node UPS; PDU cùng nhánh thành `IMPACTED`,
   `dc01-srv01-power` và `sw-01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia
   còn điện, nên `dc01-srv01` vẫn chạy.
-- **Kiểm tra đầu tiên:** trên lab, `workload/dc-sim/simctl status` ở VM2; với UPS
+- **Kiểm tra đầu tiên:** trên lab, `src/dcsim/simctl status` ở VM2; với UPS
   thật, màn hình/nhật ký UPS và aptomat đầu vào.
 - **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
 
@@ -482,7 +482,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Engine:** `moni_state=unknown`: điện của thiết bị **chưa xác định**, không
   phải đã mất điện.
 - **Kiểm tra đầu tiên:** container `dc-sim` trên VM2
-  (`docker compose -f workload/compose.yaml --profile sim ps`), `snmp-exporter`
+  (`docker compose -f deploy/vm2-workload/compose.yaml --profile sim ps`), `snmp-exporter`
   và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1164 và TCP
   8001-8003 từ VM1.
 - **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.
@@ -554,13 +554,13 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 - **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`. Cùng lúc đó `:9898/readyz` của `items-api` trả `503 {"db":"down"}` trong khi `:9898/livez` vẫn trả `200`.
 - **Engine:** trên chuỗi phụ thuộc `moni-nginx → items-api → workload-db`, Engine quy thuộc sự cố gốc về **`workload-db`**, đánh dấu `items-api` và `moni-nginx` là `IMPACTED`.
-- **Kiểm tra đầu tiên:** `docker compose -f workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f workload/compose.yaml logs postgres`.
+- **Kiểm tra đầu tiên:** `docker compose -f deploy/vm2-workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f deploy/vm2-workload/compose.yaml logs postgres`.
 - **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`); `items-api` tự động kết nối lại ở request kế tiếp mà không cần restart container (`/readyz` về `200` trong ≤ 15 giây).
 
 ## BackupStale
 
 - **Quan sát:** bản sao lưu `pg_dump` gần nhất trên `VM2` đã cũ hơn **26 giờ** (`time() - moni_pg_backup_last_success_timestamp_seconds > 93600`) hoặc lần chạy gần nhất thất bại (`moni_pg_backup_last_status == 0`), liên tục 5 phút trong khi `up{job="node"} == 1` (`moni_state: anomaly`).
-- **Kiểm tra đầu tiên:** xem nhật ký `docker compose -f workload/compose.yaml logs pg-backup`, kiểm tra dung lượng đĩa và danh sách 7 file `.dump` trong volume `workload-pg-backups` cùng file metric `/textfile/pg_backup.prom`.
+- **Kiểm tra đầu tiên:** xem nhật ký `docker compose -f deploy/vm2-workload/compose.yaml logs pg-backup`, kiểm tra dung lượng đĩa và danh sách 7 file `.dump` trong volume `workload-pg-backups` cùng file metric `/textfile/pg_backup.prom`.
 - **Không kết luận:** cơ sở dữ liệu chính đang sập — dịch vụ vẫn chạy, nhưng giới hạn mất dữ liệu tối đa (RPO 24h) không còn được đảm bảo nếu xảy ra sự cố đĩa.
 - **Hết cảnh báo:** khi `pg-backup` hoàn tất một bản `pg_dump -Fc` mới và vượt qua bước kiểm tra `pg_restore --list` (`moni_pg_backup_last_status = 1`).
 

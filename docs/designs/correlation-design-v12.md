@@ -1,6 +1,6 @@
 # Tài Liệu Thiết Kế Hệ Thống & Thuật Toán Cốt Lõi (Bản Đóng Băng v12 — Dễ Đọc)
 
-> **Lưu ý cập nhật kiến trúc (ADR-06, 09/12/2026 — `CLN-01 → CLN-07`):** Toàn bộ mô hình toán học ở Mục 5 (DAG, cổng `ALL / ANY / K_OF_N`, logic 3 giá trị, 4 mức vùng ảnh hưởng, phép thử phản thực tế `but-for`), cơ chế `Watermark` theo nhánh ở Mục 3.2 và thẻ Telegram `editMessageText` ở Mục 3.1 giữ nguyên 100%. Riêng các phần công cụ có sẵn đã làm được (chống nhấp nháy bằng `keep_firing_for`, Fail-Open bằng rule `EngineFailOpenRelay`, tính `ttl_seconds` trong rule, công tắc người chết `deadman/deadman.py` trên EC2 và tra cứu lịch sử qua Grafana) đã được chuyển giao theo [architecture.md](../architecture.md) và [architecture-decision.md](../architecture-decision.md).
+> **Lưu ý cập nhật kiến trúc (ADR-06, 09/12/2026 — `CLN-01 → CLN-07`):** Toàn bộ mô hình toán học ở Mục 5 (DAG, cổng `ALL / ANY / K_OF_N`, logic 3 giá trị, 4 mức vùng ảnh hưởng, phép thử phản thực tế `but-for`), cơ chế `Watermark` theo nhánh ở Mục 3.2 và thẻ Telegram `editMessageText` ở Mục 3.1 giữ nguyên 100%. Riêng các phần công cụ có sẵn đã làm được (chống nhấp nháy bằng `keep_firing_for`, Fail-Open bằng rule `EngineFailOpenRelay`, tính `ttl_seconds` trong rule, công tắc người chết `src/agents/deadman.py` trên EC2 và tra cứu lịch sử qua Grafana) đã được chuyển giao theo [architecture.md](../architecture.md) và [architecture-decision.md](../architecture-decision.md).
 
 Tài liệu này giải thích từ bức tranh tổng thể đến chi tiết cách hoạt động của **Moni-Prototype**. Mọi quy tắc, bảng tra và công thức đã chốt đều được giữ nguyên 100% độ chính xác để lập trình ngay, nhưng được diễn giải lại mạch lạc kèm ví dụ thực tế để dễ đọc và dễ trình bày trước hội đồng.
 
@@ -14,7 +14,7 @@ Tuy nhiên, khi đặt hệ thống vào bối cảnh vận hành thực tế c�
 
 1. **Vượt qua giới hạn "chỉ cài đặt và cấu hình công cụ có sẵn":** Ở bản cũ, toàn bộ việc phát hiện và chặn cảnh báo đều phụ thuộc vào file cấu hình YAML sẵn có của `Prometheus` và `Alertmanager`, còn dịch vụ `webhook` mới chỉ nhận gì ghi nấy vào CSDL. Nếu giữ nguyên như vậy thì hệ thống mới dừng ở mức tích hợp công cụ mã nguồn mở, thiếu phần thuật toán và cơ chế do chính nhóm nghiên cứu phát triển.
 2. **Cách giám sát máy chủ thường không áp dụng được cho Data Center và Cloud:** Bản cũ coi mọi mục tiêu đều giống một máy Linux đơn lẻ. Nó chưa giải quyết được đặc thù của **Data Center** (nơi có bộ lưu điện UPS chạy pin cầm cự, nguồn kép dự phòng `2N`, và chip phần cứng BMC vẫn báo được lỗi nguồn/nhiệt độ ngay cả khi hệ điều hành đã sập) cũng như đặc thù của **Cloud** (nơi tài nguyên bị giới hạn ngầm bởi `CPU Credit`/`IOPS` của nhà cung cấp, API trả số liệu chậm `1–5 phút`, và đứt hầm VPN dễ làm tưởng nhầm máy Cloud bị chết).
-3. **Bão cảnh báo dư thừa và điểm mù khi "tin ngọn đến trước, tin gốc đến sau":** Bản cũ lưu từng cảnh báo thành từng dòng `episode` rời rạc. Khi sập 1 thiết bị nguồn ở tầng dưới kéo theo hàng loạt máy chủ, container và web ở trên lỗi theo, người trực nhận hàng chục tin nhắn rời rạc. Tệ hơn, vì kiểm tra web (`15 giây`) luôn phát hiện lỗi nhanh hơn hỏi nguồn `SNMP` (`60 giây`) hay `Azure API` (`1–5 phút`), luật chặn tĩnh `inhibit_rules` của Alertmanager không kịp chặn các tin báo ngọn đã lỡ bắn đi trước đó.
+3. **Bão cảnh báo dư thừa và điểm mù khi "tin ngọn đến trước, tin gốc đến sau":** Bản cũ lưu từng cảnh báo thành từng dòng `episode` rời rạc. Khi sập 1 thiết bị nguồn ở tầng dưới kéo theo hàng loạt máy chủ, container và web ở trên lỗi theo, người trực nhận hàng chục tin nhắn rời rạc. Tệ hơn, vì kiểm tra web (`15 giây`) luôn phát hiện lỗi nhanh hơn hỏi nguồn `SNMP` (`60 giây`) hay `AWS CloudWatch API` (`1–5 phút`), luật chặn tĩnh `inhibit_rules` của Alertmanager không kịp chặn các tin báo ngọn đã lỡ bắn đi trước đó.
 4. **Chưa xác định được Phạm vi ảnh hưởng (`Blast Radius`) theo mức độ dự phòng:** Bản cũ chỉ báo được *"cái gì đã chết"*, chưa trả lời được cho người vận hành biết *"lỗi này làm những dịch vụ nào đã sập hẳn (`Impacted`), máy nào vẫn chạy nhưng đã mất nhánh nguồn dự phòng (`Degraded`), và máy nào sắp sập sau bao nhiêu phút pin nữa (`At-Risk`)?"*.
 5. **Chưa có cơ chế tự bảo vệ khi chính hệ thống giám sát gặp sự cố:** Ở bản cũ, toàn bộ thành phần giám sát nằm gói gọn trên `VM1` trong cùng phòng lab. Nếu `VM1` mất điện, đứt mạng phòng máy hoặc sập PostgreSQL nội bộ, cả hệ thống rơi vào im lặng hoàn toàn mà người trực không nhận được bất kỳ báo động nào.
 
@@ -23,16 +23,16 @@ Tuy nhiên, khi đặt hệ thống vào bối cảnh vận hành thực tế c�
 Để giải quyết trọn vẹn 5 hạn chế trên mà không cần tốn công xây dựng giao diện Web riêng (vẫn tận dụng Grafana và Telegram), nhóm nâng cấp hệ thống bằng **3 thành phần cốt lõi**:
 - **Trình biên dịch sơ đồ phụ thuộc (`render_targets.py`):** Đọc file `inventory.yml` để dựng mô hình phụ thuộc đa tầng (từ nguồn điện DC, máy chủ, container, dịch vụ web tới đường hầm VPN Cloud), tự kiểm tra lỗi khai báo vòng lặp và đóng dấu mã phiên bản (`dag_version`).
 - **Bộ xử lý tương quan & tính vùng ảnh hưởng (`Correlation & Blast Radius Engine` nâng cấp từ `webhook` trên `VM1`):** Gom các cảnh báo rời rạc về đúng thủ phạm gốc kể cả khi tin gốc tới muộn, tự sửa lại tin nhắn Telegram tại chỗ (`editMessageText`), tính toán vùng ảnh hưởng 4 mức, tự chuyển sang đường gửi thô khẩn cấp (`Fail-Open`) nếu sập CSDL và tự khôi phục trạng thái sau khi khởi động lại.
-- **Trạm canh độc lập ngoài miền lỗi (`Azure Sentinel` trên Cloud):** Đặt tách biệt hoàn toàn khỏi phòng máy để báo động ngay khi `VM1` hoặc cả mạng phòng lab sập, đồng thời làm điểm đối chứng giúp phân biệt tức thời giữa *"đứt hầm VPN"* với *"sập máy ảo Cloud"*.
+- **Trạm canh độc lập ngoài miền lỗi (`deadman` & Probe HTTPS Công cộng trên AWS EC2):** Đặt tách biệt hoàn toàn khỏi phòng máy để báo động ngay khi `VM1` hoặc cả mạng phòng lab sập, đồng thời làm điểm đối chứng giúp phân biệt tức thời giữa *"đứt hầm VPN"* với *"sập máy ảo Cloud"*.
 
 ---
 
 ## 1. Giám Sát Máy Chủ Thường, Data Center và Cloud Khác Nhau Thế Nào?
 
-| Điểm khác biệt | Máy chủ thường (`Host`) | **Data Center (`Phòng máy / IDC`)** | **Cloud (`Microsoft Azure`)** |
+| Điểm khác biệt | Máy chủ thường (`Host`) | **Data Center (`Phòng máy / IDC`)** | **Cloud (`AWS EC2`)** |
 | :--- | :--- | :--- | :--- |
-| **Cách lấy số liệu** | **Đi chung đường với hệ điều hành (In-Band):** Cài phần mềm (`node-exporter`, `cAdvisor`) bên trong máy. Máy treo hoặc tắt nguồn là mất sạch thông tin (`up = 0`). | **Có đường quản trị riêng (Out-of-Band):** Đọc thẳng chip phần cứng **BMC qua Redfish** (vẫn sống nhờ nguồn chờ dù máy đã tắt/treo) và đọc **UPS/PDU qua SNMP** (biết mất điện lưới, % pin còn lại). | **Hỏi qua API nhà cung cấp:** Không chạm được phần cứng vật lý; phải gọi `Azure Monitor API` qua Internet công cộng kết hợp điểm kiểm tra trên Cloud (`Azure Sentinel`). |
-| **Giới hạn ngầm** | Có bao nhiêu CPU/RAM/Đĩa thì hệ điều hành thấy hết. | Phụ thuộc nhiệt độ tủ Rack và công suất tải của thanh nguồn PDU. | **Bị bóp băng thông ảo hóa:** Trong máy thấy CPU/Đĩa vẫn rảnh, nhưng ứng dụng bị đơ do hết điểm tín dụng **`CPU Credits`** (dòng máy `B1s`) hoặc chạm trần `IOPS` của gói thuê. |
+| **Cách lấy số liệu** | **Đi chung đường với hệ điều hành (In-Band):** Cài phần mềm (`node-exporter`, `cAdvisor`) bên trong máy. Máy treo hoặc tắt nguồn là mất sạch thông tin (`up = 0`). | **Có đường quản trị riêng (Out-of-Band):** Đọc thẳng chip phần cứng **BMC qua Redfish** (vẫn sống nhờ nguồn chờ dù máy đã tắt/treo) và đọc **UPS/PDU qua SNMP** (biết mất điện lưới, % pin còn lại). | **Hỏi qua API nhà cung cấp:** Không chạm được phần cứng vật lý; phải gọi `AWS CloudWatch API` (`path=public_api`) kết hợp kiểm tra HTTPS công cộng qua `Caddy` (`path=public`) và trạm canh `deadman` trên EC2. |
+| **Giới hạn ngầm** | Có bao nhiêu CPU/RAM/Đĩa thì hệ điều hành thấy hết. | Phụ thuộc nhiệt độ tủ Rack và công suất tải của thanh nguồn PDU. | **Bị bóp băng thông ảo hóa:** Trong máy thấy CPU/Đĩa vẫn rảnh, nhưng ứng dụng bị đơ do hết điểm tín dụng **`CPU Credits`** (dòng máy burstable `t3.micro` / `t4g.micro` với `CPUCreditBalance`) hoặc chạm trần `IOPS` của gói thuê. |
 | **Kiểu dự phòng** | Đơn lẻ (Sống hoặc Chết). | **Dự phòng nhiều nhánh (`2N`, ví dụ 2 bộ nguồn PSU) & Chạy cầm cự bằng pin UPS.** | **Khác vị trí vật lý** với phòng máy, nối về qua đường hầm **VPN (`Tailscale`)**. |
 | **Độ trễ & Điểm mù** | Nhanh và đều (`15 giây/lần`). | Hỏi SNMP/Redfish chậm hơn (`30–60 giây/lần`). | **API Cloud trễ `1–5 phút`** làm đảo lộn thứ tự cảnh báo; **đứt VPN làm mù số liệu nội bộ dù máy Cloud vẫn đang sống**. |
 
@@ -40,29 +40,29 @@ Tuy nhiên, khi đặt hệ thống vào bối cảnh vận hành thực tế c�
 
 ## 2. Kiến Trúc Triển Khai Tổng Thể
 
-- **Khối chuyển đổi giao thức (`Exporters`):** Vì Prometheus không tự nói chuyện được với SNMP, Redfish, HTTP Probe hay Azure API, khối `Exporters` đứng giữa làm nhiệm vụ phiên dịch.
-- **Thực tế triển khai trên gói miễn phí của Azure (1 máy ảo `B1s`):**
-  - Gói miễn phí 750 giờ/tháng cho dòng `B1s` chỉ áp dụng trong **12 tháng đầu của tài khoản Azure Free** (sau 12 tháng sẽ tính phí tiêu chuẩn). Để không tốn thêm chi phí, nhóm chạy cả dịch vụ mẫu Cloud và `Azure Sentinel` trên **cùng 1 máy `B1s`**.
-  - **Hệ quả thực tế được ghi nhận rõ:**
-    - Nếu chỉ **đứt VPN**: máy `B1s` vẫn sống nên `Engine` hỏi `Sentinel /status` qua đường Internet công cộng sẽ nhận được câu trả lời ngay (`< 1 giây`), biết chắc máy Cloud không chết.
-    - Nếu **cả máy `B1s` sập thật**: `Sentinel` tắt theo nên không trả lời được. Lúc đầu `Engine` trung thực báo trạng thái **`UNKNOWN` (Chưa rõ)**, sau đó `1–5 phút` khi `Azure Monitor API` cập nhật chỉ số `VmAvailabilityMetric == 0` *(cần kiểm tra đúng tên chỉ số trên Azure Portal khi viết rule)*, `Engine` mới xác nhận máy Cloud sập (`IMPACTED`) và tự sửa lại tin nhắn Telegram.
+- **Khối chuyển đổi giao thức (`Exporters`):** Vì Prometheus không tự nói chuyện được với SNMP, Redfish, HTTP Probe hay AWS CloudWatch API, khối `Exporters` đứng giữa làm nhiệm vụ phiên dịch.
+- **Thực tế triển khai trên gói miễn phí của AWS EC2 (1 máy ảo `t3.micro` / `t4g.micro`, khóa `CpuCredits = standard`):**
+  - Hạn mức Free Tier 750 giờ/tháng cho phép vận hành 1 máy EC2 chạy đồng thời `items-api` (`memory` mode) sau `Caddy` HTTPS và tiến trình `src/agents/deadman.py`.
+  - **Hệ quả thực tế được xử lý rạch ròi theo đường quan sát (`path`):**
+    - Nếu chỉ **đứt VPN (`Tailscale`)**: các kênh `path=tailscale` bị mù (`UNKNOWN`), nhưng probe HTTPS công cộng qua `Caddy` (`path=public`) vẫn trả `200 OK` nên `Engine` chỉ mở đúng 1 sự cố gốc `vpn-tunnel` và không báo sập Cloud oan.
+    - Nếu **cả máy `EC2` sập thật** (kể cả khi đang đứt VPN): probe HTTPS công cộng (`path=public`) hoặc cảnh báo `CloudVmStatusCheckFailed` từ `AWS CloudWatch` (`path=public_api`) giữ nguyên trạng thái `DOWN` độc lập với hầm VPN, giúp `Engine` quy thuộc chính xác gốc `cloud-workload`.
 
 ```mermaid
 flowchart TB
     subgraph VM1["On-Prem: monitoring-vm1"]
         COMP["DAG Compiler (render_targets.py)"]
         PROM["Prometheus (Lọc nhiễu từng chuỗi)"]
-        EXPS["Exporters (SNMP / Redfish / Blackbox / Azure)"]
+        EXPS["Exporters (SNMP / Redfish / Blackbox / CloudWatch)"]
         AM["Alertmanager (Vận chuyển thuần túy)"]
         ENG["Correlation & Blast Radius Engine"]
         PG[("PostgreSQL 16")]
         GRAF["Grafana"]
     end
 
-    subgraph CLOUD["Miền Lỗi Độc Lập Trên Cloud: Microsoft Azure (1x VM B1s)"]
-        SENTINEL["Azure Sentinel (Canh nhịp sống & Kiểm tra nội bộ)"]
+    subgraph CLOUD["Miền Lỗi Độc Lập Trên Cloud: AWS EC2 (t3.micro / t4g.micro)"]
+        SENTINEL["deadman.py + Caddy HTTPS (Canh nhịp Watchdog & Probe ngược VM2)"]
         AZ_VM["Cloud Workload (path=tailscale)"]
-        AZ_API["Azure Monitor API (path=public_api)"]
+        AZ_API["AWS CloudWatch API (path=public_api)"]
     end
 
     subgraph TARGETS["Phòng Lab On-Prem: Máy Chủ & DC Giả Lập"]
@@ -113,7 +113,7 @@ flowchart TB
     SENTINEL -- "Gửi đồng thời (dự phòng khi TG sập)" --> DISC
 ```
 
-### Cách `Azure Sentinel` suy luận xem chuyện gì đang hỏng
+### Lịch sử tiến hóa: Từ bảng 9 dòng Sentinel (v12 ban đầu) sang `deadman.py` tinh gọn trên AWS EC2 (ADR-06)
 
 `VM1` gửi nhịp tim (`Watchdog`) mỗi phút 1 lần lên `Sentinel` theo **2 đường mạng** (`tailscale` VPN và `public` HTTPS) ở **2 chặng** (từ `Alertmanager` gửi thẳng là `stage=am`, và đi xuyên qua `Engine` rồi mới gửi là `stage=engine`), cộng thêm phép kiểm tra từ `Sentinel` về `VM2` qua VPN:
 
@@ -172,9 +172,9 @@ receivers:
 
   - name: sentinel
     webhook_configs:
-      - url: http://<azure-tailscale-ip>:9095/heartbeat?path=tailscale&stage=am
+      - url: http://<cloud-tailscale-ip>:9095/heartbeat?path=tailscale&stage=am
         send_resolved: false
-      - url: https://<azure-public-dns>/heartbeat?path=public&stage=am
+      - url: https://cloud.example.com/heartbeat?path=public&stage=am
         send_resolved: false
         http_config:
           authorization:
@@ -211,7 +211,7 @@ flowchart LR
     PG_DB[("PostgreSQL: incidents, episodes, dag_snapshots, notifications")]
     WAL[("Nhật ký WAL dự phòng trên đĩa (đã thay bằng EngineFailOpenRelay ở ADR-06)")]
     TG_OUT["Telegram Bot API"]
-    SENT_OUT["Azure Sentinel (stage=engine & GET /status)"]
+    SENT_OUT["Trạm canh Cloud / deadman trên AWS EC2"]
 
     AM_IN -- "Đẩy Webhook & Đồng bộ lúc bật máy" --> ING
     DAG_IN --> CORR
@@ -231,7 +231,7 @@ flowchart LR
 ### 3.1. Sửa tin nhắn tại chỗ, Chống nghẽn Telegram (`429`) & Đường thoát khẩn khi sập DB
 
 1. **Cách gom sự cố mà không bắt người trực phải chờ (`Gửi ngay + Sửa tin`):**
-   - Ngay khi cảnh báo đầu tiên nổ (ví dụ web `podinfo` báo lỗi ở giây 30), `Notifier` **gửi tin lên Telegram ngay lập tức** và lưu mã tin nhắn `message_id` vào bảng `notifications` trong PostgreSQL:
+   - Ngay khi cảnh báo đầu tiên nổ (ví dụ dịch vụ `items-api` báo lỗi ở giây 30), `Notifier` **gửi tin lên Telegram ngay lập tức** và lưu mã tin nhắn `message_id` vào bảng `notifications` trong PostgreSQL:
      ```sql
      CREATE TABLE IF NOT EXISTS notifications (
          incident_id     BIGINT      NOT NULL REFERENCES incidents(id),
@@ -252,12 +252,12 @@ flowchart LR
 
 ### 3.2. Cơ chế "Mốc thời gian an toàn" (`Watermark`) để biết khi nào chốt sổ sự cố
 
-- **Vấn đề thực tế:** Vì SNMP trễ `90 giây` còn Azure Monitor trễ tới `5 phút`, làm sao `Engine` biết *"đã đợi đủ lâu để chắc chắn không còn cảnh báo gốc nào tới muộn nữa"*?
+- **Vấn đề thực tế:** Vì SNMP trễ `90 giây` còn AWS CloudWatch API trễ tới `5 phút`, làm sao `Engine` biết *"đã đợi đủ lâu để chắc chắn không còn cảnh báo gốc nào tới muộn nữa"*?
 - **Cách tính đơn giản:**
-  1. Mỗi nguồn $s$ được gắn độ trễ tối đa $L_s$ (`Prometheus nội bộ`: $30\text{s}$, `SNMP/Redfish`: $90\text{s}$, `Azure Monitor`: $300\text{s}$). Mốc an toàn của nguồn $s$ là:
+  1. Mỗi nguồn $s$ được gắn độ trễ tối đa $L_s$ (`Prometheus nội bộ`: $30\text{s}$, `SNMP/Redfish`: $90\text{s}$, `AWS CloudWatch`: $300\text{s}$). Mốc an toàn của nguồn $s$ là:
      $$W_s(t) = (\text{thời gian sự kiện mới nhất nhận từ } s) - L_s$$
-     Nếu nguồn đó đang êm ả không có lỗi nào nhưng vẫn sống khỏe (`Watchdog` chạy và `up == 1`), ta lấy $W_s(t) = t_{\text{hiện tại}} - L_s$. Riêng `Azure Monitor` phải lấy theo mốc thời gian của điểm số liệu mới nhất trả về từ API.
-  2. Với mỗi sự cố $I$ bắt đầu lúc $t_0(I)$, ta **chỉ xét tập các nguồn $\mathcal{S}(I)$ có liên quan đến nhánh hạ tầng của sự cố đó** (nhờ vậy sự cố dưới phòng máy chỉ chờ tối đa `90 giây` của SNMP chứ không bao giờ bị vạ lây `5 phút` của Azure!):
+     Nếu nguồn đó đang êm ả không có lỗi nào nhưng vẫn sống khỏe (`Watchdog` chạy và `up == 1`), ta lấy $W_s(t) = t_{\text{hiện tại}} - L_s$. Riêng `AWS CloudWatch` lấy theo mốc thời gian của điểm số liệu mới nhất trả về từ API.
+  2. Với mỗi sự cố $I$ bắt đầu lúc $t_0(I)$, ta **chỉ xét tập các nguồn $\mathcal{S}(I)$ có liên quan đến nhánh hạ tầng của sự cố đó** (nhờ vậy sự cố dưới phòng máy chỉ chờ tối đa `90 giây` của SNMP chứ không bao giờ bị vạ lây `5 phút` của CloudWatch!):
      $$W(I, t) = \min_{s \in \mathcal{S}(I)} W_s(t)$$
      - Khi $W(I, t) \ge t_0(I)$: **Chốt nguyên nhân gốc**.
      - Khi $W(I, t) \ge t_0(I) + (\text{tổng propagation\_delay lớn nhất trong nhánh})$: **Chốt toàn bộ danh sách ảnh hưởng**.
@@ -281,7 +281,7 @@ flowchart LR
 | **Trong máy chủ / Container / Web (`In-Band`)** | `0 – 15s` | `30 – 75s` | `< 1s` | **`30 – 90 giây`** |
 | **Nguồn UPS / PDU / BMC phòng máy (`SNMP / Redfish`)** | `0 – 60s` | `30 – 75s` | `< 1s` | **`30 – 135 giây`** |
 | **Đứt hầm VPN *(kiểm tra qua `Sentinel /status`)*** | `0 – 15s` | `30 – 60s` | `< 2s` | **`30 – 77 giây`** |
-| **Hết Quota Cloud / Sập máy Cloud đơn lẻ (`Azure API`)** | `60 – 300s` | `15 – 45s` | `< 1s` | **`75 – 345 giây`** |
+| **Hết Quota Cloud / Sập máy Cloud đơn lẻ (`AWS CloudWatch API`)** | `60 – 300s` | `15 – 45s` | `< 1s` | **`75 – 345 giây`** |
 
 ---
 
@@ -454,10 +454,10 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **1. Tương quan theo đồ thị phụ thuộc & dự phòng `k-of-n`** *(Mục 5.1, 5.2)* | • Đồ thị sự kiện viễn thông NOC của Yemini và cs. `[1]`<br>• Đồ thị mẫu nhân quả theo tô-pô của **MetaRCA (2026)** `[2]`<br>• Chuẩn phần cứng **DMTF Redfish** & **RFC 1628 (UPS-MIB)** `[3]` | Các mô hình cơ bản thường giả định quan hệ cha–con nhị phân đơn giản, chưa kết hợp đồng thời cổng dự phòng nguồn kép (`1-of-2`) với thời gian cầm cự pin và điểm mù mạng. | • Tách rạch ròi **cạnh vận hành** và **cạnh quan sát (`vpn-tunnel`)** để đứt VPN không làm sai lệch cổng dự phòng.<br>• Đưa ra **công thức thống kê thứ tự $\text{TTL}(v) = t_{(h_{\text{now}} - q + 1)}$** tính chính xác thời gian cầm cự cho mọi cổng `ALL / ANY / k-of-n`.<br>• Tự động phát hiện khai báo sai dây nguồn trong `inventory.yml` nhờ cờ **`topology_mismatch`**. |
 | **2. Logic 3 giá trị (`UP / DOWN / UNKNOWN`) tách trạng thái quan sát** *(Mục 5.1, 5.2)* | • Logic 3 giá trị mạnh của Kleene ($K_3$) `[4]`<br>• Tư tưởng nhận biết suy giảm đường ống thu thập của **When GPUs Fail Quietly (2026)** `[5]` | Hệ thống giám sát phổ thông hay gộp mất kết nối (`up == 0`) thành `DOWN` (gây báo giả khi đứt VPN) hoặc bỏ qua làm tự đóng sự cố giả. | • Thiết kế **Bảng hợp nhất 9 trường hợp `obs(v) × inf(v)`** đóng kín toàn bộ tổ hợp trạng thái giữa đo trực tiếp và suy diễn từ cha.<br>• Định nghĩa đủ 4 lớp vùng ảnh hưởng (`Impacted`, `Unknown`, `Degraded` có điều kiện $d \ge 1$, `At-Risk`). |
-| **3. Watermark theo nhánh sự cố & Gửi ngay + Sửa tin tại chỗ** *(Mục 3.1, 3.2)* | • Mô hình `Event-Time Watermark` xử lý dữ liệu đến trễ của Google Dataflow (Akidau và cs.) `[6]` | Watermark chuẩn giữ kết quả trong bộ đệm chờ nguồn chậm nhất toàn hệ thống (nếu chờ `Azure API` 5 phút mới báo động thì quá chậm cho vận hành). | • Thu hẹp thành **Watermark cục bộ chỉ tính trên nhánh tổ tiên liên quan $\mathcal{S}(I)$** (để độ trễ 5 phút của Cloud không giữ chân sự cố 90 giây dưới phòng máy), kèm trần chống kẹt `stabilized_by_timeout`.<br>• Kết hợp chiến lược **Gửi ngay (`0s` buffer) + Sửa thẻ qua `editMessageText`**: vừa giữ nguyên tốc độ báo động đầu tiên, vừa gom gọn thành 1 thẻ sự cố khi tin gốc đến muộn. |
+| **3. Watermark theo nhánh sự cố & Gửi ngay + Sửa tin tại chỗ** *(Mục 3.1, 3.2)* | • Mô hình `Event-Time Watermark` xử lý dữ liệu đến trễ của Google Dataflow (Akidau và cs.) `[6]` | Watermark chuẩn giữ kết quả trong bộ đệm chờ nguồn chậm nhất toàn hệ thống (nếu chờ `AWS CloudWatch API` 5 phút mới báo động thì quá chậm cho vận hành). | • Thu hẹp thành **Watermark cục bộ chỉ tính trên nhánh tổ tiên liên quan $\mathcal{S}(I)$** (để độ trễ 5 phút của Cloud không giữ chân sự cố 90 giây dưới phòng máy), kèm trần chống kẹt `stabilized_by_timeout`.<br>• Kết hợp chiến lược **Gửi ngay (`0s` buffer) + Sửa thẻ qua `editMessageText`**: vừa giữ nguyên tốc độ báo động đầu tiên, vừa gom gọn thành 1 thẻ sự cố khi tin gốc đến muộn. |
 | **4. Quy thuộc đa sự cố xảy ra đồng thời** *(Mục 5.3)* | • Lý thuyết nhân quả phản thực tế (*But-For Counterfactuals* & *Actual Causality*) của Pearl / Halpern–Pearl `[7]` | Chưa được cụ thể hóa thành thuật toán chạy trực tiếp trên sơ đồ phụ thuộc hạ tầng có nhiều lỗi chồng lấp và triệu chứng cảm ứng ở nút trung gian. | • Xây dựng thuật toán quy thuộc tất định độ phức tạp $O(|R| \cdot (|V| + |E|))$ đặt $\text{obs}_{-r}(r) := \text{UP}$ và $\text{obs}_{-r}(v) := \text{NONE}$ cho mọi $v \notin R$, kèm quy tắc xử lý **thừa nguyên nhân** khi 2 nguồn cổng `ALL` cùng sập. |
 | **5. Giảm cảnh báo dư thừa đa tầng không cộng dồn độ trễ** *(Mục 4)* | • Luật kiên trì cửa sổ trượt `N-of-K` và thời gian hồi của **Falcon (2026)** `[8]`<br>• Nguyên tắc cảnh báo trong Google SRE `[9]` | Nếu bật chồng lọc nhiễu ở cả Prometheus, Alertmanager và Engine thì thời gian phát hiện bị đội lên trên 10 phút. | • Phân quyền chống nhiễu 3 tầng **không chồng trễ** (Prometheus lọc nội chuỗi bằng Hysteresis 2 ngưỡng + `N-of-K`; Alertmanager thuần vận chuyển `0s`; Engine gom liên chuỗi & khóa `Flap`). |
-| **6. Tự giám sát ngoài miền lỗi & Tự hồi phục sau sự cố** *(Mục 2, 3)* | • Mẫu thiết kế *Dead-man's switch (Watchdog)* trong Google SRE `[9]` | Watchdog đặt cùng miền lỗi với `VM1` sẽ im lặng theo khi sập máy giám sát; còn nếu Engine chết mà không có đường vòng thì mất toàn bộ cảnh báo. | • Triển khai công tắc người chết `deadman/deadman.py` trên EC2 ngoài miền lỗi nhận nhịp `Watchdog` từ Alertmanager (`CLN-03`), kết hợp cạnh quan sát `observed_via: vpn-tunnel` suy ra `UNKNOWN` khi đứt VPN.<br>• Triển khai đường vòng Fail-Open bằng rule `EngineFailOpenRelay` qua `telegram-direct` khi Engine chết (`CLN-02`) và `Reconciler` đồng bộ lại trạng thái khi Engine sống dậy. |
+| **6. Tự giám sát ngoài miền lỗi & Tự hồi phục sau sự cố** *(Mục 2, 3)* | • Mẫu thiết kế *Dead-man's switch (Watchdog)* trong Google SRE `[9]` | Watchdog đặt cùng miền lỗi với `VM1` sẽ im lặng theo khi sập máy giám sát; còn nếu Engine chết mà không có đường vòng thì mất toàn bộ cảnh báo. | • Triển khai công tắc người chết `src/agents/deadman.py` trên EC2 ngoài miền lỗi nhận nhịp `Watchdog` từ Alertmanager (`CLN-03`), kết hợp cạnh quan sát `observed_via: vpn-tunnel` suy ra `UNKNOWN` khi đứt VPN.<br>• Triển khai đường vòng Fail-Open bằng rule `EngineFailOpenRelay` qua `telegram-direct` khi Engine chết (`CLN-02`) và `Reconciler` đồng bộ lại trạng thái khi Engine sống dậy. |
 
 ### 7.2. Danh mục tài liệu tham khảo chính
 
@@ -480,4 +480,4 @@ flowchart LR
 3. **Bước 3 (Viết Test tự động):**
    - Viết `unittest` đầu tiên bằng đúng kịch bản JSONL mẫu ở Mục 6.1.
    - Viết kiểm thử tính chất (`property tests`) cho 3 quy luật luôn đúng: *(a) cha tệ đi thì con không thể khỏe lên*, *(b) thủ phạm gốc không tự nằm trong danh sách nạn nhân của chính nó ($v \ne r$)*, và *(c) mọi thiết bị gặp vấn đề mà không phải gốc đều phải tìm được ít nhất 1 thủ phạm gốc chịu trách nhiệm*.
-4. **Bước 4 (Đối chiếu đáp án độc lập):** Giao cho một thành viên khác trong nhóm đọc trực tiếp Mục 5 của tài liệu này để kiểm chứng độc lập đáp án các kịch bản đa gốc, sau đó chạy đối chiếu kết quả với `monitoring/webhook/tests/test_correlator.py`.
+4. **Bước 4 (Đối chiếu đáp án độc lập):** Giao cho một thành viên khác trong nhóm đọc trực tiếp Mục 5 của tài liệu này để kiểm chứng độc lập đáp án các kịch bản đa gốc, sau đó chạy đối chiếu kết quả với `src/engine/tests/test_correlator.py`.

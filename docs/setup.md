@@ -112,19 +112,19 @@ sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml ps
 
 ### 4.1. Secret của Alertmanager (đường đi vòng và deadman)
 
-Alertmanager đọc token từ file trong thư mục `monitoring/alertmanager/`, được
+Alertmanager đọc token từ file trong thư mục `deploy/vm1-monitoring/alertmanager/`, được
 mount vào `/etc/alertmanager`. Hai file này đã nằm trong `.gitignore`, **không
 commit**:
 
 ```bash
 # Token bot Telegram (cùng bot với TELEGRAM_BOT_TOKEN trong .env)
-install -m 600 /dev/null monitoring/alertmanager/telegram_bot_token
-nano monitoring/alertmanager/telegram_bot_token      # dán token, một dòng
+install -m 600 /dev/null deploy/vm1-monitoring/alertmanager/telegram_bot_token
+nano deploy/vm1-monitoring/alertmanager/telegram_bot_token      # dán token, một dòng
 # Bearer token của deadman trên EC2 (CLN-03), chỉ cần khi đặt DEADMAN_URL
-install -m 600 /dev/null monitoring/alertmanager/deadman_token
-nano monitoring/alertmanager/deadman_token
+install -m 600 /dev/null deploy/vm1-monitoring/alertmanager/deadman_token
+nano deploy/vm1-monitoring/alertmanager/deadman_token
 # Container alertmanager chạy user nobody (65534)
-sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmanager/deadman_token
+sudo chown 65534 deploy/vm1-monitoring/alertmanager/telegram_bot_token deploy/vm1-monitoring/alertmanager/deadman_token
 ```
 
 **Không sửa tay `alertmanager.yml` trên VM1** (OPS-03):
@@ -139,7 +139,7 @@ sudo chown 65534 monitoring/alertmanager/telegram_bot_token monitoring/alertmana
   bằng 0). Khi `.env` có `DEADMAN_URL`, `compose.yaml` tự sinh khối
   `webhook_configs:` trỏ tới `<DEADMAN_URL>/ping` kèm
   `credentials_file: /etc/alertmanager/deadman_token` vào `/tmp/alertmanager.yml`
-  lúc khởi động. Cách dựng deadman: [../deadman/README.md](../deadman/README.md).
+  lúc khởi động. Cách dựng deadman: [../deploy/ec2-cloud/deadman.md](../deploy/ec2-cloud/deadman.md).
 
 Alertmanager đọc bản trong `/tmp`, nên sau mỗi lần `git pull` đổi
 `alertmanager.yml` hoặc đổi `TELEGRAM_CHAT_ID` / `DEADMAN_URL` phải **restart** /
@@ -170,7 +170,7 @@ luôn giữ **tối đa 1 VM chạy liên tục** để không phát sinh phí v
    (Tailscale direct). **Không mở `9097` hay `9100` ra Internet công cộng.**
 2. **Cài `Tailscale`, `prometheus-node-exporter` và deadman:** node-exporter chỉ
    lắng nghe trên giao diện Tailscale; deadman làm theo
-   [../deadman/README.md](../deadman/README.md).
+   [../deploy/ec2-cloud/deadman.md](../deploy/ec2-cloud/deadman.md).
 3. **Khai báo `cloud-workload` trên `VM1`:** bỏ comment mục `cloud-workload`
    (`path: tailscale`, `profiles: [node, icmp]`) trong `inventory.yml` với IP
    Tailscale của máy Cloud (topology đã có `observed_via: [vpn-tunnel]`), chạy lại
@@ -195,13 +195,13 @@ không còn cách nào biết máy Cloud sống hay chết.
 A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến tủ
 `rack-01-env` (ENTITY-SENSOR-MIB, UDP `1163`) và switch `sw-01` (IF-MIB, UDP
 `1164`); PDU và BMC máy chủ (kèm NIC và GPU0) trả lời Redfish thật (TCP
-`8001`/`8002`/`8003`). Lỗi được gạt bằng `workload/dc-sim/simctl` trên host `VM2`.
+`8001`/`8002`/`8003`). Lỗi được gạt bằng `src/dcsim/simctl` trên host `VM2`.
 `snmp-exporter` luôn chạy trên VM1 vì cũng dùng cho `snmpd` thật.
 
 1. **VM2:** bật container (profile `sim`) và mở tường lửa cho `VM1`:
    ```bash
    sudo docker compose -f deploy/vm2-workload/compose.yaml --profile sim up -d --build dc-sim
-   python3 workload/dc-sim/simctl status
+   python3 src/dcsim/simctl status
    # nếu bật ufw (thay <IP_VM1>):
    sudo ufw allow from <IP_VM1> to any port 1161:1164 proto udp
    sudo ufw allow from <IP_VM1> to any port 8001:8003 proto tcp
@@ -210,7 +210,7 @@ A/B). UPS trả lời SNMP thật (UPS-MIB, UDP `1161`/`1162`), cảm biến t�
    đầy đủ: VM2, dịch vụ, nhánh Cloud **và** 7 thiết bị DC), điền IP (`address`
    của thiết bị DC = IP của `VM2`), rồi:
    ```bash
-   cp inventory.sim.example.yml inventory.yml   # rồi điền IP
+   cp deploy/inventories/inventory.sim.example.yml inventory.yml   # rồi điền IP
    python3 src/tools/render_targets.py --inventory-file inventory.yml
    sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml --profile sim up -d --build snmp-exporter redfish-exporter
    sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d --force-recreate prometheus webhook
@@ -226,19 +226,19 @@ Kịch bản lỗi (chạy trên `VM2`, từ thư mục repo):
 
 | Lệnh | Mong đợi trên Telegram (sau ~1 phút) |
 |---|---|
-| `workload/dc-sim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
-| `workload/dc-sim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
-| `workload/dc-sim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không mở sự cố mới (ENG-09) |
-| `workload/dc-sim/simctl delay 60` rồi `workload/dc-sim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
-| `workload/dc-sim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
-| `workload/dc-sim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
-| `workload/dc-sim/simctl temp 38` / `humidity 85` | thẻ "Bất thường" RackTempHigh / RackHumidityOutOfRange tại `rack-01-env` |
-| `workload/dc-sim/simctl gpu-hot` / `gpu-ecc 3` | thẻ "Bất thường" GpuOverheat / GpuEccErrors tại `dc01-srv01` |
-| `workload/dc-sim/simctl normal --couple-start podinfo` | mọi thẻ chuyển ✅ RESOLVED |
+| `src/dcsim/simctl ups-down ups-b` | 1 thẻ gốc `ups-b` (UpsOutputLost); `pdu-b` IMPACTED, `dc01-srv01-power` và `sw-01` DEGRADED |
+| `src/dcsim/simctl on-battery ups-a --runtime 900` | 1 thẻ gốc `ups-a` (UpsOnBattery, `buffering`), nhóm AT_RISK kèm TTL ~15 phút; không có thẻ `mains` vì `ups-b` vẫn có điện lưới |
+| `src/dcsim/simctl blackout --runtime 120` | 1 thẻ gốc `mains` (MainsPowerLost, DC-04): UPS/PDU/máy chủ AT_RISK kèm TTL, rồi IMPACTED khi pin cạn, sửa tại chỗ trên cùng thẻ, không mở sự cố mới (ENG-09) |
+| `src/dcsim/simctl delay 60` rồi `src/dcsim/simctl ups-down ups-b --couple-stop podinfo` | ContainerDown `podinfo` tới trước, lỗi nguồn tới sau 60 giây; hai sự cố riêng vì `podinfo` không nằm trong nhánh nguồn DC (kiểm tra không bị gộp nhầm) |
+| `src/dcsim/simctl switch-down` | 1 thẻ gốc `sw-01` (SwitchUnreachable, chưa xác định), `dc01-srv01` IMPACTED sau ~2 phút (ServerNetworkLinkDown) |
+| `src/dcsim/simctl port-down 1` | thẻ "Bất thường" SwitchPortDown tại `sw-01` (máy chủ còn NIC2) |
+| `src/dcsim/simctl temp 38` / `humidity 85` | thẻ "Bất thường" RackTempHigh / RackHumidityOutOfRange tại `rack-01-env` |
+| `src/dcsim/simctl gpu-hot` / `gpu-ecc 3` | thẻ "Bất thường" GpuOverheat / GpuEccErrors tại `dc01-srv01` |
+| `src/dcsim/simctl normal --couple-start podinfo` | mọi thẻ chuyển ✅ RESOLVED |
 
 `--couple-stop`/`--couple-start` gọi `docker compose stop/start` (tự thêm
 `sudo` nếu user không có quyền Docker). Trạng thái lưu ở
-`workload/dc-sim/state/state.json` (gitignored); xóa file này = về bình thường.
+`deploy/dc-sim/state/state.json` (gitignored); xóa file này = về bình thường.
 
 ---
 
@@ -309,7 +309,7 @@ episode có fingerprint bắt đầu bằng `seed-`); nạp lại nhiều lần 
 ```bash
 sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
   sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-  < monitoring/webhook/tests/fixtures/seed_incidents.sql
+  < src/engine/tests/fixtures/seed_incidents.sql
 ```
 
 - **Chốt chặn:** nếu DB đã có sự cố thật (id < 900001), file seed dừng lại
@@ -317,7 +317,7 @@ sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -
   một cách tường minh:
 
   ```bash
-  (echo "SET moni.allow_seed = 'on';"; cat monitoring/webhook/tests/fixtures/seed_incidents.sql) | \
+  (echo "SET moni.allow_seed = 'on';"; cat src/engine/tests/fixtures/seed_incidents.sql) | \
     sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
   ```
@@ -333,7 +333,7 @@ sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -
   ```bash
   sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-    < monitoring/webhook/tests/fixtures/unseed_incidents.sql
+    < src/engine/tests/fixtures/unseed_incidents.sql
   ```
 
   Nhớ dọn trước khi đo KPI thật, vì các ô thống kê đếm cả dữ liệu mẫu. Nếu đã
@@ -345,9 +345,9 @@ sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -
 
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -m unittest discover -s monitoring/webhook/tests -v
-python3 -m unittest discover -s deadman/tests -v
-python3 -m unittest discover -s workload/dc-sim/tests -v
+python3 -m unittest discover -s src/engine/tests -v
+python3 -m unittest discover -s deploy/ec2-cloud/tests -v
+python3 -m unittest discover -s deploy/dc-sim/tests -v
 ```
 
 Các truy vấn SQL của dashboard Sự cố chạy thật trên PostgreSQL khi có

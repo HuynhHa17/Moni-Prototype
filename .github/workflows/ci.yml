@@ -101,16 +101,6 @@ jobs:
               sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:\n      - url: ${AM_DEADMAN_URL%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token|" /tmp/alertmanager.yml
               amtool check-config /tmp/alertmanager.yml
             '
-          docker run --rm --entrypoint /bin/sh \
-            -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
-            -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
-            -e AM_DEADMAN_URL=https://deadman.example.com/ \
-            prom/alertmanager:v0.28.1 \
-            -c '
-              sed "s/chat_id: -1000000000000\$/chat_id: ${AM_TELEGRAM_CHAT_ID:--1000000000000}/" /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
-              printf "    webhook_configs:\n      - url: %s/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token\n" "${AM_DEADMAN_URL%/}" >> /tmp/alertmanager.yml
-              amtool check-config /tmp/alertmanager.yml
-            '
       - name: Verify Alertmanager routing (Watchdog on both routes, Engine bypass)
         run: |
           route() {
