@@ -17,10 +17,10 @@ Việc chuyển đổi từ dịch vụ mẫu cũ (`podinfo`) sang ứng dụng 
 
 Luôn nâng cấp **đối tượng bị giám sát trước, mặt phẳng giám sát sau** để tránh nổ cảnh báo giả trong lúc chuyển giao:
 
-### Bước 1 — Xuất bản & Xác nhận Image `items-api:v1.0.0`
-Xác nhận GitHub Actions bên repo `HuynhHa17/items-api` đã đẩy thành công image `linux/amd64` lên GHCR kèm mã băm bất biến (`digest`):
+### Bước 1 — Xuất bản & Xác nhận Image `items-api:v1.0.1`
+Xác nhận GitHub Actions bên repo `HuynhHa17/items-api` đã đẩy thành công image đa kiến trúc (`linux/amd64,linux/arm64`) lên GHCR kèm mã băm bất biến (`digest`):
 ```text
-ghcr.io/huynhha17/items-api:v1.0.0@sha256:3cdfe5a1e4830a299892f62243aa13f27a3026c58bce631b93bc78253c74f174
+ghcr.io/huynhha17/items-api:v1.0.1@sha256:d971db41fe779c2898b24e04b9d698684a14a23af1694fbecd84b38779e5d853
 ```
 
 ### Bước 2 — Cập nhật `VM2` (On-Prem Workload)
