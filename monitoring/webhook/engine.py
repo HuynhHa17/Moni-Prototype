@@ -61,6 +61,10 @@ VALID_STATES = frozenset({"down", "buffering", "unknown", ANOMALY})
 # Alert label -> DAG node, most specific first: a service alert lands on the
 # service node, not on its machine. A value only matches a node id or alias.
 NODE_LABELS = ("node", "service", "container_label_com_docker_compose_service", "host")
+# Out-of-band telemetry paths that do not traverse an observation tunnel
+# (e.g. vpn-tunnel). Episodes without a path label are conservatively treated
+# as traversing the downed observation channel.
+OUT_OF_BAND_PATHS = frozenset({"public", "public_api"})
 SEVERITY_ORDER = ("info", "warning", "critical")
 # Alerts about the Engine itself: Alertmanager sends them straight to Telegram
 # (telegram-direct). They never become incident cards.
@@ -583,12 +587,17 @@ class Engine:
         """Nodes whose anomalies belong with the incident of ``root``."""
         return {root} | affected | descendants(self.dag, root)
 
-    def _observe(self, episodes: list):
+    def _observe(self, episodes: list, *, channel_down: bool = False):
         states = []
         for ep in episodes:
             if ep.get("forced_unknown") or ep["fingerprint"] in self._unknown:
                 states.append(UNKNOWN)
                 continue
+            if channel_down:
+                path = str(ep["labels"].get("path") or "").strip().lower()
+                if path not in OUT_OF_BAND_PATHS:
+                    states.append(UNKNOWN)
+                    continue
             raw = str(ep["labels"].get(STATE_LABEL, "down")).lower()
             states.append(Buffering(None) if raw == "buffering" else UNKNOWN if raw == "unknown" else DOWN)
         if DOWN in states:
@@ -650,11 +659,14 @@ class Engine:
         obs = {node: self._observe(eps) for node, eps in by_node.items()}
         self._ttl = {node: _ttl_of(eps, now) for node, eps in by_node.items()
                      if isinstance(obs[node], Buffering)}
-        # CLN-03: a node seen only through an observation channel (cloud-workload
-        # observed_via vpn-tunnel) is blind, never DOWN, while that channel is DOWN.
+        # CLN-03: while an observation channel (e.g. vpn-tunnel) is DOWN, only
+        # episodes traversing that channel (or lacking a path label) become
+        # UNKNOWN; independent out-of-band paths (public, public_api) keep their state.
         for src, child in self.dag.observations:
-            if obs.get(src) == DOWN and obs.get(child) in (DOWN, UNKNOWN):
-                obs[child] = UNKNOWN
+            if obs.get(src) == DOWN and child in by_node:
+                obs[child] = self._observe(by_node[child], channel_down=True)
+                if not isinstance(obs[child], Buffering):
+                    self._ttl.pop(child, None)
         open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
         held = self._held_roots(conn, open_incs.values(), obs, now)
         for root in held:
