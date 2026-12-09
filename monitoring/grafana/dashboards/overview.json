@@ -49,6 +49,13 @@
       "url": "/d/moni-incidents/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
+    },
+    {
+      "title": "DC (Mô phỏng)",
+      "type": "link",
+      "url": "/d/moni-dc/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
     }
   ],
   "panels": [

@@ -182,6 +182,12 @@ class ServiceDashboardTests(unittest.TestCase):
         steps = [s["value"] for s in self.panels[12]["fieldConfig"]["defaults"]["thresholds"]["steps"]]
         self.assertEqual(steps, [None, 0.6, 1.44])
 
+    def test_fault_injection_and_build_info_panels(self):
+        self.assertIn('app_fault_active{job="items-api",host="$host"}', self.panels[105]["targets"][0]["expr"])
+        self.assertIn('app_build_info{job="items-api",host="$host"}', self.panels[106]["targets"][0]["expr"])
+        self.assertIn('app_fault_active{job="items-api",host="$host"}', self.panels[107]["targets"][0]["expr"])
+        self.assertFalse(self.panels[107]["fieldConfig"]["defaults"]["custom"]["spanNulls"])
+
     def test_panels_do_not_overlap_or_leak_instance_or_bridge_nulls(self):
         cells = {}
         for panel in self.dashboard["panels"]:
@@ -225,8 +231,8 @@ class ContainerDashboardTests(unittest.TestCase):
 
 
 class AllDashboardsSuiteTests(unittest.TestCase):
-    FILES = ("overview.json", "host.json", "container.json", "service.json")
-    EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service"}
+    FILES = ("overview.json", "host.json", "container.json", "service.json", "dc.json")
+    EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service", "moni-dc"}
 
     def setUp(self):
         dash_dir = ROOT / "monitoring/grafana/dashboards"
@@ -235,13 +241,26 @@ class AllDashboardsSuiteTests(unittest.TestCase):
             for name in self.FILES
         }
 
-    def test_four_dashboards_have_expected_uids_and_cross_links(self):
+    def test_five_dashboards_have_expected_uids_and_cross_links(self):
         self.assertEqual({d["uid"] for d in self.dashboards.values()}, self.EXPECTED_UIDS)
         for name, doc in self.dashboards.items():
             with self.subTest(dashboard=name):
                 urls = [link["url"] for link in doc.get("links", [])]
-                for uid in self.EXPECTED_UIDS:
+                core_uids = {"moni-overview", "moni-vm2", "moni-container", "moni-service"}
+                for uid in core_uids:
                     self.assertTrue(any(f"/d/{uid}/" in u for u in urls), f"{name} missing link to {uid}")
+        overview_urls = [link["url"] for link in self.dashboards["overview.json"].get("links", [])]
+        self.assertTrue(any("/d/moni-dc/" in u for u in overview_urls), "overview.json missing link to moni-dc")
+
+    def test_dc_dashboard_keeps_no_data_explicit_and_covers_power_env_gpu(self):
+        dc = self.dashboards["dc.json"]
+        panels = {p["id"]: p for p in dc["panels"]}
+        for pid in (1, 2, 4, 5, 6, 7):
+            expr = panels[pid]["targets"][0]["expr"]
+            self.assertIn("vector(-1)", expr, f"dc.json panel {pid} must distinguish missing telemetry")
+        self.assertIn("ups_battery_runtime_seconds", panels[9]["targets"][0]["expr"])
+        self.assertIn("rack_temperature_celsius", panels[10]["targets"][0]["expr"])
+        self.assertIn("redfish_gpu_temperature_celsius", panels[12]["targets"][0]["expr"])
 
     def test_all_dashboards_respect_grid_legend_and_null_rules(self):
         for name, doc in self.dashboards.items():
