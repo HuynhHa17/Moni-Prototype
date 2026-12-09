@@ -468,12 +468,31 @@ def _wait_alert_firing(prom_url: str, alertname: str, timeout_s: float) -> float
     raise TimeoutError(f"Timed out waiting for alert {alertname} firing")
 
 
-def _ssh(host: str, cmd: str) -> None:
-    subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd], check=True)
+def _invoke_demo_sh(scenario: str, action: str, args, *, dry_run: bool = False) -> None:
+    """Delegate live fault injection and recovery to the unified root demo.sh CLI."""
+    cmd = [
+        "bash",
+        str(ROOT / "demo.sh"),
+        "--vm2-ssh",
+        args.vm2_ssh,
+        "--ec2-ssh",
+        args.ec2_ssh,
+        "--prom-url",
+        args.prom_url,
+        "--admin-url",
+        args.admin_url,
+    ]
+    if dry_run:
+        cmd.append("--dry-run")
+    cmd.extend([scenario, action])
+    env = dict(os.environ)
+    if getattr(args, "fault_token", ""):
+        env["WORKLOAD_FAULT_TOKEN"] = args.fault_token
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
 def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
-    """Execute one real end-to-end fault/recovery cycle in the 3-VM lab."""
+    """Execute one real end-to-end fault/recovery cycle in the 3-VM lab via demo.sh."""
     alert_map = {
         "db_outage": "WorkloadDatabaseDown",
         "items_api_outage": "ServiceHttpDown",
@@ -487,72 +506,18 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
         "dc_2n_blackout": "MainsPowerLost",
     }
     target_alert = alert_map[spec.name]
-    vm2 = args.vm2_ssh
-    ec2 = args.ec2_ssh
+    if spec.name == "vm2_host_outage":
+        raise ValueError("Live automated toggle unsupported for vm2_host_outage (power off VM2 manually)")
+    if spec.name == "slo_5xx_burn" and not args.fault_token:
+        raise ValueError("--fault-token is required for live slo_5xx_burn")
 
     def cleanup():
-        if spec.name == "db_outage":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres")
-        elif spec.name == "items_api_outage":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start items-api")
-        elif spec.name == "nginx_outage":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx")
-        elif spec.name == "slo_5xx_burn":
-            _http_json(
-                f"{args.admin_url.rstrip('/')}/admin/fault",
-                method="DELETE",
-                headers={"Authorization": f"Bearer {args.fault_token}"},
-            )
-        elif spec.name == "disk_almost_full":
-            _ssh(vm2, "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh clean")
-        elif spec.name == "host_high_cpu":
-            _ssh(vm2, "pkill -f cpu-load.sh || true")
-        elif spec.name == "vpn_tunnel_cut":
-            subprocess.run(["sudo", "tailscale", "up"], check=False)
-        elif spec.name == "vpn_cut_with_cloud_down":
-            subprocess.run(["sudo", "tailscale", "up"], check=False)
-            _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start items-api")
-        elif spec.name == "dc_2n_blackout":
-            _ssh(vm2, "cd ~/Moni-Prototype && src/dcsim/simctl normal")
+        _invoke_demo_sh(spec.name, "stop", args)
 
-    # Inject fault and record exact t0
-    if spec.name == "db_outage":
-        t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop postgres")
-    elif spec.name == "items_api_outage":
-        t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop items-api")
-    elif spec.name == "nginx_outage":
-        t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx")
-    elif spec.name == "slo_5xx_burn":
-        if not args.fault_token:
-            raise ValueError("--fault-token is required for live slo_5xx_burn")
-        _http_json(
-            f"{args.admin_url.rstrip('/')}/admin/fault",
-            method="POST",
-            body={"error_rate": 0.25, "ttl_s": 300},
-            headers={"Authorization": f"Bearer {args.fault_token}"},
-        )
+    t0 = time.time()
+    _invoke_demo_sh(spec.name, "start", args)
+    if spec.name == "slo_5xx_burn":
         t0 = _wait_prom_metric(args.prom_url, 'app_fault_active{type="error_rate"}', 1.0, 45.0)
-    elif spec.name == "disk_almost_full":
-        t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh fill")
-    elif spec.name == "host_high_cpu":
-        t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh 210 >/dev/null 2>&1 &")
-    elif spec.name == "vpn_tunnel_cut":
-        t0 = time.time()
-        subprocess.run(["sudo", "tailscale", "down"], check=True)
-    elif spec.name == "vpn_cut_with_cloud_down":
-        t0 = time.time()
-        _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop items-api")
-        subprocess.run(["sudo", "tailscale", "down"], check=True)
-    elif spec.name == "dc_2n_blackout":
-        t0 = time.time()
-        _ssh(vm2, "cd ~/Moni-Prototype && src/dcsim/simctl blackout")
-    else:
-        raise ValueError(f"Live automated toggle unsupported for {spec.name}")
 
     detected = 0
     t_alert = t0
@@ -661,7 +626,7 @@ def main() -> int:
     parser.add_argument("--admin-url", default="http://127.0.0.1:9999")
     parser.add_argument("--fault-token", default="")
     parser.add_argument("--vm2-ssh", default="moni@workload-vm2")
-    parser.add_argument("--ec2-ssh", default="ubuntu@moni-sentinel")
+    parser.add_argument("--ec2-ssh", default="ubuntu@cloud-workload")
     args = parser.parse_args()
 
     if args.n < 1:
