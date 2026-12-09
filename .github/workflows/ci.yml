@@ -61,12 +61,15 @@ jobs:
           cp .env.example .env
           docker compose -f monitoring/compose.yaml config -q
           docker compose -f workload/compose.yaml config -q
+          docker compose -f cloud/compose.yaml config -q
           docker compose -f monitoring/compose.yaml --profile sim config -q
+          docker compose -f monitoring/compose.yaml --profile cloudwatch config -q
           docker compose -f workload/compose.yaml --profile sim config -q
           # CLN-06: without --profile sim neither simulator nor snmp/redfish exporters start.
           ! docker compose -f workload/compose.yaml config --services | grep -qx dc-sim
           ! docker compose -f monitoring/compose.yaml config --services | grep -qx redfish-exporter
           ! docker compose -f monitoring/compose.yaml config --services | grep -qx snmp-exporter
+          ! docker compose -f monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \

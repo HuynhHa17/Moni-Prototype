@@ -29,3 +29,47 @@ groups:
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#vpntunneldown"
 
+      - alert: CloudCpuStealHigh
+        expr: |
+          avg by (host, environment) (
+            rate(node_cpu_seconds_total{mode="steal", path="tailscale"}[5m])
+          ) * 100 > 10
+        for: 3m
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "CPU Steal trên máy Cloud {{ $labels.host }} vượt 10% ({{ $value | printf \"%.1f\" }}%)"
+          description: "Hypervisor của nhà cung cấp Cloud đang giữ lại {{ $value | printf \"%.1f\" }}% thời gian CPU liên tục 3 phút (hết CPU Credit hoặc noisy neighbor). Ứng dụng trên Cloud có thể chậm dù tải bên trong OS thấp."
+          action: "Kiểm tra AWS CloudWatch CPUCreditBalance và mức tải nền trên {{ $labels.host }}; cân nhắc giảm tác vụ nền hoặc nâng cấu hình instance."
+          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#cloudcpustealhigh"
+
+      - alert: CloudVmStatusCheckFailed
+        expr: aws_ec2_status_check_failed_maximum > 0
+        for: 1m
+        labels:
+          severity: critical
+          moni_state: down
+          path: public_api
+        annotations:
+          summary: "AWS CloudWatch báo StatusCheckFailed trên instance {{ $labels.dimension_InstanceId }}"
+          description: "Kiểm tra hệ thống hoặc instance từ Control Plane AWS (path=public_api) thất bại liên tục 1 phút."
+          action: "Đăng nhập AWS EC2 Console (region ap-southeast-2) kiểm tra Instance/System Status Checks và reboot/khôi phục máy nếu cần."
+          dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+          runbook: "docs/alerts.md#cloudvmstatuscheckfailed"
+
+      - alert: CloudCpuCreditsLow
+        expr: aws_ec2_cpucredit_balance_minimum < 20
+        for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          path: public_api
+        annotations:
+          summary: "Quỹ CPU Credits trên AWS EC2 {{ $labels.dimension_InstanceId }} xuống thấp ({{ $value | printf \"%.1f\" }})"
+          description: "Số dư CPU Credit của dòng burstable t3/t4g dưới 20 liên tục 5 phút; sắp bị giới hạn xung nhịp CPU về mức nền."
+          action: "Kiểm tra tiến trình tiêu thụ CPU trên EC2 và giảm tải không cần thiết."
+          dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+          runbook: "docs/alerts.md#cloudcpucreditslow"
+
