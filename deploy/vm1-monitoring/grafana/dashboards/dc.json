@@ -1,7 +1,7 @@
 {
   "uid": "moni-dc",
-  "title": "Moni · Hạ tầng Vật lý Data Center (Mô phỏng)",
-  "description": "Tầng vật lý phòng máy mô phỏng qua SNMP & Redfish (--profile sim): nguồn kép 2N (UPS A/B → PDU A/B → PSU Máy chủ), cảm biến nhiệt/ẩm tủ Rack, GPU và Switch ToR. Khi chưa bật profile sim hiện CHƯA XÁC ĐỊNH.",
+  "title": "07 · Data Center Vật lý (Mô phỏng)",
+  "description": "Mô phỏng tầng vật lý phòng máy qua SNMP & Redfish: nguồn kép 2N (UPS A/B → PDU A/B → PSU Máy chủ), nhiệt/ẩm tủ Rack, GPU và Switch ToR. Khi chưa bật bộ mô phỏng, toàn bộ ô giữ màu xám trung tính.",
   "tags": [
     "moni",
     "dc",
@@ -17,42 +17,49 @@
   },
   "links": [
     {
-      "title": "Tổng quan",
+      "title": "01 · Tổng quan",
       "type": "link",
       "url": "/d/moni-overview/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Host",
-      "type": "link",
-      "url": "/d/moni-vm2/?${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "Container",
-      "type": "link",
-      "url": "/d/moni-container/?${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "Service",
-      "type": "link",
-      "url": "/d/moni-service/?${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "Sự cố",
+      "title": "02 · Sự cố",
       "type": "link",
       "url": "/d/moni-incidents/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "DC (Mô phỏng)",
+      "title": "03 · Cloud & Hybrid",
+      "type": "link",
+      "url": "/d/moni-cloud/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "04 · Dịch vụ & SLO",
+      "type": "link",
+      "url": "/d/moni-service/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Máy chủ",
+      "type": "link",
+      "url": "/d/moni-vm2/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "06 · Container",
+      "type": "link",
+      "url": "/d/moni-container/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "07 · DC (Mô phỏng)",
       "type": "link",
       "url": "/d/moni-dc/?${__url_time_range}",
       "keepTime": true,
@@ -63,18 +70,31 @@
     {
       "id": 100,
       "type": "row",
-      "title": "Chuỗi nguồn kép 2N (UPS → PDU → PSU Máy chủ) · Mô phỏng (--profile sim)",
+      "title": "Chuỗi nguồn kép 2N (UPS → PDU → PSU Máy chủ) · Mô phỏng",
       "collapsed": false,
-      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
       "panels": []
     },
     {
       "id": 1,
       "type": "stat",
-      "title": "UPS A · Nguồn ra",
+      "title": "UPS A",
       "description": "SNMP UPS-MIB upsOutputSource của ups-a (3 = Điện lưới, 5 = Chạy pin, 2 = Ngắt nguồn).",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 1, "w": 4, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
@@ -82,10 +102,22 @@
             {
               "type": "value",
               "options": {
-                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "gray" },
-                "2": { "text": "MẤT NGUỒN", "color": "red" },
-                "3": { "text": "ĐIỆN LƯỚI", "color": "green" },
-                "5": { "text": "CHẠY PIN", "color": "orange" }
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "2": {
+                  "text": "MẤT NGUỒN",
+                  "color": "red"
+                },
+                "3": {
+                  "text": "ĐIỆN LƯỚI",
+                  "color": "green"
+                },
+                "5": {
+                  "text": "CHẠY PIN",
+                  "color": "orange"
+                }
               }
             }
           ]
@@ -96,7 +128,12 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -111,10 +148,18 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "UPS B · Nguồn ra",
+      "title": "UPS B",
       "description": "SNMP UPS-MIB upsOutputSource của ups-b (3 = Điện lưới, 5 = Chạy pin, 2 = Ngắt nguồn).",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 4, "y": 1, "w": 4, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
@@ -122,10 +167,22 @@
             {
               "type": "value",
               "options": {
-                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "gray" },
-                "2": { "text": "MẤT NGUỒN", "color": "red" },
-                "3": { "text": "ĐIỆN LƯỚI", "color": "green" },
-                "5": { "text": "CHẠY PIN", "color": "orange" }
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "2": {
+                  "text": "MẤT NGUỒN",
+                  "color": "red"
+                },
+                "3": {
+                  "text": "ĐIỆN LƯỚI",
+                  "color": "green"
+                },
+                "5": {
+                  "text": "CHẠY PIN",
+                  "color": "orange"
+                }
               }
             }
           ]
@@ -136,7 +193,12 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -151,10 +213,18 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "TTL Pin thấp nhất",
+      "title": "TTL Pin UPS",
       "description": "Thời gian dự phòng pin còn lại thấp nhất giữa các UPS đang hoạt động.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 8, "y": 1, "w": 4, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -162,19 +232,45 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "red", "value": null },
-              { "color": "orange", "value": 300 },
-              { "color": "green", "value": 900 }
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 300
+              },
+              {
+                "color": "green",
+                "value": 900
+              }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -191,8 +287,16 @@
       "type": "stat",
       "title": "PDU A",
       "description": "Trạng thái cấp điện Redfish của thanh nguồn pdu-a.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 12, "y": 1, "w": 3, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
@@ -200,9 +304,18 @@
             {
               "type": "value",
               "options": {
-                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "gray" },
-                "0": { "text": "MẤT ĐIỆN", "color": "red" },
-                "1": { "text": "CẤP ĐIỆN", "color": "green" }
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "MẤT ĐIỆN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "CẤP ĐIỆN",
+                  "color": "green"
+                }
               }
             }
           ]
@@ -213,7 +326,12 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -230,8 +348,16 @@
       "type": "stat",
       "title": "PDU B",
       "description": "Trạng thái cấp điện Redfish của thanh nguồn pdu-b.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 15, "y": 1, "w": 3, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
@@ -239,9 +365,18 @@
             {
               "type": "value",
               "options": {
-                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "gray" },
-                "0": { "text": "MẤT ĐIỆN", "color": "red" },
-                "1": { "text": "CẤP ĐIỆN", "color": "green" }
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "MẤT ĐIỆN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "CẤP ĐIỆN",
+                  "color": "green"
+                }
               }
             }
           ]
@@ -252,7 +387,12 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -265,51 +405,20 @@
       ]
     },
     {
-      "id": 6,
-      "type": "stat",
-      "title": "Máy chủ dc01-srv01",
-      "description": "BMC Redfish PowerState của máy chủ dc01-srv01.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 18, "y": 1, "w": 3, "h": 4 },
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "CHƯA XÁC ĐỊNH",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "gray" },
-                "0": { "text": "TẮT NGUỒN", "color": "red" },
-                "1": { "text": "ĐANG BẬT", "color": "green" }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "(redfish_system_power_on{job=\"redfish\",host=\"dc01-srv01\"} and on(host) (redfish_up{job=\"redfish\",host=\"dc01-srv01\"} == 1)) or on() vector(-1)",
-          "legendFormat": "{{host}}",
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
       "id": 7,
       "type": "stat",
       "title": "Dự phòng PSU 2N",
       "description": "Số nhánh PSU đang có điện đầu vào trên dc01-srv01 (2 = đủ 2N, 1 = mất dự phòng AT_RISK, 0 = mất hết nguồn).",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 21, "y": 1, "w": 3, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
@@ -317,10 +426,22 @@
             {
               "type": "value",
               "options": {
-                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "gray" },
-                "0": { "text": "0 / 2 PSU", "color": "red" },
-                "1": { "text": "1 / 2 PSU (AT_RISK)", "color": "orange" },
-                "2": { "text": "2 / 2 PSU (2N OK)", "color": "green" }
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "0 / 2 PSU",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "1 / 2 PSU (AT_RISK)",
+                  "color": "orange"
+                },
+                "2": {
+                  "text": "2 / 2 PSU (2N OK)",
+                  "color": "green"
+                }
               }
             }
           ]
@@ -331,7 +452,12 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -348,21 +474,39 @@
       "type": "timeseries",
       "title": "Dung lượng Pin UPS (%)",
       "description": "Phần trăm dung lượng pin còn lại của ups-a và ups-b qua SNMP UPS-MIB.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 7 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 7
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "percent",
           "min": 0,
           "max": 100,
           "noValue": "CHƯA XÁC ĐỊNH",
-          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 12, "spanNulls": false }
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi" }
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
@@ -379,20 +523,38 @@
       "type": "timeseries",
       "title": "Thời gian dự phòng Pin UPS còn lại (TTL)",
       "description": "ups_battery_runtime_seconds được Engine gắn vào thẻ cảnh báo nhóm AT_RISK khi mất điện lưới.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 7 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 7
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
           "min": 0,
           "noValue": "CHƯA XÁC ĐỊNH",
-          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 12, "spanNulls": false }
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi" }
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
@@ -407,30 +569,53 @@
     {
       "id": 101,
       "type": "row",
-      "title": "Môi trường Tủ Rack, GPU & Mạng Switch ToR · Mô phỏng",
+      "title": "Máy chủ BMC, Môi trường Tủ Rack, GPU & Switch ToR · Mô phỏng",
       "collapsed": false,
-      "gridPos": { "x": 0, "y": 12, "w": 24, "h": 1 },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 1
+      },
       "panels": []
     },
     {
-      "id": 10,
+      "id": 6,
       "type": "stat",
-      "title": "Nhiệt độ Tủ Rack",
-      "description": "ENTITY-SENSOR-MIB rack_temperature_celsius (ngưỡng cảnh báo RackTempHigh > 32 °C).",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 13, "w": 6, "h": 4 },
+      "title": "Nguồn dc01-srv01",
+      "description": "BMC Redfish PowerState của máy chủ dc01-srv01.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
-          "unit": "celsius",
           "noValue": "CHƯA XÁC ĐỊNH",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              { "color": "green", "value": null },
-              { "color": "yellow", "value": 29 },
-              { "color": "red", "value": 32 }
-            ]
-          }
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "TẮT NGUỒN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "ĐANG BẬT",
+                  "color": "green"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -438,7 +623,84 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(redfish_system_power_on{job=\"redfish\",host=\"dc01-srv01\"} and on(host) (redfish_up{job=\"redfish\",host=\"dc01-srv01\"} == 1)) or on() vector(-1)",
+          "legendFormat": "{{host}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Nhiệt độ Tủ Rack",
+      "description": "ENTITY-SENSOR-MIB rack_temperature_celsius (ngưỡng cảnh báo RackTempHigh > 32 °C).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 13,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 29
+              },
+              {
+                "color": "red",
+                "value": 32
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -455,8 +717,16 @@
       "type": "stat",
       "title": "Độ ẩm Tủ Rack",
       "description": "ENTITY-SENSOR-MIB rack_humidity_percent (ngưỡng hợp lệ 20% – 80%).",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 6, "y": 13, "w": 6, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 13,
+        "w": 5,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "humidity",
@@ -464,19 +734,45 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "orange", "value": null },
-              { "color": "green", "value": 20 },
-              { "color": "red", "value": 80 }
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 20
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -493,8 +789,16 @@
       "type": "stat",
       "title": "Nhiệt độ GPU dc01-srv01",
       "description": "Redfish Processors/GPU0 TemperatureCelsius (ngưỡng GpuOverheat > 85 °C).",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 12, "y": 13, "w": 6, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 13,
+        "w": 5,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "celsius",
@@ -502,19 +806,45 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "green", "value": null },
-              { "color": "yellow", "value": 75 },
-              { "color": "red", "value": 85 }
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 75
+              },
+              {
+                "color": "red",
+                "value": 85
+              }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -531,26 +861,57 @@
       "type": "stat",
       "title": "Lỗi bộ nhớ GPU ECC",
       "description": "Tổng số lỗi bộ nhớ ECC không sửa được trên GPU của dc01-srv01.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 18, "y": 13, "w": 6, "h": 4 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 13,
+        "w": 5,
+        "h": 4
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "green", "value": null },
-              { "color": "red", "value": 1 }
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
             ]
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
-        "colorMode": "background",
+        "colorMode": "value",
         "graphMode": "none",
         "textMode": "value",
-        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
       },
       "targets": [
         {
@@ -567,19 +928,37 @@
       "type": "timeseries",
       "title": "Diễn biến Nhiệt độ Tủ Rack & GPU (°C)",
       "description": "Theo dõi tương quan nhiệt độ môi trường tủ rack và nhiệt độ GPU máy chủ.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 17, "w": 12, "h": 7 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 7
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "celsius",
           "noValue": "CHƯA XÁC ĐỊNH",
-          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10, "spanNulls": false }
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi" }
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
@@ -603,18 +982,37 @@
       "type": "timeseries",
       "title": "Trạng thái Link Cổng Switch sw-01 & NIC Máy chủ",
       "description": "1 = Link UP, 0 / 2 = Link DOWN qua SNMP IF-MIB và Redfish EthernetInterfaces.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 12, "y": 17, "w": 12, "h": 7 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 7
+      },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH",
-          "custom": { "drawStyle": "line", "lineInterpolation": "stepAfter", "lineWidth": 2, "fillOpacity": 10, "spanNulls": false }
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi" }
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       },
       "targets": [
         {
@@ -638,7 +1036,12 @@
       "type": "row",
       "title": "Cảnh báo Tầng Vật lý DC đang kích hoạt",
       "collapsed": false,
-      "gridPos": { "x": 0, "y": 24, "w": 24, "h": 1 },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 1
+      },
       "panels": []
     },
     {
@@ -646,11 +1049,19 @@
       "type": "table",
       "title": "Cảnh báo DC (SNMP / Redfish) đang Firing",
       "description": "Danh sách cảnh báo tầng vật lý phòng máy mô phỏng đang firing trong Prometheus.",
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "x": 0, "y": 25, "w": 24, "h": 7 },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 7
+      },
       "fieldConfig": {
         "defaults": {
-          "noValue": "Không có cảnh báo DC (hoặc chưa bật profile sim)"
+          "noValue": "Không có cảnh báo DC (chế độ mô phỏng đang tắt hoặc hệ thống ổn định)"
         },
         "overrides": []
       },

@@ -1,6 +1,6 @@
 {
   "uid": "moni-vm2",
-  "title": "Moni · Node & Tài nguyên Host",
+  "title": "05 · Máy chủ & Tài nguyên Host",
   "description": "Chọn host. Hàng trên cùng trả lời: dịch vụ có chạy không, tài nguyên có gần ngưỡng không, đang có cảnh báo nào. Thiếu dữ liệu hiện CHƯA XÁC ĐỊNH, không bị coi là lỗi. UID giữ để tương thích URL cũ.",
   "tags": [
     "moni",
@@ -109,7 +109,7 @@
         "defaults": {
           "unit": "s",
           "noValue": "CHƯA XÁC ĐỊNH",
-          "decimals": 1,
+          "decimals": 3,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -129,13 +129,25 @@
           },
           "color": {
             "mode": "thresholds"
-          }
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -148,10 +160,10 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "probe_duration_seconds{job=\"http\",host=\"$host\"} and on(job, instance) (up{job=\"http\",host=\"$host\"} == 1) and on(job, instance) (probe_success{job=\"http\",host=\"$host\"} == 1)",
+          "expr": "max(probe_duration_seconds{job=\"http\",host=\"$host\"} and on(job, instance) (up{job=\"http\",host=\"$host\"} == 1) and on(job, instance) (probe_success{job=\"http\",host=\"$host\"} == 1))",
           "legendFormat": "{{host}}",
-          "instant": false,
-          "range": true
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -196,13 +208,25 @@
             "mode": "thresholds"
           },
           "min": 0,
-          "max": 100
+          "max": 100,
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -263,13 +287,25 @@
             "mode": "thresholds"
           },
           "min": 0,
-          "max": 100
+          "max": 100,
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -330,13 +366,25 @@
             "mode": "thresholds"
           },
           "min": 0,
-          "max": 100
+          "max": 100,
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -411,7 +459,7 @@
       "gridPos": {
         "x": 0,
         "y": 5,
-        "w": 16,
+        "w": 15,
         "h": 6
       },
       "description": "Series ALERTS của Prometheus cho host này. pending = điều kiện đúng nhưng chưa đủ thời gian chờ; firing = đã gửi Alertmanager.",
@@ -466,7 +514,8 @@
         ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -515,17 +564,17 @@
     },
     {
       "id": 2,
-      "title": "Thu thập · Node Exporter",
+      "title": "Node Exp.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 16,
+        "x": 15,
         "y": 5,
-        "w": 8,
-        "h": 2
+        "w": 3,
+        "h": 6
       },
       "fieldConfig": {
         "defaults": {
@@ -567,7 +616,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "up{job=\"node\",host=\"$host\"} or on() vector(-1)",
+          "expr": "min(up{job=\"node\",host=\"$host\"}) or on() vector(-1)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -577,17 +626,17 @@
     },
     {
       "id": 3,
-      "title": "Thu thập · Blackbox",
+      "title": "Blackbox",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 16,
-        "y": 7,
-        "w": 8,
-        "h": 2
+        "x": 18,
+        "y": 5,
+        "w": 3,
+        "h": 6
       },
       "fieldConfig": {
         "defaults": {
@@ -608,6 +657,10 @@
                 "1": {
                   "text": "ĐANG THU",
                   "color": "green"
+                },
+                "-2": {
+                  "text": "Không dùng",
+                  "color": "dark-blue"
                 }
               }
             }
@@ -629,7 +682,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "up{job=\"http\",host=\"$host\"} or on() vector(-1)",
+          "expr": "min(up{job=\"http\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"http\",host=\"$host\"}) * 0 - 1) or on() (vector(-2) or vector(-1))",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -639,17 +692,17 @@
     },
     {
       "id": 19,
-      "title": "Thu thập · cAdvisor",
+      "title": "cAdvisor",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 16,
-        "y": 9,
-        "w": 8,
-        "h": 2
+        "x": 21,
+        "y": 5,
+        "w": 3,
+        "h": 6
       },
       "fieldConfig": {
         "defaults": {
@@ -670,6 +723,10 @@
                 "1": {
                   "text": "ĐANG THU",
                   "color": "green"
+                },
+                "-2": {
+                  "text": "Không cài",
+                  "color": "dark-blue"
                 }
               }
             }
@@ -691,7 +748,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "up{job=\"cadvisor\",host=\"$host\"} or on() vector(-1)",
+          "expr": "min(up{job=\"cadvisor\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"cadvisor\",host=\"$host\"}) * 0 - 1) or on() (vector(-2) or vector(-1))",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -723,7 +780,7 @@
       "gridPos": {
         "x": 0,
         "y": 12,
-        "w": 12,
+        "w": 8,
         "h": 8
       },
       "fieldConfig": {
@@ -779,6 +836,75 @@
       "description": "Đường đứt đỏ 85% = ngưỡng HostHighCpu. Cửa sổ 2m giống rule."
     },
     {
+      "id": 104,
+      "type": "timeseries",
+      "title": "CPU Steal % (Hypervisor)",
+      "description": "Tỷ lệ CPU bị hypervisor nhà cung cấp Cloud giữ lại (mode=steal).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 12,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "noValue": "CHƯA XÁC ĐỊNH"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(100 * avg by (host) (rate(node_cpu_seconds_total{job=\"node\",host=\"$host\",mode=\"steal\"}[5m]))) and on(host) (up{job=\"node\",host=\"$host\"} == 1)",
+          "legendFormat": "CPU Steal",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 5,
       "title": "RAM sử dụng (%)",
       "type": "timeseries",
@@ -787,9 +913,9 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
+        "x": 16,
         "y": 12,
-        "w": 12,
+        "w": 8,
         "h": 8
       },
       "fieldConfig": {
@@ -962,7 +1088,7 @@
     {
       "id": 102,
       "type": "row",
-      "title": "HTTP /health",
+      "title": "Kiểm tra HTTP (Blackbox)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -983,8 +1109,8 @@
       "gridPos": {
         "x": 0,
         "y": 29,
-        "w": 24,
-        "h": 4
+        "w": 10,
+        "h": 7
       },
       "fieldConfig": {
         "defaults": {
@@ -1035,16 +1161,16 @@
     },
     {
       "id": 7,
-      "title": "Thời gian probe /health thành công",
+      "title": "Độ trễ các đường probe HTTP thành công",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 0,
-        "y": 33,
-        "w": 24,
+        "x": 10,
+        "y": 29,
+        "w": 14,
         "h": 7
       },
       "fieldConfig": {
@@ -1065,17 +1191,17 @@
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": false
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "single"
+          "mode": "multi"
         }
       },
       "targets": [
         {
           "refId": "A",
           "expr": "probe_duration_seconds{job=\"http\",host=\"$host\"} and on(job, instance) (up{job=\"http\",host=\"$host\"} == 1) and on(job, instance) (probe_success{job=\"http\",host=\"$host\"} == 1)",
-          "legendFormat": "/health",
+          "legendFormat": "{{service}} · {{module}}",
           "instant": false,
           "range": true
         }
@@ -1088,7 +1214,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 36,
         "w": 24,
         "h": 1
       },
@@ -1104,15 +1230,15 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 41,
+        "y": 37,
         "w": 12,
         "h": 8
       },
       "description": "rate(container_cpu_usage_seconds_total) theo tên container: số core CPU đang dùng (1 = một core đầy). Host có nproc core nên tổng tối đa bằng nproc. Container đã dừng không còn series nên đường của nó dừng, không kéo dài.",
       "fieldConfig": {
         "defaults": {
-          "unit": "none",
-          "decimals": 2,
+          "unit": "cores",
+          "decimals": 3,
           "noValue": "CHƯA XÁC ĐỊNH",
           "min": 0,
           "custom": {
@@ -1153,7 +1279,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 41,
+        "y": 37,
         "w": 12,
         "h": 8
       },
@@ -1201,19 +1327,43 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 45,
         "w": 24,
-        "h": 7
+        "h": 8
       },
       "description": "Chỉ liệt kê container có container_last_seen trong 60 giây gần nhất và khi scrape cAdvisor thành công. Container đã dừng hoặc bị xóa sẽ biến khỏi bảng, không hiện như đang hoạt động.",
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Image"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^([^@]+)@sha256:([0-9a-f]{10}).*$",
+                      "result": {
+                        "text": "$1@$2…"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -1246,69 +1396,6 @@
           "range": false
         }
       ]
-    },
-    {
-      "id": 104,
-      "type": "timeseries",
-      "title": "CPU Steal % (Cloud VM)",
-      "description": "Tỷ lệ CPU bị hypervisor nhà cung cấp Cloud giữ lại (mode=steal).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "moni-prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 56
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "min": 0,
-          "max": 100,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 5
-              },
-              {
-                "color": "red",
-                "value": 10
-              }
-            ]
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "avg by (host) (rate(node_cpu_seconds_total{host=\"$host\",mode=\"steal\"}[5m])) * 100",
-          "legendFormat": "{{host}} steal %"
-        }
-      ]
     }
   ],
   "templating": {
@@ -1336,30 +1423,51 @@
   },
   "links": [
     {
-      "title": "Tổng quan",
+      "title": "01 · Tổng quan",
       "type": "link",
       "url": "/d/moni-overview/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Host",
+      "title": "02 · Sự cố",
+      "type": "link",
+      "url": "/d/moni-incidents/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "03 · Cloud & Hybrid",
+      "type": "link",
+      "url": "/d/moni-cloud/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "04 · Dịch vụ & SLO",
+      "type": "link",
+      "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Máy chủ",
       "type": "link",
       "url": "/d/moni-vm2/?var-host=${host}&${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Container",
+      "title": "06 · Container",
       "type": "link",
-      "url": "/d/moni-container/?var-host=${host}&${__url_time_range}",
+      "url": "/d/moni-container/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Service",
+      "title": "07 · DC (Mô phỏng)",
       "type": "link",
-      "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
+      "url": "/d/moni-dc/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     }

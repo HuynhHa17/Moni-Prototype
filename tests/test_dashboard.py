@@ -231,8 +231,8 @@ class ContainerDashboardTests(unittest.TestCase):
 
 
 class AllDashboardsSuiteTests(unittest.TestCase):
-    FILES = ("overview.json", "host.json", "container.json", "service.json", "dc.json")
-    EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service", "moni-dc"}
+    FILES = ("overview.json", "host.json", "container.json", "service.json", "cloud.json", "dc.json")
+    EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service", "moni-cloud", "moni-dc"}
 
     def setUp(self):
         dash_dir = ROOT / "deploy/vm1-monitoring/grafana/dashboards"
@@ -241,16 +241,22 @@ class AllDashboardsSuiteTests(unittest.TestCase):
             for name in self.FILES
         }
 
-    def test_five_dashboards_have_expected_uids_and_cross_links(self):
+    def test_six_prometheus_dashboards_have_expected_uids_and_unified_nav_links(self):
         self.assertEqual({d["uid"] for d in self.dashboards.values()}, self.EXPECTED_UIDS)
+        all_nav_uids = {"moni-overview", "moni-incidents", "moni-cloud", "moni-service", "moni-vm2", "moni-container", "moni-dc"}
         for name, doc in self.dashboards.items():
             with self.subTest(dashboard=name):
                 urls = [link["url"] for link in doc.get("links", [])]
-                core_uids = {"moni-overview", "moni-vm2", "moni-container", "moni-service"}
-                for uid in core_uids:
+                for uid in all_nav_uids:
                     self.assertTrue(any(f"/d/{uid}/" in u for u in urls), f"{name} missing link to {uid}")
-        overview_urls = [link["url"] for link in self.dashboards["overview.json"].get("links", [])]
-        self.assertTrue(any("/d/moni-dc/" in u for u in overview_urls), "overview.json missing link to moni-dc")
+
+    def test_cloud_dashboard_contrasts_vpn_and_public_https_paths(self):
+        cloud = self.dashboards["cloud.json"]
+        panels = {p["id"]: p for p in cloud["panels"]}
+        self.assertIn('job="icmp",host="cloud-workload"', panels[1]["targets"][0]["expr"])
+        self.assertIn('path="public",module="http_live"', panels[3]["targets"][0]["expr"])
+        self.assertIn('path="public",module="http_app"', panels[4]["targets"][0]["expr"])
+        self.assertIn('mode="steal"', panels[13]["targets"][0]["expr"])
 
     def test_dc_dashboard_keeps_no_data_explicit_and_covers_power_env_gpu(self):
         dc = self.dashboards["dc.json"]
@@ -280,7 +286,7 @@ class AllDashboardsSuiteTests(unittest.TestCase):
 
     def test_overview_and_container_dashboards_cover_investigation_flow(self):
         overview_panels = {p["id"]: p for p in self.dashboards["overview.json"]["panels"]}
-        self.assertEqual(overview_panels[7]["targets"][0]["expr"], 'ALERTS{alertstate="firing"}')
+        self.assertEqual(overview_panels[7]["targets"][0]["expr"], 'ALERTS{alertstate="firing",alertname!="Watchdog"}')
         matrix_json = json.dumps(overview_panels[8])
         self.assertIn("/d/moni-vm2/?var-host=", matrix_json)
         self.assertIn("/d/moni-service/?var-host=", matrix_json)

@@ -1,6 +1,6 @@
 {
   "uid": "moni-container",
-  "title": "Moni · Docker Containers",
+  "title": "06 · Container (Docker / cAdvisor)",
   "description": "Chọn host. Đối chiếu danh sách container trong inventory.yml với cAdvisor và theo dõi CPU, RAM của từng container.",
   "tags": [
     "moni",
@@ -16,30 +16,51 @@
   },
   "links": [
     {
-      "title": "Tổng quan",
+      "title": "01 · Tổng quan",
       "type": "link",
       "url": "/d/moni-overview/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Host",
+      "title": "02 · Sự cố",
       "type": "link",
-      "url": "/d/moni-vm2/?var-host=${host}&${__url_time_range}",
+      "url": "/d/moni-incidents/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Container",
+      "title": "03 · Cloud & Hybrid",
       "type": "link",
-      "url": "/d/moni-container/?var-host=${host}&${__url_time_range}",
+      "url": "/d/moni-cloud/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "Service",
+      "title": "04 · Dịch vụ & SLO",
       "type": "link",
-      "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
+      "url": "/d/moni-service/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Máy chủ",
+      "type": "link",
+      "url": "/d/moni-vm2/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "06 · Container",
+      "type": "link",
+      "url": "/d/moni-container/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "07 · DC (Mô phỏng)",
+      "type": "link",
+      "url": "/d/moni-dc/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     }
@@ -256,7 +277,7 @@
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -333,7 +354,7 @@
       },
       "options": {
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center",
         "reduceOptions": {
@@ -365,8 +386,8 @@
       "gridPos": {
         "x": 0,
         "y": 5,
-        "w": 15,
-        "h": 7
+        "w": 14,
+        "h": 8
       },
       "fieldConfig": {
         "defaults": {
@@ -412,7 +433,8 @@
         ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -465,10 +487,10 @@
       },
       "description": "Series ALERTS từ Prometheus. pending = đang chờ đủ thời gian for; firing = đã gửi sang Alertmanager.",
       "gridPos": {
-        "x": 15,
+        "x": 14,
         "y": 5,
-        "w": 9,
-        "h": 7
+        "w": 10,
+        "h": 8
       },
       "fieldConfig": {
         "defaults": {
@@ -521,7 +543,8 @@
         ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
@@ -576,7 +599,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 13,
         "w": 24,
         "h": 1
       },
@@ -593,8 +616,8 @@
       "description": "Số core CPU mỗi container đang dùng.",
       "gridPos": {
         "x": 0,
-        "y": 13,
-        "w": 8,
+        "y": 14,
+        "w": 12,
         "h": 8
       },
       "fieldConfig": {
@@ -607,7 +630,8 @@
             "lineWidth": 2,
             "fillOpacity": 10,
             "spanNulls": false
-          }
+          },
+          "decimals": 3
         },
         "overrides": []
       },
@@ -640,9 +664,9 @@
       },
       "description": "Bộ nhớ working set (kernel dùng để xét OOM).",
       "gridPos": {
-        "x": 8,
-        "y": 13,
-        "w": 8,
+        "x": 12,
+        "y": 14,
+        "w": 12,
         "h": 8
       },
       "fieldConfig": {
@@ -680,17 +704,17 @@
     },
     {
       "id": 9,
-      "title": "RAM theo giới hạn (%)",
+      "title": "RAM theo giới hạn mem_limit (%)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Chỉ hiển thị các container có cấu hình mem_limit.",
+      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (postgres, items-api, pg-backup, postgres-exporter).",
       "gridPos": {
-        "x": 16,
-        "y": 13,
-        "w": 8,
+        "x": 0,
+        "y": 22,
+        "w": 12,
         "h": 8
       },
       "fieldConfig": {
@@ -756,19 +780,43 @@
       },
       "description": "Container đã dừng hoặc bị xóa sẽ không còn trong bảng này.",
       "gridPos": {
-        "x": 0,
-        "y": 21,
-        "w": 24,
-        "h": 7
+        "x": 12,
+        "y": 22,
+        "w": 12,
+        "h": 8
       },
       "fieldConfig": {
         "defaults": {
           "noValue": "CHƯA XÁC ĐỊNH"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Image"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^([^@]+)@sha256:([0-9a-f]{10}).*$",
+                      "result": {
+                        "text": "$1@$2…"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "showHeader": true
+        "showHeader": true,
+        "cellHeight": "sm"
       },
       "transformations": [
         {
