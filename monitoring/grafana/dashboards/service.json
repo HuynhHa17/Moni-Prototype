@@ -1157,6 +1157,166 @@
           "legendFormat": "{{host}}"
         }
       ]
+    },
+    {
+      "id": 105,
+      "type": "stat",
+      "title": "Lỗi cố tình (Fault Injection)",
+      "description": "Cờ app_fault_active trên items-api: đánh dấu mốc t0 khi đang bơm lỗi cố tình qua /admin/fault.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "TẮT (Bình thường)",
+                  "color": "green"
+                },
+                "1": {
+                  "text": "ĐANG BƠM LỖI CỐ TÌNH",
+                  "color": "orange"
+                }
+              }
+            }
+          ],
+          "noValue": "CHƯA XÁC ĐỊNH"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(app_fault_active{job=\"items-api\",host=\"$host\"} and on(job, instance) (up{job=\"items-api\",host=\"$host\"} == 1)) or on() vector(-1)",
+          "legendFormat": "{{host}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "type": "stat",
+      "title": "Phiên bản & Backend",
+      "description": "Metadata app_build_info của container items-api trên host đang chọn.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "app_build_info{job=\"items-api\",host=\"$host\"} and on(job, instance) (up{job=\"items-api\",host=\"$host\"} == 1)",
+          "legendFormat": "v{{version}} ({{backend}})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "type": "timeseries",
+      "title": "Dòng thời gian lỗi cố tình (app_fault_active)",
+      "description": "Đánh dấu cửa sổ thời gian bơm lỗi cố tình (latency, error_rate, cpu_burn) làm mốc t0 đối chiếu với độ trễ và tỷ lệ 5xx.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "decimals": 0,
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "app_fault_active{job=\"items-api\",host=\"$host\"} and on(job, instance) (up{job=\"items-api\",host=\"$host\"} == 1)",
+          "legendFormat": "lỗi cố tình · {{type}}",
+          "instant": false,
+          "range": true
+        }
+      ]
     }
   ],
   "templating": {
