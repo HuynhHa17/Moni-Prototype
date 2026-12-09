@@ -4,6 +4,7 @@ groups:
       - alert: WorkloadDatabaseDown
         expr: pg_up{job="postgres"} == 0
         for: 1m
+        keep_firing_for: 1m
         labels:
           severity: critical
           moni_state: down

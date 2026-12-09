@@ -393,9 +393,11 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
             metrics_port = validate_port(entry.get("items_api_metrics_port", "9797"), f"hosts[{idx}].items_api_metrics_port")
             if metrics_port in used_http_ports or metrics_port == cadvisor_port:
                 raise ValueError(f"hosts[{idx}].items_api_metrics_port must differ from http and cadvisor ports")
+            default_app_svc = "cloud-items-api" if host == "cloud-workload" else "items-api"
+            app_svc = label(str(entry.get("items_api_service", default_app_svc)), f"hosts[{idx}].items_api_service")
             apps.append({
                 "targets": [f"{authority}:{metrics_port}"],
-                "labels": register("items-api", f"items-api-{host}", {"service": "items-api"}),
+                "labels": register("items-api", f"items-api-{host}", {"service": app_svc}),
             })
 
         if "postgres" in profiles:

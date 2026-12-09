@@ -400,6 +400,7 @@ class Notifier:
 
     def __post_init__(self):
         self._lock = threading.RLock()
+        self._inflight_new: dict[int, tuple[str, str]] = {}
 
     # -- lookups --------------------------------------------------------------
 
@@ -510,10 +511,26 @@ class Notifier:
         card = self.card(conn, incident_id)
         if card is None:
             if deferred_sends is not None:
-                for idx, entry in enumerate(deferred_sends):
-                    if entry[0] == "new" and entry[1] == incident_id:
-                        deferred_sends[idx] = ("new", incident_id, text, severity, None)
-                        return "deferred"
+                with self._lock:
+                    for idx, entry in enumerate(deferred_sends):
+                        if entry[0] == "new" and entry[1] == incident_id:
+                            deferred_sends[idx] = ("new", incident_id, text, severity, None)
+                            self._inflight_new[incident_id] = (text, severity)
+                            return "deferred"
+                    if incident_id in self._inflight_new:
+                        inflight_text, _ = self._inflight_new[incident_id]
+                        if text != inflight_text:
+                            now = self.clock.now()
+                            pending = self.pending.get(incident_id)
+                            if pending is None:
+                                self.pending[incident_id] = PendingEdit(text, now, now + self.quiet, severity)
+                            else:
+                                pending.text = text
+                                pending.severity = severity
+                                pending.due = min(now + self.quiet, pending.first + self.max_wait)
+                            return "queued"
+                        return "unchanged"
+                    self._inflight_new[incident_id] = (text, severity)
                 deferred_sends.append(("new", incident_id, text, severity, None))
                 return "deferred"
             message_id = self.telegram.send(self.chat_id, text)
@@ -570,14 +587,23 @@ class Notifier:
                     card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity, persisted=False)
                     with self._lock:
                         self.cards[incident_id] = card
+                        self._inflight_new.pop(incident_id, None)
                     sent_cards.append((incident_id, card))
                 else:
                     self.telegram.send(self.chat_id, text, reply_to=reply_to)
                     self.replies += 1
             except TelegramError as exc:
+                if kind == "new":
+                    with self._lock:
+                        self._inflight_new.pop(incident_id, None)
                 if metrics is not None:
                     metrics.inc_telegram_error()
                 log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s", incident_id, exc)
+            except BaseException:
+                if kind == "new":
+                    with self._lock:
+                        self._inflight_new.pop(incident_id, None)
+                raise
         if sent_cards:
             conn = conn_factory()
             try:

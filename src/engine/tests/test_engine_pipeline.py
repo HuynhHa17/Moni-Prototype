@@ -1693,6 +1693,26 @@ class ReadinessAndLockTests(unittest.TestCase):
         rig.send(alert("HostDown", "fp-lock-2", at(35), severity="critical", host="dc01-srv01"))
         self.assertEqual(can_acquire_from_other_thread, [True, True])
 
+    def test_concurrent_refresh_during_inflight_telegram_send_does_not_duplicate_card(self):
+        import threading
+        rig = Rig(self)
+        orig_send = rig.tg.send
+        hooked = False
+
+        def slow_send(*args, **kwargs):
+            nonlocal hooked
+            if not hooked:
+                hooked = True
+                t = threading.Thread(target=rig.engine.refresh)
+                t.start()
+                t.join(timeout=2)
+            return orig_send(*args, **kwargs)
+
+        rig.tg.send = slow_send
+        rig.send(alert("ServiceSloFastBurn", "fp-slo", at(30),
+                       service="items-api", severity="critical", moni_state="anomaly"))
+        self.assertEqual(rig.engine.notifier.sent, 1)
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)

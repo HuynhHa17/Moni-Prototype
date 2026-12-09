@@ -311,3 +311,29 @@ tests:
               dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#externaldeadmandown"
 
+  - name: Cloud items-api ExporterDown stamps cloud-items-api node instead of on-prem items-api
+    interval: 15s
+    input_series:
+      - series: 'up{job="items-api",instance="100.64.0.10:9797",host="cloud-workload",service="cloud-items-api",path="tailscale",environment="lab"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: unknown
+              node: cloud-items-api
+              job: items-api
+              instance: 100.64.0.10:9797
+              host: cloud-workload
+              service: cloud-items-api
+              path: tailscale
+              environment: lab
+            exp_annotations:
+              summary: "Prometheus không thu thập được items-api tại 100.64.0.10:9797"
+              description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
+              action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
+              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+              runbook: "docs/alerts.md#exporterdown"
+
