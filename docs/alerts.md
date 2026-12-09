@@ -19,8 +19,8 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 |---|---|---|---|---|
 | ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
 | HostDown | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
-| ServiceSloFastBurn | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 2m | host, service, instance |
-| ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 15m | host, service, instance |
+| ServiceSloFastBurn | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="items-api"} == 1` | 2m | host, service, instance |
+| ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="items-api"} == 1` | 15m | host, service, instance |
 | ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
 | ContainerHighMemory | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
 | HostHighCpu | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
@@ -42,7 +42,7 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | SwitchPortDown | warning | `if_oper_status != 1` khi `if_admin_status == 1` (IF-MIB) | 30s | host, ifIndex, ifDescr |
 | SwitchUnreachable | warning | switch trong inventory không trả bảng cổng IF-MIB | 30s | job, host, target_id |
 | ServerNetworkLinkDown | critical | mọi NIC của máy chủ `LinkDown` khi máy chủ vẫn bật | 90s | host |
-| ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
+| ExporterDown | warning | `up{job=~"node\|cadvisor\|items-api\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
 | ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
 | TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
@@ -50,8 +50,10 @@ bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
 | AlertmanagerNotificationFailed | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
 | PrometheusTSDBNearCap | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
 | CpuUsageAnomaly | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
-| HttpTrafficAnomaly | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="podinfo"} == 1` | 10m | host, service, instance |
-| HttpLatencyAnomaly | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="podinfo"} == 1` | 10m | host, service, instance |
+| HttpTrafficAnomaly | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="items-api"} == 1` | 10m | host, service, instance |
+| HttpLatencyAnomaly | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="items-api"} == 1` | 10m | host, service, instance |
+| WorkloadDatabaseDown | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
+| BackupStale | warning | `(time() - moni_pg_backup_last_success_timestamp_seconds > 26h) or (moni_pg_backup_last_status == 0)`, `up{job="node"} == 1` | 5m | host, instance |
 | Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
@@ -103,13 +105,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## ServiceHttpDown
 
-- **Quan sát:** kiểm tra `/health` thất bại liên tục 1 phút, trong khi
-  Prometheus vẫn nhận kết quả probe. Người dùng gọi endpoint này có thể đang
-  nhận lỗi.
-- **Kiểm tra đầu tiên:** trên host đích `docker compose ps` trong `workload/`,
-  log container Nginx, `curl` tới URL trong nhãn `instance` từ VM1.
-- **Không kết luận:** host đã tắt (Node Exporter có thể vẫn chạy) hoặc
-  nguyên nhân là tài nguyên khi chưa có số liệu.
+- **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
+  - Trực tiếp `items-api` cổng `:9898/livez` (tiến trình còn sống không) và `:9898/readyz` (kết nối PostgreSQL sẵn sàng không).
+  - Qua `moni-nginx` cổng `:8080/health` và `:8080/app/api/items`.
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2` (`/livez`, `/readyz` cho `cloud-items-api`).
+- **Tương quan trên DAG (`moni-nginx → items-api → workload-db`):**
+  - `/livez` đạt (`200`) nhưng `/readyz` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `items-api` và `moni-nginx` thuộc `IMPACTED`.
+  - Cả `/livez` lẫn `/readyz` lỗi khi `pg_up = 1` → gốc là **`items-api`**, `moni-nginx` thuộc `IMPACTED`.
+  - `/livez` và `/readyz` trên `:9898` vẫn `200` nhưng probe `:8080` lỗi → gốc là **`moni-nginx`**.
+- **Kiểm tra đầu tiên:** trên host đích chạy `docker compose ps`, xem log container tương ứng và `curl` tới URL trong nhãn `instance` từ `VM1`.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
 
 ## ContainerDown
@@ -259,15 +263,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## ServiceSloFastBurn
 
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `podinfo` vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="podinfo"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
-- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `podinfo` và `nginx` (`sudo docker compose --env-file .env -f workload/compose.yaml logs --tail=100 podinfo nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
-- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="podinfo"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
+- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `items-api` vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="items-api"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
+- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `items-api` và `nginx` (`sudo docker compose --env-file .env -f workload/compose.yaml logs --tail=100 items-api nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
+- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="items-api"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
 - **Hết cảnh báo:** ngay khi tỷ lệ lỗi 5xx trong cửa sổ ngắn `5m` giảm xuống `<= 1.44%` với `up = 1` (không phải chờ hết cửa sổ `1h`).
 
 ## ServiceSloSlowBurn
 
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `podinfo` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
-- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `podinfo` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
+- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `items-api` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
+- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `items-api` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
 - **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
 - **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
 
@@ -298,8 +302,8 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 - **Quan sát:** độ trễ p95 lệch hơn 3 độ lệch chuẩn so với nền 6 giờ, gấp ít
   nhất 1,5 lần và chậm hơn ít nhất 50 ms, liên tục 10 phút.
-- **Kiểm tra đầu tiên:** CPU/RAM container podinfo và host cùng thời điểm, log
-  podinfo tìm request chậm.
+- **Kiểm tra đầu tiên:** CPU/RAM container items-api và host cùng thời điểm, log
+  items-api tìm request chậm.
 - **Không kết luận:** dịch vụ lỗi; probe HTTP và tỷ lệ 5xx mới cho biết điều đó.
 
 ## Watchdog
@@ -548,17 +552,17 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## WorkloadDatabaseDown
 
-- **Quan sát:** `pg_up == 0` hoặc `moni_app_db_up == 0` liên tục 1 phút trên `VM2` (primary) hoặc `EC2` (replica).
-- **Kiểm tra đầu tiên:** `docker compose -f workload/compose.yaml ps postgres postgres-exporter` và logs PostgreSQL.
-- **Không kết luận:** toàn bộ dịch vụ người dùng đã chết nếu còn replica read-only dự phòng trên Cloud.
-- **Hết cảnh báo:** khi kết nối PostgreSQL phục hồi (`pg_up == 1` và `moni_app_db_up == 1`).
+- **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`. Cùng lúc đó `:9898/readyz` của `items-api` trả `503 {"db":"down"}` trong khi `:9898/livez` vẫn trả `200`.
+- **Engine:** trên chuỗi phụ thuộc `moni-nginx → items-api → workload-db`, Engine quy thuộc sự cố gốc về **`workload-db`**, đánh dấu `items-api` và `moni-nginx` là `IMPACTED`.
+- **Kiểm tra đầu tiên:** `docker compose -f workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f workload/compose.yaml logs postgres`.
+- **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`); `items-api` tự động kết nối lại ở request kế tiếp mà không cần restart container (`/readyz` về `200` trong ≤ 15 giây).
 
-## PostgresReplicationLagHigh
+## BackupStale
 
-- **Quan sát:** `moni_app_pg_replication_lag_seconds > 30` liên tục 2 phút trên node replica (`moni_state: anomaly`, không lan truyền sập trên DAG).
-- **Kiểm tra đầu tiên:** kết nối Tailscale giữa `VM2` và `EC2`, `pg_stat_replication` trên primary `VM2`, và tải CPU/I/O của `EC2`.
-- **Không kết luận:** replica đã chết — nó vẫn đọc được dữ liệu cũ hơn tối đa vài chục giây.
-- **Hết cảnh báo:** khi độ trễ đồng bộ WAL giảm xuống dưới `30s`.
+- **Quan sát:** bản sao lưu `pg_dump` gần nhất trên `VM2` đã cũ hơn **26 giờ** (`time() - moni_pg_backup_last_success_timestamp_seconds > 93600`) hoặc lần chạy gần nhất thất bại (`moni_pg_backup_last_status == 0`), liên tục 5 phút trong khi `up{job="node"} == 1` (`moni_state: anomaly`).
+- **Kiểm tra đầu tiên:** xem nhật ký `docker compose -f workload/compose.yaml logs pg-backup`, kiểm tra dung lượng đĩa và danh sách 7 file `.dump` trong volume `workload-pg-backups` cùng file metric `/textfile/pg_backup.prom`.
+- **Không kết luận:** cơ sở dữ liệu chính đang sập — dịch vụ vẫn chạy, nhưng giới hạn mất dữ liệu tối đa (RPO 24h) không còn được đảm bảo nếu xảy ra sự cố đĩa.
+- **Hết cảnh báo:** khi `pg-backup` hoàn tất một bản `pg_dump -Fc` mới và vượt qua bước kiểm tra `pg_restore --list` (`moni_pg_backup_last_status = 1`).
 
 ## CloudCpuStealHigh
 

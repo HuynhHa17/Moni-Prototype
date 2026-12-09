@@ -349,20 +349,31 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 raise ValueError(f"hosts[{idx}].http_probes must be a non-empty list")
             used_http_ports: set[str] = set()
             for p_idx, probe in enumerate(http_probes):
-                svc = label(str(probe.get("service", f"svc-{p_idx}")), f"hosts[{idx}].http_probes[{p_idx}].service")
-                p_port = validate_port(probe.get("port", "8080"), f"hosts[{idx}].http_probes[{p_idx}].port")
-                used_http_ports.add(p_port)
-                path = str(probe.get("path", "/health"))
-                if not path.startswith("/"):
-                    raise ValueError(f"hosts[{idx}].http_probes[{p_idx}].path must start with /")
-                scheme = str(probe.get("scheme", "http"))
-                if scheme not in ("http", "https"):
-                    raise ValueError(f"hosts[{idx}].http_probes[{p_idx}].scheme must be http or https")
-                module = label(str(probe.get("module", "http_workload")), f"hosts[{idx}].http_probes[{p_idx}].module")
+                where = f"hosts[{idx}].http_probes[{p_idx}]"
+                svc = label(str(probe.get("service", f"svc-{p_idx}")), f"{where}.service")
+                module = label(str(probe.get("module", "http_workload")), f"{where}.module")
                 tid = str(probe.get("target_id", f"http-{host}-{svc}"))
+                raw_url = str(probe.get("url", "")).strip()
+                if raw_url:
+                    if not raw_url.startswith(("http://", "https://")) or any(ch.isspace() for ch in raw_url):
+                        raise ValueError(f"{where}.url must be a valid http:// or https:// URL")
+                    target_url = raw_url
+                else:
+                    p_port = validate_port(probe.get("port", "8080"), f"{where}.port")
+                    used_http_ports.add(p_port)
+                    path = str(probe.get("path", "/health"))
+                    if not path.startswith("/"):
+                        raise ValueError(f"{where}.path must start with /")
+                    scheme = str(probe.get("scheme", "http"))
+                    if scheme not in ("http", "https"):
+                        raise ValueError(f"{where}.scheme must be http or https")
+                    target_url = f"{scheme}://{authority}:{p_port}{path}"
+                extra_labels = {"service": svc, "module": module}
+                if probe.get("path_label", "") != "":
+                    extra_labels["path"] = label(str(probe["path_label"]), f"{where}.path_label")
                 probes.append({
-                    "targets": [f"{scheme}://{authority}:{p_port}{path}"],
-                    "labels": register("http", tid, {"service": svc, "module": module}),
+                    "targets": [target_url],
+                    "labels": register("http", tid, extra_labels),
                 })
         else:
             used_http_ports = set()

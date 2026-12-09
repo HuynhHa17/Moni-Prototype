@@ -83,14 +83,16 @@ Moni-Prototype/
 ├── deadman/                     # [Miền 3 — EC2] Công tắc người chết (~90 dòng Python): nhận Watchdog, báo khi VM1 im lặng
 │   ├── deadman.py               # HTTP server /ping & /healthz (stdlib) + systemd service
 │   └── tests/                   # Unit tests cho deadman
-├── workload/                    # [Miền 2 — VM2] Workload thật & bộ mô phỏng DC
+├── workload/                    # [Miền 2 — VM2] Workload thật (Nginx, items-api, PostgreSQL, pg-backup) & bộ mô phỏng DC
 │   ├── compose.yaml
-│   ├── nginx/                   # Cấu hình reverse proxy sang podinfo
+│   ├── nginx/                   # Cấu hình reverse proxy sang items-api
+│   ├── backup/                  # Sao lưu pg_dump hằng ngày (giữ 7 bản) & xuất metric textfile
 │   ├── scripts/                 # Công cụ gây tải thử nghiệm an toàn (CPU, RAM container, loopback disk)
 │   └── dc-sim/                  # [Profile sim] Mô phỏng chuỗi nguồn/tủ rack DC qua SNMP & Redfish (--profile sim)
-├── scripts/                     # Trình biên dịch targets/DAG (render_targets.py) & tạo tải HTTP (http_load.py)
+├── cloud/                       # [Miền 3 — EC2] Caddy HTTPS & items-api (memory backend, read_only)
+├── scripts/                     # Trình biên dịch targets/DAG (render_targets.py) & công cụ đo kiểm
 ├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards
-└── docs/                        # 5 tài liệu cốt lõi (architecture, ADR, alerts, setup, requirements), designs/ & e2e/
+└── docs/                        # Tài liệu kiến trúc, ADR, alerts, setup, rollout-cutover, designs/ & e2e/
 ```
 
 ---

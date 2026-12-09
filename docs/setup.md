@@ -60,20 +60,24 @@ topology:
   nodes:
     - id: workload-vm2          # máy: HostDown (chỉ có nhãn host) quy về đây
       kind: vm
-    - id: moni-nginx            # trùng nhãn service của http_probes
+    - id: workload-db
       kind: service
       depends_on: [workload-vm2]
-      aliases: [nginx]          # tên service Compose mà ContainerDown mang
-    - id: podinfo
+      aliases: [postgres, postgres-exporter]
+    - id: items-api
       kind: service
-      depends_on: [moni-nginx]  # /app/api/info đi qua moni-nginx
+      depends_on: [workload-vm2, workload-db]
+    - id: moni-nginx            # trùng nhãn service của http_probes
+      kind: service
+      depends_on: [workload-vm2, items-api]
+      aliases: [nginx]          # tên service Compose mà ContainerDown mang
 ```
 
-- `id` của đỉnh service phải trùng nhãn `service` của cảnh báo (`http_probes[].service`, `service: podinfo`...). Nếu tên service Compose (`expected_containers[].service`) khác `id` thì khai báo tên đó trong `aliases`. Một alias không được trùng `id` hoặc alias của đỉnh khác.
-- `depends_on` theo đường đi thật của request. Ví dụ `podinfo` được probe qua nginx nên phụ thuộc `moni-nginx`. Nhờ đó tắt nginx sẽ cho **gốc `moni-nginx`**, còn `podinfo` nằm trong `IMPACTED`. Còn khi máy chết (`HostDown`), gốc là `workload-vm2` và mọi service trên máy đều nằm trong `IMPACTED`.
+- `id` của đỉnh service phải trùng nhãn `service` của cảnh báo (`http_probes[].service`, `service: items-api`...). Nếu tên service Compose (`expected_containers[].service`) khác `id` thì khai báo tên đó trong `aliases`. Một alias không được trùng `id` hoặc alias của đỉnh khác.
+- `depends_on` phản ánh phụ thuộc vận hành thật (`parent` là bên cung cấp, `child` là bên phụ thuộc): `moni-nginx` đứng trước chuyển tiếp request vào `items-api`, còn `items-api` đọc/ghi `workload-db`. Kết hợp probe gọi thẳng `:9898/livez`, `:9898/readyz` và probe đi qua `:8080`, Engine phân biệt rạch ròi 3 sự cố gốc: **DB chết (`workload-db`)**, **App chết (`items-api`)** và **chỉ Nginx chết (`moni-nginx`)**.
 - Không khai báo đỉnh service thì cảnh báo service rơi xuống nhãn `host`, và Engine báo nhầm gốc là cả máy.
 
-Sau khi sửa `topology:`, chạy lại `render_targets.py` rồi recreate webhook để Engine đọc `dag.json` mới (`dag_version` mới được lưu vào `dag_snapshots`).
+Sau khi sửa `topology:`, chạy lại `render_targets.py` rồi recreate webhook để Engine đọc `dag.json` mới (`dag_version` mới được lưu vào `dag_snapshots`). Thứ tự triển khai chuẩn trên 3 máy và cách quay lui xem tại [rollout-cutover.md](rollout-cutover.md).
 
 ---
 
@@ -85,7 +89,7 @@ sudo docker compose --env-file .env -f workload/compose.yaml up -d
 sudo docker compose --env-file .env -f workload/compose.yaml ps
 ```
 
-> **Lưu ý tường lửa (`ufw`) trên `VM2`:** nếu `VM2` bật `ufw`, cần cho phép IP của `VM1` truy cập cổng `8080` (Nginx), `9100` (Node Exporter), `8081` (cAdvisor) và `9797` (metrics `podinfo`, `#90`). Cổng ứng dụng `9898` của `podinfo` không cần mở vì chỉ Nginx gọi tới qua mạng nội bộ Compose.
+> **Lưu ý tường lửa (`ufw`) và bind IP trên `VM2`:** đặt `WORKLOAD_APP_BIND_IP=<IP_LAN_HOẶC_TAILSCALE_CỦA_VM2>` trong `.env` (không mở `0.0.0.0` ra mọi interface). Nếu bật `ufw`, cho phép IP của `VM1` truy cập cổng `8080` (Nginx), `9100` (Node Exporter), `8081` (cAdvisor), `9898` (`/livez` & `/readyz` của `items-api`), `9797` (`/metrics` của `items-api`) và `9187` (`postgres-exporter`).
 >
 > **Container thử giới hạn RAM (`CTN-02`):** mặc định không khởi chạy; khi cần kiểm thử `ContainerHighMemory`, bật riêng bằng `sudo docker compose --env-file .env --profile ctn-test -f workload/compose.yaml up -d memory-test` (chi tiết tại [e2e/container-memory-e2e-check.md](e2e/container-memory-e2e-check.md), không thêm `memory-test` vào `expected_containers`).
 

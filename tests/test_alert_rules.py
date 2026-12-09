@@ -131,7 +131,7 @@ class EngineStateLabelTests(unittest.TestCase):
     ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
                  "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
-                 "CloudCpuStealHigh", "CloudCpuCreditsLow",
+                 "BackupStale", "CloudCpuStealHigh", "CloudCpuCreditsLow",
                  "ServerPsuRedundancyLost",
                  "RackTempHigh", "RackHumidityOutOfRange", "GpuOverheat", "GpuEccErrors", "SwitchPortDown",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",

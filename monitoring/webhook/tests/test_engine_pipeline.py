@@ -465,8 +465,10 @@ def vm2_topology():
     """workload-vm2 and its services, as in inventory.example.yml."""
     return dagmod.load_topology({"nodes": [
         {"id": "workload-vm2", "kind": "vm"},
-        {"id": "moni-nginx", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["nginx"]},
-        {"id": "items-api", "kind": "service", "depends_on": ["moni-nginx"]},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"],
+         "aliases": ["postgres", "postgres-exporter"]},
+        {"id": "items-api", "kind": "service", "depends_on": ["workload-vm2", "workload-db"]},
+        {"id": "moni-nginx", "kind": "service", "depends_on": ["workload-vm2", "items-api"], "aliases": ["nginx"]},
         {"id": "node-exporter", "kind": "exporter", "depends_on": ["workload-vm2"]},
         {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
     ]})
@@ -478,24 +480,46 @@ def http_down(service, fingerprint, starts):
 
 
 class ServiceNodeTests(unittest.TestCase):
-    """COR-03: a service alert is rooted at the service, not at its machine."""
+    """COR-03: causal service chain workload-db -> items-api -> moni-nginx."""
 
-    def test_nginx_down_is_rooted_at_moni_nginx_with_items_api_impacted(self):
+    def test_items_api_down_is_rooted_at_items_api_with_moni_nginx_impacted(self):
         rig = Rig(self, dag=vm2_topology())
         container = alert("ContainerDown", "fp-ctr", at(20), host="workload-vm2",
                           container_label_com_docker_compose_project="moni-workload",
-                          container_label_com_docker_compose_service="nginx")
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("items-api", "fp-items-api", at(30)),
+                          container_label_com_docker_compose_service="items-api")
+        rig.send(http_down("items-api", "fp-items-api", at(30)),
+                 http_down("moni-nginx", "fp-nginx", at(30)),
                  container)
         incidents = rig.incidents()
         self.assertEqual(len(incidents), 1)
-        self.assertEqual(incidents[0]["root_cause"], "moni-nginx")
-        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["items-api"])
+        self.assertEqual(incidents[0]["root_cause"], "items-api")
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["moni-nginx"])
         roles = sorted(role for _, role in rig.links(incidents[0]["id"]))
-        self.assertEqual(roles, ["root", "root", "symptom"], "HTTP + container alerts of nginx are the root")
+        self.assertEqual(roles, ["root", "root", "symptom"], "HTTP + container alerts of items-api are the root")
         text = rig.tg.of("send")[0][2]
-        self.assertIn("gốc: moni-nginx", text)
-        self.assertIn("IMPACTED: items-api", text)
+        self.assertIn("gốc: items-api", text)
+        self.assertIn("IMPACTED: moni-nginx", text)
+
+    def test_db_down_is_rooted_at_workload_db_with_items_api_and_nginx_impacted(self):
+        """/livez stays 200 while pg_up=0 and /readyz=503 -> root is workload-db."""
+        rig = Rig(self, dag=vm2_topology())
+        db_alert = alert("WorkloadDatabaseDown", "fp-pg", at(25), severity="critical",
+                         host="workload-vm2", service="postgres", job="postgres", moni_state="down")
+        rig.send(db_alert,
+                 http_down("items-api", "fp-readyz", at(30)),
+                 http_down("moni-nginx", "fp-nginx-up", at(30)))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "workload-db")
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], ["items-api", "moni-nginx"])
+
+    def test_nginx_only_down_is_rooted_at_moni_nginx_when_items_api_stays_healthy(self):
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "moni-nginx")
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
 
     def test_host_down_is_rooted_at_the_vm_with_its_services_impacted(self):
         rig = Rig(self, dag=vm2_topology())
@@ -506,7 +530,7 @@ class ServiceNodeTests(unittest.TestCase):
         self.assertEqual(len(incidents), 1, "the service incident is re-rooted, not duplicated")
         self.assertEqual(incidents[0]["root_cause"], "workload-vm2")
         self.assertEqual(incidents[0]["blast_radius"]["impacted"],
-                         ["cadvisor", "items-api", "moni-nginx", "node-exporter"])
+                         ["cadvisor", "items-api", "moni-nginx", "node-exporter", "workload-db"])
         self.assertEqual(len(rig.tg.of("send")), 1)
 
     def test_service_label_wins_over_host_only_when_it_is_a_node(self):
@@ -612,14 +636,14 @@ class LabTuningTests(unittest.TestCase):
 
     def test_recovered_root_gives_its_symptoms_a_grace_period(self):
         rig = Rig(self, dag=vm2_topology())
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("items-api", "fp-items-api", at(30)))
-        nginx = rig.incidents()[0]
+        rig.send(http_down("items-api", "fp-items-api", at(30)), http_down("moni-nginx", "fp-nginx", at(30)))
+        root_inc = rig.incidents()[0]
         rig.clock.advance(120)
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
-        self.assertEqual(rig.incident(nginx["id"])["status"], "resolved")
-        self.assertEqual(len(rig.incidents()), 1, "items-api waits: Prometheus has not re-scraped it yet")
-        rig.clock.advance(4)  # the next scrape clears items-api (card #16 was this 4 s ghost)
-        rig.send(http_down("items-api", "fp-items-api", at(30)) | {"status": "resolved", "ends_at": at(154)})
+        rig.send(http_down("items-api", "fp-items-api", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        self.assertEqual(rig.incident(root_inc["id"])["status"], "resolved")
+        self.assertEqual(len(rig.incidents()), 1, "moni-nginx waits: Prometheus has not re-scraped it yet")
+        rig.clock.advance(4)  # the next scrape clears moni-nginx (card #16 was this 4 s ghost)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(154)})
         rig.clock.advance(60)
         rig.engine.tick()
         self.assertEqual(len(rig.incidents()), 1)
@@ -627,9 +651,9 @@ class LabTuningTests(unittest.TestCase):
 
     def test_symptom_still_failing_after_the_grace_period_opens_its_own_incident(self):
         rig = Rig(self, dag=vm2_topology())
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("items-api", "fp-items-api", at(30)))
+        rig.send(http_down("items-api", "fp-items-api", at(30)), http_down("moni-nginx", "fp-nginx", at(30)))
         rig.clock.advance(120)
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        rig.send(http_down("items-api", "fp-items-api", at(30)) | {"status": "resolved", "ends_at": at(150)})
         rig.clock.advance(20)
         rig.engine.tick()
         self.assertEqual(len(rig.incidents()), 1, "still inside the 30 s grace")
@@ -637,7 +661,7 @@ class LabTuningTests(unittest.TestCase):
         rig.engine.tick()
         incidents = rig.incidents()
         self.assertEqual([(i["root_cause"], i["status"]) for i in incidents],
-                         [("moni-nginx", "resolved"), ("items-api", "open")])
+                         [("items-api", "resolved"), ("moni-nginx", "open")])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
     def test_buffering_root_without_ttl_annotation_has_no_reserve_line(self):
@@ -648,23 +672,23 @@ class LabTuningTests(unittest.TestCase):
         incident = rig.incidents()[0]
         self.assertEqual(incident["blast_radius"]["impacted"], [])
         self.assertEqual(incident["blast_radius"]["at_risk"],
-                         ["cadvisor", "items-api", "moni-nginx", "node-exporter"])
+                         ["cadvisor", "items-api", "moni-nginx", "node-exporter", "workload-db"])
         self.assertNotIn("chạy dự phòng", rig.tg.of("send")[0][2])
 
     def test_anomaly_left_by_a_recovered_root_also_waits_out_the_grace(self):
         rig = Rig(self, dag=vm2_topology())
         burn = alert("ServiceSloFastBurn", "fp-burn", at(30), severity="critical", host="workload-vm2",
                      service="items-api", job="items-api", moni_state="anomaly")
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)), http_down("items-api", "fp-items-api", at(30)), burn)
+        rig.send(http_down("items-api", "fp-items-api", at(30)), http_down("moni-nginx", "fp-nginx", at(30)), burn)
         rig.clock.advance(120)
-        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(150)})
-        rig.clock.advance(4)  # items-api clears at the next scrape; the 5m SLO window lags behind
-        rig.send(http_down("items-api", "fp-items-api", at(30)) | {"status": "resolved", "ends_at": at(154)})
+        rig.send(http_down("items-api", "fp-items-api", at(30)) | {"status": "resolved", "ends_at": at(150)})
+        rig.clock.advance(4)  # moni-nginx clears at the next scrape; the 5m SLO window lags behind
+        rig.send(http_down("moni-nginx", "fp-nginx", at(30)) | {"status": "resolved", "ends_at": at(154)})
         self.assertEqual(len(rig.incidents()), 1, "no anomaly card inside the grace period")
         rig.clock.advance(30)
         rig.engine.tick()
         self.assertEqual([(i["root_cause"], i["status"]) for i in rig.incidents()],
-                         [("moni-nginx", "resolved"), ("anomaly:items-api", "open")],
+                         [("items-api", "resolved"), ("anomaly:items-api", "open")],
                          "still burning after the grace: it gets its own anomaly card")
 
 
@@ -1429,7 +1453,7 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
         steps = [
             # 1. Watchdog marks Prometheus alive.
             lambda r: r.send(alert("Watchdog", "wd", at(0), severity="none")),
-            # 2. nginx + items-api go down -> 1 correlated incident rooted at moni-nginx.
+            # 2. items-api + nginx go down -> 1 correlated incident rooted at items-api.
             lambda r: (r.clock.advance(20),
                        r.send(http_down("moni-nginx", "fp-ng1", at(30)),
                               http_down("items-api", "fp-pod1", at(30)))),
@@ -1437,13 +1461,13 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
             lambda r: (r.clock.advance(35), r.engine.tick()),
             # 4. Coalesced watermark edit flushes.
             lambda r: (r.clock.advance(5), r.engine.tick()),
-            # 5. nginx recovers 4s before items-api (recovery stagger: items-api gets 30s grace).
+            # 5. items-api recovers 4s before nginx (recovery stagger: nginx gets 30s grace).
             lambda r: (r.clock.advance(20),
-                       r.send(http_down("moni-nginx", "fp-ng1", at(30))
-                              | {"status": "resolved", "ends_at": at(90)})),
-            # 6. items-api clears 4s later + tick flushes RESOLVED without opening a ghost card.
-            lambda r: (r.clock.advance(4),
                        r.send(http_down("items-api", "fp-pod1", at(30))
+                              | {"status": "resolved", "ends_at": at(90)})),
+            # 6. nginx clears 4s later + tick flushes RESOLVED without opening a ghost card.
+            lambda r: (r.clock.advance(4),
+                       r.send(http_down("moni-nginx", "fp-ng1", at(30))
                               | {"status": "resolved", "ends_at": at(94)}),
                        r.clock.advance(4), r.engine.tick()),
             # 7. PostgreSQL dies -> HTTP 500, nothing stored, nothing sent (CLN-02).

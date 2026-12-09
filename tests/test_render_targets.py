@@ -328,17 +328,45 @@ class TopologyRenderingTests(unittest.TestCase):
                                      "rack-01-env", "sw-01", "ups-a", "ups-b"])
 
     def test_example_inventory_compiles_the_reference_topology(self):
-        dag, _ = self.compile("inventory.example.yml")
+        dag, targets = self.compile("inventory.example.yml")
+        self.assertIn("postgres.json", targets)
+        self.assertIn("items-api.json", targets)
         nodes = nodes_by_id(dag)
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
-        # COR-03: services of workload-vm2 are nodes of their own.
-        self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["workload-vm2"])
+        self.assertEqual([p["id"] for p in nodes["cloud-items-api"]["depends_on"]], ["cloud-workload"])
+        self.assertEqual(nodes["cloud-items-api"]["observed_via"], ["vpn-tunnel"])
+        # Reversed causal chain: workload-vm2 -> workload-db -> items-api -> moni-nginx
+        self.assertEqual([p["id"] for p in nodes["workload-db"]["depends_on"]], ["workload-vm2"])
+        self.assertEqual(nodes["workload-db"]["aliases"], ["postgres", "postgres-exporter"])
+        self.assertEqual([p["id"] for p in nodes["items-api"]["depends_on"]], ["workload-db", "workload-vm2"])
+        self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["items-api", "workload-vm2"])
         self.assertEqual(nodes["moni-nginx"]["aliases"], ["nginx"])
-        self.assertEqual([p["id"] for p in nodes["items-api"]["depends_on"]], ["moni-nginx"])
         for exporter in ("node-exporter", "cadvisor"):
             self.assertEqual([p["id"] for p in nodes[exporter]["depends_on"]], ["workload-vm2"])
-        self.assertLess(dag["order"].index("moni-nginx"), dag["order"].index("items-api"))
+        self.assertLess(dag["order"].index("workload-db"), dag["order"].index("items-api"))
+        self.assertLess(dag["order"].index("items-api"), dag["order"].index("moni-nginx"))
+
+    def test_http_probe_supports_explicit_url_and_path_label_override(self):
+        inventory = {
+            "hosts": [{
+                "host": "cloud-workload",
+                "address": "100.64.0.10",
+                "path": "tailscale",
+                "profiles": ["node", "http"],
+                "http_probes": [{
+                    "service": "cloud-items-api",
+                    "url": "https://cloud.example.com/readyz",
+                    "module": "http_app",
+                    "path_label": "public",
+                    "target_id": "http-cloud-public-readyz",
+                }],
+            }],
+        }
+        result = render.build_targets_from_inventory(inventory)
+        self.assertEqual(result["node.json"][0]["labels"]["path"], "tailscale")
+        self.assertEqual(result["http.json"][0]["targets"], ["https://cloud.example.com/readyz"])
+        self.assertEqual(result["http.json"][0]["labels"]["path"], "public")
 
     def test_sim_inventory_compiles_the_dc_topology(self):
         dag, _ = self.compile("inventory.sim.example.yml")

@@ -33,34 +33,59 @@ hosts:
         service: postgres
       - project: moni-workload
         service: postgres-exporter
+      - project: moni-workload
+        service: pg-backup
     http_probes:
+      - service: items-api
+        port: 9898
+        path: /livez
+        module: http_live
+        target_id: http-workload-vm2-items-api-livez
+      - service: items-api
+        port: 9898
+        path: /readyz
+        module: http_app
+        target_id: http-workload-vm2-items-api-readyz
       - service: moni-nginx
         port: 8080
         path: /health
-      - service: items-api
+        module: http_workload
+        target_id: http-workload-vm2-moni-nginx
+      - service: moni-nginx
         port: 8080
-        path: /app/readyz
+        path: /app/api/items
+        module: http_items
+        target_id: http-workload-vm2-moni-nginx-upstream
+
+  # Cloud VM over Tailscale + public HTTPS Caddy probe over Internet (replace 100.64.0.10
+  # and https://cloud.example.com with the actual Tailscale IP and DuckDNS/domain in lab).
+  - host: cloud-workload
+    address: 100.64.0.10
+    site: cloud-ap
+    rack: cloud
+    team: infra
+    path: tailscale
+    profiles: [node, http, items-api, icmp]
+    node_port: 9100
+    items_api_metrics_port: 9797
+    http_probes:
+      - service: cloud-items-api
+        url: https://cloud.example.com/livez
+        module: http_live
+        path_label: public
+        target_id: http-cloud-workload-public-livez
+      - service: cloud-items-api
+        url: https://cloud.example.com/readyz
         module: http_app
-
-
-  # Phase B (uncomment when expanding to the Cloud VM over Tailscale):
-  # - host: cloud-workload
-  #   address: 100.64.0.10
-  #   site: cloud-trial
-  #   rack: cloud
-  #   team: infra
-  #   path: tailscale
-  #   profiles: [node, icmp]
-  #   node_port: 9100
+        path_label: public
+        target_id: http-cloud-workload-public-readyz
 
 
 # Dependency topology for the Correlation Engine (spec v12, section 5.1;
-# docs/designs/correlation-design-v12.md). Optional: without this block render_targets.py
-# behaves exactly as before. With it, the DAG is checked for cycles and written
-# to .runtime/dag.json with its dag_version.
+# docs/designs/correlation-design-v12.md).
 #
 #   gate: ALL (default) | ANY | K_OF_N (needs k)
-#   depends_on: operational parents (power, host, ...), counted by the gate
+#   depends_on: operational parents (provider -> consumer), counted by the gate
 #   observed_via: observation parents (vpn-tunnel); never counted by the gate
 #   propagation_delay: seconds added to a parent's battery TTL on the way down
 topology:
@@ -70,25 +95,31 @@ topology:
     - id: cloud-workload
       kind: cloud-vm
       observed_via: [vpn-tunnel]
+    - id: cloud-items-api
+      kind: service
+      depends_on: [cloud-workload]
+      observed_via: [vpn-tunnel]
 
-    # Phase A: workload-vm2 and its services. Every service is a node of its
-    # own, so a service alert (label service=...) is rooted at the service and
-    # only a machine alert (HostDown, label host only) is rooted at the VM.
-    # aliases: other names alerts carry for the same node, here the Compose
-    # service name used by ContainerDown.
+    # On-Prem workload-vm2 causal chain:
+    #   workload-vm2 -> workload-db -> items-api -> moni-nginx
+    # Direct :9898/livez + :9898/readyz probes separate DB failure (/livez=200, /readyz=503)
+    # from items-api crash (/livez & /readyz fail) and nginx-only failure (:8080 fails).
     - id: workload-vm2
       kind: vm
-    - id: moni-nginx
-      kind: service
-      depends_on: [workload-vm2]
-      aliases: [nginx]
-    - id: items-api
-      kind: service
-      depends_on: [moni-nginx]      # /app/readyz is probed through moni-nginx
     - id: workload-db
       kind: service
       depends_on: [workload-vm2]
       aliases: [postgres, postgres-exporter]
+    - id: items-api
+      kind: service
+      depends_on: [workload-vm2, workload-db]
+    - id: moni-nginx
+      kind: service
+      depends_on: [workload-vm2, items-api]
+      aliases: [nginx]
+    - id: pg-backup
+      kind: service
+      depends_on: [workload-vm2, workload-db]
     - id: node-exporter
       kind: exporter
       depends_on: [workload-vm2]
