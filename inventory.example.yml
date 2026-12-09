@@ -15,10 +15,10 @@ hosts:
     site: onprem-lab
     rack: rack-01
     team: app
-    profiles: [node, http, cadvisor, podinfo, postgres, icmp]
+    profiles: [node, http, cadvisor, items-api, postgres, icmp]
     node_port: 9100
     cadvisor_port: 8081
-    podinfo_metrics_port: 9797
+    items_api_metrics_port: 9797
     postgres_exporter_port: 9187
     expected_containers:
       - project: moni-workload
@@ -28,7 +28,7 @@ hosts:
       - project: moni-workload
         service: cadvisor
       - project: moni-workload
-        service: podinfo
+        service: items-api
       - project: moni-workload
         service: postgres
       - project: moni-workload
@@ -37,9 +37,9 @@ hosts:
       - service: moni-nginx
         port: 8080
         path: /health
-      - service: podinfo
+      - service: items-api
         port: 8080
-        path: /app/api/info
+        path: /app/readyz
         module: http_app
 
 
@@ -82,9 +82,9 @@ topology:
       kind: service
       depends_on: [workload-vm2]
       aliases: [nginx]
-    - id: podinfo
+    - id: items-api
       kind: service
-      depends_on: [moni-nginx]      # /app/api/info is probed through moni-nginx
+      depends_on: [moni-nginx]      # /app/readyz is probed through moni-nginx
     - id: workload-db
       kind: service
       depends_on: [workload-vm2]

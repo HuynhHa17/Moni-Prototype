@@ -1,26 +1,19 @@
-# Public Ingress on EC2 (CLD): routes user traffic to VM2 (On-Prem Primary)
-# first over Tailscale, failing over automatically to the local EC2 read-only
-# replica when VM2 fails /healthz. Also keeps /ping for deadman.
+# Public HTTPS Reverse Proxy on EC2: exposes only the application port (:9898)
+# of the local items-api container and /ping for deadman (:9097).
+# Never proxies metrics (:9797) or admin fault injection (:9999).
 cloud.example.com {
 	@deadman path /ping
 	handle @deadman {
 		reverse_proxy 127.0.0.1:9097
 	}
 
-	@app path /healthz /api/* /app/*
+	@app path /livez /readyz /api/* /app/*
 	handle @app {
 		uri strip_prefix /app
-		reverse_proxy <VM2_TAILSCALE_IP>:9898 127.0.0.1:9898 {
-			lb_policy first
-			health_uri /healthz
-			health_interval 10s
-			health_timeout 3s
-			fail_duration 15s
-			max_fails 2
-		}
+		reverse_proxy 127.0.0.1:9898
 	}
 
 	handle {
-		respond "Moni Hybrid Edge Ingress (EC2)" 200
+		respond "Cloud Edge Service (EC2)" 200
 	}
 }

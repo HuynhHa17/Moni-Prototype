@@ -1,7 +1,7 @@
 {
   "uid": "moni-service",
   "title": "Moni · Dịch vụ HTTP, SLO & PostgreSQL",
-  "description": "Chọn host. Theo dõi probe HTTP qua Nginx, lưu lượng, tỷ lệ lỗi 5xx và độ trễ của podinfo. Thiếu dữ liệu hiện CHƯA XÁC ĐỊNH.",
+  "description": "Chọn host. Theo dõi probe HTTP qua Nginx, lưu lượng, tỷ lệ lỗi 5xx và độ trễ của items-api. Thiếu dữ liệu hiện CHƯA XÁC ĐỊNH.",
   "tags": [
     "moni",
     "service"
@@ -132,13 +132,13 @@
     },
     {
       "id": 2,
-      "title": "HTTP /app/api/info",
+      "title": "HTTP /app/readyz",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Kết quả Blackbox đi qua Nginx vào podinfo (module http_app).",
+      "description": "Kết quả Blackbox đi qua Nginx vào items-api (module http_app).",
       "gridPos": {
         "x": 4,
         "y": 1,
@@ -195,7 +195,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(probe_success{job=\"http\",host=\"$host\",service=\"podinfo\"} and on(job, instance) (up{job=\"http\",host=\"$host\"} == 1)) or on() vector(-1)",
+          "expr": "(probe_success{job=\"http\",host=\"$host\",service=\"items-api\"} and on(job, instance) (up{job=\"http\",host=\"$host\"} == 1)) or on() vector(-1)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -210,7 +210,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Lưu lượng trung bình 5 phút vào podinfo.",
+      "description": "Lưu lượng trung bình 5 phút vào items-api.",
       "gridPos": {
         "x": 8,
         "y": 1,
@@ -264,7 +264,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slo:http_requests:rate5m{host=\"$host\"} and on(job, instance, host) (up{job=\"podinfo\",host=\"$host\"} == 1))",
+          "expr": "sum(slo:http_requests:rate5m{host=\"$host\"} and on(job, instance, host) (up{job=\"items-api\",host=\"$host\"} == 1))",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -341,7 +341,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"$host\"} and on(job, instance, host) (up{job=\"podinfo\",host=\"$host\"} == 1))",
+          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"$host\"} and on(job, instance, host) (up{job=\"items-api\",host=\"$host\"} == 1))",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -418,7 +418,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "clamp_min(100 * (1 - (max(slo:http_error_ratio:rate1h{host=\"$host\"} and on(job, instance, host) (up{job=\"podinfo\",host=\"$host\"} == 1)) / 0.001)), 0)",
+          "expr": "clamp_min(100 * (1 - (max(slo:http_error_ratio:rate1h{host=\"$host\"} and on(job, instance, host) (up{job=\"items-api\",host=\"$host\"} == 1)) / 0.001)), 0)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -433,7 +433,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Phân vị 95 thời gian xử lý request của podinfo (5 phút).",
+      "description": "Phân vị 95 thời gian xử lý request của items-api (5 phút).",
       "gridPos": {
         "x": 20,
         "y": 1,
@@ -495,7 +495,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"podinfo\",host=\"$host\"}[5m]))) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"$host\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -700,7 +700,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "up của job podinfo (/metrics cổng 9797). Không có target podinfo cho host này trong inventory thì ghi \"Host này không chạy podinfo\"; CHƯA XÁC ĐỊNH nghĩa là inventory có nhưng Prometheus mất target.",
+      "description": "up của job items-api (/metrics cổng 9797). Không có target items-api cho host này trong inventory thì ghi \"Host này không chạy items-api\"; CHƯA XÁC ĐỊNH nghĩa là inventory có nhưng Prometheus mất target.",
       "gridPos": {
         "x": 16,
         "y": 8,
@@ -728,7 +728,7 @@
                   "color": "green"
                 },
                 "-2": {
-                  "text": "Host này không chạy podinfo",
+                  "text": "Host này không chạy items-api",
                   "color": "blue"
                 }
               }
@@ -761,7 +761,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(up{job=\"podinfo\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"podinfo\",host=\"$host\"}) * 0 - 1) or on() vector(-2)",
+          "expr": "min(up{job=\"items-api\",host=\"$host\"}) or on() (max(moni:target_expected{job=\"items-api\",host=\"$host\"}) * 0 - 1) or on() vector(-2)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -822,21 +822,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (service) (rate(http_requests_total{job=\"podinfo\",host=\"$host\",status=~\"2..\"}[$__rate_interval])) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "sum by (service) (rate(http_requests_total{job=\"items-api\",host=\"$host\",status=~\"2..\"}[$__rate_interval])) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "2xx",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "sum by (service) (rate(http_requests_total{job=\"podinfo\",host=\"$host\",status=~\"4..\"}[$__rate_interval])) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "sum by (service) (rate(http_requests_total{job=\"items-api\",host=\"$host\",status=~\"4..\"}[$__rate_interval])) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "4xx",
           "instant": false,
           "range": true
         },
         {
           "refId": "C",
-          "expr": "sum by (service) (rate(http_requests_total{job=\"podinfo\",host=\"$host\",status=~\"5..\"}[$__rate_interval])) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "sum by (service) (rate(http_requests_total{job=\"items-api\",host=\"$host\",status=~\"5..\"}[$__rate_interval])) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "5xx",
           "instant": false,
           "range": true
@@ -904,14 +904,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * (slo:http_error_ratio:rate5m{host=\"$host\"} and on(job, instance, host) (up{job=\"podinfo\",host=\"$host\"} == 1))",
+          "expr": "100 * (slo:http_error_ratio:rate5m{host=\"$host\"} and on(job, instance, host) (up{job=\"items-api\",host=\"$host\"} == 1))",
           "legendFormat": "cửa sổ 5m",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "100 * (slo:http_error_ratio:rate1h{host=\"$host\"} and on(job, instance, host) (up{job=\"podinfo\",host=\"$host\"} == 1))",
+          "expr": "100 * (slo:http_error_ratio:rate1h{host=\"$host\"} and on(job, instance, host) (up{job=\"items-api\",host=\"$host\"} == 1))",
           "legendFormat": "cửa sổ 1h",
           "instant": false,
           "range": true
@@ -926,7 +926,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Phân vị độ trễ tính từ histogram của podinfo.",
+      "description": "Phân vị độ trễ tính từ histogram của items-api.",
       "gridPos": {
         "x": 16,
         "y": 12,
@@ -959,21 +959,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"podinfo\",host=\"$host\"}[5m]))) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"$host\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "p50",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"podinfo\",host=\"$host\"}[5m]))) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"$host\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "p95",
           "instant": false,
           "range": true
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"podinfo\",host=\"$host\"}[5m]))) and on() (max(up{job=\"podinfo\",host=\"$host\"}) == 1)",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"$host\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"$host\"}) == 1)",
           "legendFormat": "p99",
           "instant": false,
           "range": true
@@ -1105,14 +1105,14 @@
     {
       "id": 103,
       "type": "stat",
-      "title": "PostgreSQL DB Up (Primary / Replica)",
-      "description": "Trạng thái kết nối PostgreSQL từ moni-app và postgres-exporter.",
+      "title": "PostgreSQL DB Up",
+      "description": "Trạng thái kết nối PostgreSQL từ postgres-exporter.",
       "datasource": {
         "type": "prometheus",
-        "uid": "moni-prometheus"
+        "uid": "prometheus"
       },
       "gridPos": {
-        "h": 6,
+        "h": 4,
         "w": 8,
         "x": 0,
         "y": 28
@@ -1123,6 +1123,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
                 "0": {
                   "text": "DOWN",
                   "color": "red"
@@ -1149,70 +1153,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "moni_app_db_up{host=\"$host\"} or pg_up{host=\"$host\"}",
+          "expr": "(pg_up{job=\"postgres\",host=\"$host\"} and on(job, instance) (up{job=\"postgres\",host=\"$host\"} == 1)) or on() vector(-1)",
           "legendFormat": "{{host}}"
-        }
-      ]
-    },
-    {
-      "id": 104,
-      "type": "timeseries",
-      "title": "PostgreSQL WAL Replication Lag (s)",
-      "description": "Độ trễ đồng bộ streaming replication từ VM2 Primary sang EC2 Replica.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "moni-prometheus"
-      },
-      "gridPos": {
-        "h": 6,
-        "w": 16,
-        "x": 8,
-        "y": 28
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 10
-              },
-              {
-                "color": "red",
-                "value": 30
-              }
-            ]
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 12,
-            "spanNulls": false
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "moni_app_pg_replication_lag_seconds{host=\"$host\"}",
-          "legendFormat": "{{host}} lag"
         }
       ]
     }
@@ -1227,9 +1169,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(up{job=~\"http|podinfo\"}, host)",
+        "definition": "label_values(up{job=~\"http|items-api\"}, host)",
         "query": {
-          "query": "label_values(up{job=~\"http|podinfo\"}, host)",
+          "query": "label_values(up{job=~\"http|items-api\"}, host)",
           "refId": "HostVariable"
         },
         "refresh": 1,

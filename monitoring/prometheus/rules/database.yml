@@ -2,31 +2,14 @@ groups:
   - name: workload_database
     rules:
       - alert: WorkloadDatabaseDown
-        expr: |
-          (pg_up{job="postgres"} == 0)
-          or
-          (moni_app_db_up{job="podinfo"} == 0)
+        expr: pg_up{job="postgres"} == 0
         for: 1m
         labels:
           severity: critical
           moni_state: down
         annotations:
           summary: "Cơ sở dữ liệu PostgreSQL của ứng dụng trên {{ $labels.host }} không sẵn sàng"
-          description: "pg_up = 0 hoặc moni_app_db_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này."
-          action: "Kiểm tra container postgres và postgres-exporter trên {{ $labels.host }}, dung lượng đĩa và log WAL."
+          description: "pg_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này."
+          action: "Kiểm tra container postgres và postgres-exporter trên {{ $labels.host }} cùng dung lượng đĩa dữ liệu."
           dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#workloaddatabasedown"
-
-      - alert: PostgresReplicationLagHigh
-        expr: |
-          moni_app_pg_replication_lag_seconds{job="podinfo"} > 30
-        for: 2m
-        labels:
-          severity: warning
-          moni_state: anomaly
-        annotations:
-          summary: "Độ trễ sao chép PostgreSQL replica trên {{ $labels.host }} vượt 30s"
-          description: "Streaming replication replay lag đang là {{ $value | printf \"%.1f\" }}s (> 30s) liên tục 2 phút; dữ liệu dự phòng read-only đang bị trễ so với primary On-Prem."
-          action: "Kiểm tra kết nối Tailscale giữa VM2 và EC2, trạng thái pg_stat_replication trên VM2 và tốc độ đĩa/CPU của máy Cloud."
-          dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#postgresreplicationlaghigh"

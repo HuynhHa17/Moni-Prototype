@@ -20,7 +20,7 @@ INVENTORY_KEYS = {
     "WORKLOAD_IP", "WORKLOAD_HOST", "WORKLOAD_HTTP_PORT", "ENVIRONMENT",
     "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
-VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "postgres", "icmp", "snmp", "redfish"}
+VALID_PROFILES = {"node", "http", "cadvisor", "items-api", "postgres", "icmp", "snmp", "redfish"}
 DAG_MODULE = ROOT / "monitoring/webhook/core/dag.py"
 
 
@@ -378,13 +378,13 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         else:
             cadvisor_port = None
 
-        if "podinfo" in profiles:
-            metrics_port = validate_port(entry.get("podinfo_metrics_port", "9797"), f"hosts[{idx}].podinfo_metrics_port")
+        if "items-api" in profiles:
+            metrics_port = validate_port(entry.get("items_api_metrics_port", "9797"), f"hosts[{idx}].items_api_metrics_port")
             if metrics_port in used_http_ports or metrics_port == cadvisor_port:
-                raise ValueError(f"hosts[{idx}].podinfo_metrics_port must differ from http and cadvisor ports")
+                raise ValueError(f"hosts[{idx}].items_api_metrics_port must differ from http and cadvisor ports")
             apps.append({
                 "targets": [f"{authority}:{metrics_port}"],
-                "labels": register("podinfo", f"podinfo-{host}", {"service": "podinfo"}),
+                "labels": register("items-api", f"items-api-{host}", {"service": "items-api"}),
             })
 
         if "postgres" in profiles:
@@ -419,7 +419,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         ("node", nodes),
         ("http", probes),
         ("cadvisor", containers),
-        ("podinfo", apps),
+        ("items-api", apps),
         ("postgres", pgs),
         ("icmp", icmps),
         ("snmp", snmps),
@@ -429,7 +429,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "node.json": nodes,
         "http.json": probes,
         "cadvisor.json": containers,
-        "podinfo.json": apps,
+        "items-api.json": apps,
         "icmp.json": icmps,
         "expected.rules.yml": inventory_rules(job_map, expected_containers),
     }

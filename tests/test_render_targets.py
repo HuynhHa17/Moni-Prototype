@@ -133,9 +133,9 @@ hosts:
       - service: moni-nginx
         port: 8080
         path: /health
-      - service: podinfo
+      - service: items-api
         port: 8080
-        path: /app/healthz
+        path: /app/readyz
   - host: dc-ups-01
     address: 192.0.2.50
     team: idc
@@ -150,7 +150,7 @@ hosts:
         self.assertEqual(len(result["node.json"]), 1)
         self.assertEqual(len(result["http.json"]), 2)
         http_ids = [item["labels"]["target_id"] for item in result["http.json"]]
-        self.assertEqual(http_ids, ["http-workload-vm2-moni-nginx", "http-workload-vm2-podinfo"])
+        self.assertEqual(http_ids, ["http-workload-vm2-moni-nginx", "http-workload-vm2-items-api"])
         expected_containers = [
             rule for rule in result["expected.rules.yml"]["groups"][0]["rules"]
             if rule["record"] == "moni:container_expected"
@@ -163,25 +163,25 @@ hosts:
         self.assertEqual(result["snmp.json"][0]["labels"]["team"], "idc")
         self.assertNotIn("192.0.2", json.dumps(result["expected.rules.yml"]))
 
-    def test_http_probe_module_and_podinfo_metrics_target(self):
+    def test_http_probe_module_and_items_api_metrics_target(self):
         inventory = {
             "hosts": [{
                 "host": "workload-vm2", "address": "192.0.2.21",
-                "profiles": ["http", "cadvisor", "podinfo"],
+                "profiles": ["http", "cadvisor", "items-api"],
                 "http_probes": [
                     {"service": "moni-nginx", "port": "8080", "path": "/health"},
-                    {"service": "podinfo", "port": "8080", "path": "/app/api/info", "module": "http_app"},
+                    {"service": "items-api", "port": "8080", "path": "/app/readyz", "module": "http_app"},
                 ],
             }],
         }
         result = render.build_targets_from_inventory(inventory)
         self.assertEqual([p["labels"]["module"] for p in result["http.json"]], ["http_workload", "http_app"])
-        self.assertEqual(result["podinfo.json"][0]["targets"], ["192.0.2.21:9797"])
-        self.assertEqual(result["podinfo.json"][0]["labels"]["service"], "podinfo")
-        self.assertEqual(result["podinfo.json"][0]["labels"]["target_id"], "podinfo-workload-vm2")
+        self.assertEqual(result["items-api.json"][0]["targets"], ["192.0.2.21:9797"])
+        self.assertEqual(result["items-api.json"][0]["labels"]["service"], "items-api")
+        self.assertEqual(result["items-api.json"][0]["labels"]["target_id"], "items-api-workload-vm2")
         jobs = {rule["labels"]["job"] for rule in result["expected.rules.yml"]["groups"][0]["rules"]}
-        self.assertIn("podinfo", jobs)
-        inventory["hosts"][0]["podinfo_metrics_port"] = "8080"
+        self.assertIn("items-api", jobs)
+        inventory["hosts"][0]["items_api_metrics_port"] = "8080"
         with self.assertRaises(ValueError):
             render.build_targets_from_inventory(inventory)
 
@@ -335,10 +335,10 @@ class TopologyRenderingTests(unittest.TestCase):
         # COR-03: services of workload-vm2 are nodes of their own.
         self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["workload-vm2"])
         self.assertEqual(nodes["moni-nginx"]["aliases"], ["nginx"])
-        self.assertEqual([p["id"] for p in nodes["podinfo"]["depends_on"]], ["moni-nginx"])
+        self.assertEqual([p["id"] for p in nodes["items-api"]["depends_on"]], ["moni-nginx"])
         for exporter in ("node-exporter", "cadvisor"):
             self.assertEqual([p["id"] for p in nodes[exporter]["depends_on"]], ["workload-vm2"])
-        self.assertLess(dag["order"].index("moni-nginx"), dag["order"].index("podinfo"))
+        self.assertLess(dag["order"].index("moni-nginx"), dag["order"].index("items-api"))
 
     def test_sim_inventory_compiles_the_dc_topology(self):
         dag, _ = self.compile("inventory.sim.example.yml")

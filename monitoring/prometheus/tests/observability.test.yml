@@ -95,11 +95,11 @@ tests:
     input_series:
       - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-nginx"}'
         values: '1x20'
-      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-podinfo"}'
+      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-items-api"}'
         values: '1x20'
       - series: 'up{job="http",instance="http://alpha:8080/health",host="alpha",environment="lab",target_id="http-alpha-nginx"}'
         values: '1x20'
-      - series: 'up{job="http",instance="http://alpha:8080/app/healthz",host="alpha",environment="lab",target_id="http-alpha-podinfo"}'
+      - series: 'up{job="http",instance="http://alpha:8080/app/readyz",host="alpha",environment="lab",target_id="http-alpha-items-api"}'
         values: '1x4 stale'
     alert_rule_test:
       - eval_time: 1m
@@ -114,9 +114,9 @@ tests:
               job: http
               host: alpha
               environment: lab
-              target_id: http-alpha-podinfo
+              target_id: http-alpha-items-api
             exp_annotations:
-              summary: "Target http (http-alpha-podinfo) của alpha không còn trong Prometheus"
+              summary: "Target http (http-alpha-items-api) của alpha không còn trong Prometheus"
               description: "Inventory kỳ vọng có target này nhưng Prometheus không còn series up (mất khỏi service discovery hoặc bị relabel loại). Không có dữ liệu để đánh giá; các cảnh báo khác của target có thể đã hết firing vì thiếu dữ liệu."
               action: "Chạy lại scripts/render_targets.py, kiểm tra .runtime/prometheus/targets và trang Targets của Prometheus; ExporterDown không thay được cảnh báo này."
               dashboard: "/d/moni-vm2/?var-host=alpha"

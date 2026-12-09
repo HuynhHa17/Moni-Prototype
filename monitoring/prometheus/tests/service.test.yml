@@ -5,11 +5,11 @@ tests:
   - name: High 5xx error rate fires ServiceSloFastBurn and resolves quickly via 5m window
     interval: 15s
     input_series:
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
         values: '0+120x20 2400+150x28'
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
         values: '0+30x20 600+0x28'
-      - series: 'up{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
+      - series: 'up{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
         values: '1x48'
     alert_rule_test:
       - eval_time: 1m
@@ -21,18 +21,18 @@ tests:
           - exp_labels:
               severity: critical
               moni_state: anomaly
-              job: podinfo
+              job: items-api
               instance: alpha:9797
               host: workload-vm2
-              service: podinfo
+              service: items-api
               environment: lab
               site: onprem-lab
               rack: rack-01
               team: app
             exp_annotations:
-              summary: "Dịch vụ podinfo trên workload-vm2 đốt nhanh Error Budget (lỗi 5xx cao)"
+              summary: "Dịch vụ items-api trên workload-vm2 đốt nhanh Error Budget (lỗi 5xx cao)"
               description: "Tỷ lệ phản hồi HTTP 5xx trong 5 phút đạt 20.0% (vượt ngưỡng burn rate 14.4x của SLO 99.9% ở cả cửa sổ 5m và 1h, lưu lượng > 0.2 req/s) liên tục ít nhất 2 phút."
-              action: "Kiểm tra log container podinfo và nginx trên workload-vm2, đối chiếu độ trễ và tài nguyên CPU/RAM container để tìm nguyên nhân lỗi một phần."
+              action: "Kiểm tra log container items-api và nginx trên workload-vm2, đối chiếu độ trễ và tài nguyên CPU/RAM container để tìm nguyên nhân lỗi một phần."
               dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#serviceslofastburn"
       - eval_time: 11m
@@ -42,23 +42,23 @@ tests:
   - name: Low traffic 100 percent errors do not fire SLO alerts (low-traffic guard)
     interval: 15s
     input_series:
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
         values: '0+1x40'
-      - series: 'up{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
+      - series: 'up{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
         values: '1x40'
     promql_expr_test:
       - expr: 'ALERTS{alertname=~"ServiceSloFastBurn|ServiceSloSlowBurn"}'
         eval_time: 8m
         exp_samples: []
 
-  - name: Failed podinfo scrape (up == 0) does not fire SLO alerts on stale window samples
+  - name: Failed items-api scrape (up == 0) does not fire SLO alerts on stale window samples
     interval: 15s
     input_series:
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
         values: '0+120x12 stale'
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
         values: '0+30x12 stale'
-      - series: 'up{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
+      - series: 'up{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
         values: '1x12 0x20'
     promql_expr_test:
       - expr: 'ALERTS{alertname=~"ServiceSloFastBurn|ServiceSloSlowBurn",alertstate="firing"}'
@@ -68,25 +68,25 @@ tests:
   - name: Zero 5xx series still records 0 error ratio when 2xx traffic is present
     interval: 15s
     input_series:
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
         values: '0+75x24'
-      - series: 'up{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
+      - series: 'up{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
         values: '1x24'
     promql_expr_test:
       - expr: 'slo:http_error_ratio:rate5m{host="workload-vm2"}'
         eval_time: 5m
         exp_samples:
-          - labels: 'slo:http_error_ratio:rate5m{environment="lab",host="workload-vm2",instance="alpha:9797",job="podinfo",rack="rack-01",service="podinfo",site="onprem-lab",team="app"}'
+          - labels: 'slo:http_error_ratio:rate5m{environment="lab",host="workload-vm2",instance="alpha:9797",job="items-api",rack="rack-01",service="items-api",site="onprem-lab",team="app"}'
             value: 0
 
   - name: Moderate sustained error rate (1 percent) fires ServiceSloSlowBurn without FastBurn
     interval: 15s
     input_series:
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="200"}'
         values: '0+148.5x160'
-      - series: 'http_requests_total{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
+      - series: 'http_requests_total{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app",status="500"}'
         values: '0+1.5x160'
-      - series: 'up{job="podinfo",instance="alpha:9797",host="workload-vm2",service="podinfo",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
+      - series: 'up{job="items-api",instance="alpha:9797",host="workload-vm2",service="items-api",environment="lab",site="onprem-lab",rack="rack-01",team="app"}'
         values: '1x160'
     alert_rule_test:
       - eval_time: 10m
@@ -101,17 +101,17 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
-              job: podinfo
+              job: items-api
               instance: alpha:9797
               host: workload-vm2
-              service: podinfo
+              service: items-api
               environment: lab
               site: onprem-lab
               rack: rack-01
               team: app
             exp_annotations:
-              summary: "Dịch vụ podinfo trên workload-vm2 suy giảm tỷ lệ thành công kéo dài (SLO slow burn)"
+              summary: "Dịch vụ items-api trên workload-vm2 suy giảm tỷ lệ thành công kéo dài (SLO slow burn)"
               description: "Tỷ lệ phản hồi HTTP 5xx trong 30 phút đạt 1.0% (vượt ngưỡng burn rate 6x của SLO 99.9% ở cả cửa sổ 30m và 6h, lưu lượng > 0.2 req/s) liên tục ít nhất 15 phút."
-              action: "Kiểm tra xu hướng lỗi 5xx của podinfo và nginx trên workload-vm2, kiểm tra kết nối upstream và tài nguyên hệ thống trước khi cạn Error Budget."
+              action: "Kiểm tra xu hướng lỗi 5xx của items-api và nginx trên workload-vm2, kiểm tra kết nối upstream và tài nguyên hệ thống trước khi cạn Error Budget."
               dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#servicesloslowburn"

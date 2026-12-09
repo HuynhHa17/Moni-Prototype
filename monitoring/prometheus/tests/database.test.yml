@@ -22,29 +22,7 @@ tests:
               environment: lab
             exp_annotations:
               summary: "Cơ sở dữ liệu PostgreSQL của ứng dụng trên workload-vm2 không sẵn sàng"
-              description: "pg_up = 0 hoặc moni_app_db_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này."
-              action: "Kiểm tra container postgres và postgres-exporter trên workload-vm2, dung lượng đĩa và log WAL."
+              description: "pg_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này."
+              action: "Kiểm tra container postgres và postgres-exporter trên workload-vm2 cùng dung lượng đĩa dữ liệu."
               dashboard: "/d/moni-service/?var-host=workload-vm2"
               runbook: "docs/alerts.md#workloaddatabasedown"
-
-  - name: Replication lag above 30s fires PostgresReplicationLagHigh as anomaly
-    interval: 15s
-    input_series:
-      - series: 'moni_app_pg_replication_lag_seconds{job="podinfo",host="cloud-workload",environment="lab"}'
-        values: '45x16'
-    alert_rule_test:
-      - eval_time: 3m
-        alertname: PostgresReplicationLagHigh
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              moni_state: anomaly
-              job: podinfo
-              host: cloud-workload
-              environment: lab
-            exp_annotations:
-              summary: "Độ trễ sao chép PostgreSQL replica trên cloud-workload vượt 30s"
-              description: "Streaming replication replay lag đang là 45.0s (> 30s) liên tục 2 phút; dữ liệu dự phòng read-only đang bị trễ so với primary On-Prem."
-              action: "Kiểm tra kết nối Tailscale giữa VM2 và EC2, trạng thái pg_stat_replication trên VM2 và tốc độ đĩa/CPU của máy Cloud."
-              dashboard: "/d/moni-service/?var-host=cloud-workload"
-              runbook: "docs/alerts.md#postgresreplicationlaghigh"
