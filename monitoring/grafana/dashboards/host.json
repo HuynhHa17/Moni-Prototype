@@ -1,6 +1,6 @@
 {
   "uid": "moni-vm2",
-  "title": "Host — tài nguyên và HTTP",
+  "title": "Moni · Node & Tài nguyên Host",
   "description": "Chọn host. Hàng trên cùng trả lời: dịch vụ có chạy không, tài nguyên có gần ngưỡng không, đang có cảnh báo nào. Thiếu dữ liệu hiện CHƯA XÁC ĐỊNH, không bị coi là lỗi. UID giữ để tương thích URL cũ.",
   "tags": [
     "moni",
@@ -1244,6 +1244,69 @@
           "format": "table",
           "instant": true,
           "range": false
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "type": "timeseries",
+      "title": "CPU Steal % (Cloud VM)",
+      "description": "Tỷ lệ CPU bị hypervisor nhà cung cấp Cloud giữ lại (mode=steal).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moni-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg by (host) (rate(node_cpu_seconds_total{host=\"$host\",mode=\"steal\"}[5m])) * 100",
+          "legendFormat": "{{host}} steal %"
         }
       ]
     }

@@ -1,6 +1,6 @@
 {
   "uid": "moni-overview",
-  "title": "Tổng quan — các host và cảnh báo",
+  "title": "Moni · Tổng quan Hạ tầng & Cảnh báo",
   "description": "Trạng thái chung của toàn bộ các host trong lab. Bấm vào tên host hoặc chỉ số trong bảng để mở trang chi tiết tương ứng.",
   "tags": [
     "moni",

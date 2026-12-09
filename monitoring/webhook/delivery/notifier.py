@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -266,42 +267,71 @@ def _labeler(card: dict):
     return lambda name: f"{name}{SIMULATED_SUFFIX}" if name in simulated else name
 
 
+VN_TZ = timezone(timedelta(hours=7))
+
+
+def _format_vn_time(iso_str: str | None) -> str:
+    if not iso_str or iso_str == "?":
+        return "?"
+    try:
+        return datetime.fromtimestamp(parse_time(iso_str), tz=VN_TZ).strftime("%d/%m %H:%M:%S (+07)")
+    except (TypeError, ValueError, OSError):
+        return str(iso_str)
+
+
 def render_card(card: dict) -> str:
-    """Plain text of an incident card (no parse_mode, nothing to escape)."""
+    """Plain text of an incident card (compact SRE layout, no empty-row noise)."""
     severity = (card.get("severity") or "warning").lower()
     if card.get("kind") == "anomaly":
         return _render_anomaly(card, severity)
     label = _labeler(card)
     root = label(card["root_cause"])
-    if card.get("status") == "resolved":
+    resolved = card.get("status") == "resolved"
+    if resolved:
         head = f"✅ [RESOLVED] Sự cố #{card['incident_id']} — gốc: {root}"
     else:
         icon = "🔴" if severity == "critical" else "🟠"
         head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {root}"
+    if card.get("flapping"):
+        head += " [FLAPPING]"
+
     lines = [head]
     radius = card.get("blast_radius") or {}
     ttls = card.get("ttl") or {}
+    impacted = [label(n) for n in radius.get("impacted") or []]
+    degraded = [label(n) for n in radius.get("degraded") or []]
     at_risk = [f"{label(n)} ({ttls.get(n, 'TTL = ?')})" for n in radius.get("at_risk", [])]
-    lines += [
-        f"IMPACTED: {_names([label(n) for n in radius.get('impacted') or []])}",
-        f"DEGRADED: {_names([label(n) for n in radius.get('degraded') or []])}",
-        f"AT_RISK: {_names(at_risk)}",
-        f"UNKNOWN: {_names([label(n) for n in radius.get('unknown') or []])}",
-    ]
+    unknown = [label(n) for n in radius.get("unknown") or []]
+
+    if impacted:
+        lines.append(f"• IMPACTED: {', '.join(impacted)}")
+    if degraded:
+        lines.append(f"• DEGRADED: {', '.join(degraded)}")
+    if at_risk:
+        lines.append(f"• AT_RISK: {', '.join(at_risk)}")
+    if unknown:
+        lines.append(f"• UNKNOWN: {', '.join(unknown)}")
     if card.get("root_ttl"):
-        lines.append(f"Gốc đang chạy dự phòng: {card['root_ttl']}")
+        lines.append(f"• Dự phòng gốc: {card['root_ttl']}")
+
     alerts = card.get("alerts") or []
     if alerts:
-        shown = alerts[:8]
+        shown = alerts[:6]
         more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
-        lines.append(f"Cảnh báo: {', '.join(shown)}{more}")
-    locks = []
-    locks.append("gốc đã chốt" if card.get("root_locked") else "gốc chưa chốt")
-    locks.append("ảnh hưởng đã chốt" if card.get("impact_locked") else "ảnh hưởng chưa chốt")
-    if card.get("stabilized_by_timeout"):
-        locks.append("chốt do hết giờ chờ")
-    lines.append(" · ".join(locks))
-    lines.append(f"t0 {card.get('t0', '?')} · dag {card.get('dag_version', '?')}")
+        lines.append(f"• Tín hiệu: {', '.join(shown)}{more}")
+
+    if not resolved:
+        if card.get("root_locked") and card.get("impact_locked"):
+            state_txt = "gốc đã chốt · ảnh hưởng đã chốt"
+        elif card.get("root_locked"):
+            state_txt = "gốc đã chốt · đang theo dõi ảnh hưởng"
+        else:
+            state_txt = "đang xác nhận gốc & vùng ảnh hưởng"
+        if card.get("stabilized_by_timeout"):
+            state_txt += " (hết giờ chờ)"
+        lines.append(f"• Trạng thái: {state_txt}")
+
+    lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
     return "\n".join(lines)
 
 
@@ -313,13 +343,15 @@ def _render_anomaly(card: dict, severity: str) -> str:
     else:
         icon = "🟠" if severity == "critical" else "🟡"
         head = f"{icon} [ANOMALY] Bất thường #{card['incident_id']} — tại: {node}"
-    lines = [head, "Chưa có thiết bị hay dịch vụ nào sập; không lan truyền theo sơ đồ phụ thuộc."]
+    if card.get("flapping"):
+        head += " [FLAPPING]"
+    lines = [head, "• Phạm vi: Bất thường đơn lẻ (không lan truyền theo sơ đồ phụ thuộc)"]
     alerts = card.get("alerts") or []
     if alerts:
-        shown = alerts[:8]
+        shown = alerts[:6]
         more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
-        lines.append(f"Cảnh báo: {', '.join(shown)}{more}")
-    lines.append(f"t0 {card.get('t0', '?')} · dag {card.get('dag_version', '?')}")
+        lines.append(f"• Tín hiệu: {', '.join(shown)}{more}")
+    lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
     return "\n".join(lines)
 
 

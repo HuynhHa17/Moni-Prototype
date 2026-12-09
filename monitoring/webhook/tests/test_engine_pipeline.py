@@ -277,14 +277,14 @@ class TtlTests(unittest.TestCase):
                                         moni_state="buffering"), raw))
                 text = rig.tg.of("send")[0][2]
                 self.assertIn("AT_RISK: dc01-srv01 (TTL = ?), pdu-a (TTL = ?)", text)
-                self.assertIn("Gốc đang chạy dự phòng: TTL = ?", text)
+                self.assertIn("• Dự phòng gốc: TTL = ?", text)
 
     def test_ttl_from_the_alert_annotation(self):
         rig = Rig(self)
         rig.send(with_ttl(alert("UpsOnBattery", "fp-ups", at(0), node="ups-a", moni_state="buffering"), 750))
         text = rig.tg.of("send")[0][2]
         self.assertIn("pdu-a (TTL = 12m30s)", text)
-        self.assertIn("Gốc đang chạy dự phòng: TTL = 12m30s", text)
+        self.assertIn("• Dự phòng gốc: TTL = 12m30s", text)
 
     def test_ttl_counts_down_from_the_time_the_payload_was_received(self):
         """CLN-04: 600 s received at t, read at t+120 -> 8m00s."""
@@ -1191,7 +1191,7 @@ class AnomalyTests(unittest.TestCase):
         rig.engine.tick()
         final = rig.tg.of("edit")[-1][2]
         self.assertIn("[RESOLVED]", final)
-        self.assertIn("Cảnh báo: HostHighCpu@workload-vm2", final)
+        self.assertIn("• Tín hiệu: HostHighCpu@workload-vm2", final)
 
     def test_missing_state_label_still_means_down(self):
         """Backward compatible: rules without moni_state keep their outage meaning

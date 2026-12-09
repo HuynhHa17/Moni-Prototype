@@ -1,6 +1,6 @@
 {
   "uid": "moni-container",
-  "title": "Container — trạng thái và tài nguyên",
+  "title": "Moni · Docker Containers",
   "description": "Chọn host. Đối chiếu danh sách container trong inventory.yml với cAdvisor và theo dõi CPU, RAM của từng container.",
   "tags": [
     "moni",
