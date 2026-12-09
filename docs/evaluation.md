@@ -80,3 +80,24 @@ python3 src/tools/backup_restore_bench.py \
 ```
 
 Công cụ tự động tạm dừng nhận request ghi trong phần tư giây chụp đối chiếu + `TRUNCATE` + `pg_restore`, mở lại dịch vụ ngay trong khối `finally`, kiểm tra `/readyz == 200` và ghi nhận `rows_before_loss`, `rows_after_restore`, `row_parity_ok` (`1`) cùng `rto_seconds`.
+
+---
+
+## 4. Đánh giá `z-score` 6h trên NAB & Trích xuất Baseline (`PR C`)
+
+```bash
+# 1. Đối chứng z-score (khởi động lạnh >= 3h tính theo thời gian) với ngưỡng tĩnh trên NAB
+#    Tự tải bộ chuỗi realAWSCloudwatch vào .runtime/nab-cache (gitignored, không commit dữ liệu NAB)
+python3 src/tools/nab_eval.py \
+  --fetch-cache .runtime/nab-cache \
+  --csv-out evidence/nab_eval.csv \
+  --md-out evidence/nab_eval_summary.md
+
+# 2. Trích xuất bảng phân vị p50/p95/p99/mean/stddev và xác nhận 0 cảnh báo giả sau 48h đo baseline
+python3 src/tools/extract_baseline.py \
+  --prom-url http://127.0.0.1:9090 \
+  --hours 48 \
+  --csv-out evidence/baseline_48h.csv \
+  --md-out docs/baseline.md
+```
+
