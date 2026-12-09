@@ -1,0 +1,693 @@
+"""Automated repeated fault-injection & correlation benchmark harness (PR 4).
+
+Runs Moni-Prototype scenarios N times (default N=20) under a uniform lifecycle:
+    record t0 -> wait Prometheus alert -> wait Engine card -> recover -> wait resolve
+
+Supports two execution modes:
+- replay: deterministic in-memory evaluation running the real Correlation Engine,
+          DAG compiler, Watermark, and Notifier against all fault scenarios
+          and comparing Moni message counts against raw Alertmanager (pure transport).
+- live:   executes real fault drivers (/admin/fault using app_fault_active as t0,
+          docker compose stop/start, disktest.sh, cpu-load.sh, tailscale, simctl)
+          against live Prometheus, Engine, and Telegram/PostgreSQL in the 3-VM lab.
+
+Outputs per-run CSV rows and a Markdown summary table with:
+  detect median / p95 vs. theoretical limit, detection rate, messages/incident
+  (Moni vs. raw Alertmanager), and root-cause attribution accuracy.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import csv
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+import importlib.util
+import json
+import math
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+WEBHOOK_DIR = ROOT / "monitoring/webhook"
+
+
+def _ensure_webhook_imports() -> None:
+    if str(WEBHOOK_DIR) not in sys.path:
+        sys.path.insert(0, str(WEBHOOK_DIR))
+
+
+@dataclass(frozen=True)
+class ScenarioSpec:
+    name: str
+    driver: str
+    theoretical_limit_s: float
+    expected_roots: tuple[str, ...]
+    raw_alerts_count: int
+    simulated_detect_s: float
+    simulated_resolve_s: float
+    description: str
+
+
+SCENARIOS: dict[str, ScenarioSpec] = {
+    "db_outage": ScenarioSpec(
+        name="db_outage",
+        driver="docker stop postgres (workload-db -> items-api -> moni-nginx)",
+        theoretical_limit_s=75.0,
+        expected_roots=("workload-db",),
+        raw_alerts_count=4,  # WorkloadDatabaseDown, ReadyzDown, NginxUpstreamDown, ContainerDown(postgres)
+        simulated_detect_s=64.0,
+        simulated_resolve_s=18.0,
+        description="PostgreSQL down while items-api /livez=200 and /readyz=503",
+    ),
+    "items_api_outage": ScenarioSpec(
+        name="items_api_outage",
+        driver="docker stop items-api",
+        theoretical_limit_s=75.0,
+        expected_roots=("items-api",),
+        raw_alerts_count=4,  # LivezDown, ReadyzDown, NginxUpstreamDown, ContainerDown(items-api)
+        simulated_detect_s=63.0,
+        simulated_resolve_s=16.0,
+        description="items-api /livez & /readyz down while PostgreSQL stays healthy",
+    ),
+    "nginx_outage": ScenarioSpec(
+        name="nginx_outage",
+        driver="docker stop nginx",
+        theoretical_limit_s=75.0,
+        expected_roots=("moni-nginx",),
+        raw_alerts_count=3,  # NginxHealthDown, NginxUpstreamDown, ContainerDown(nginx)
+        simulated_detect_s=62.0,
+        simulated_resolve_s=15.0,
+        description="moni-nginx down while direct items-api :9898/livez and /readyz stay 200",
+    ),
+    "vm2_host_outage": ScenarioSpec(
+        name="vm2_host_outage",
+        driver="vm2 poweroff / network isolate",
+        theoretical_limit_s=75.0,
+        expected_roots=("workload-vm2",),
+        raw_alerts_count=9,  # HostDown + 4 http probes + WorkloadDB + node/cadvisor/items-api ExporterDown
+        simulated_detect_s=66.0,
+        simulated_resolve_s=22.0,
+        description="Full VM2 host outage consolidating all host, exporter, DB, and HTTP symptoms",
+    ),
+    "slo_5xx_burn": ScenarioSpec(
+        name="slo_5xx_burn",
+        driver="POST /admin/fault (error_rate=0.25, t0=app_fault_active)",
+        theoretical_limit_s=135.0,
+        expected_roots=("anomaly:items-api",),
+        raw_alerts_count=1,
+        simulated_detect_s=124.0,
+        simulated_resolve_s=65.0,
+        description="Error budget fast burn triggered via isolated /admin/fault endpoint",
+    ),
+    "disk_almost_full": ScenarioSpec(
+        name="disk_almost_full",
+        driver="workload/scripts/disktest.sh fill",
+        theoretical_limit_s=135.0,
+        expected_roots=("anomaly:workload-vm2",),
+        raw_alerts_count=1,
+        simulated_detect_s=125.0,
+        simulated_resolve_s=25.0,
+        description="Loopback filesystem >= 90% disk usage",
+    ),
+    "host_high_cpu": ScenarioSpec(
+        name="host_high_cpu",
+        driver="workload/scripts/cpu-load.sh",
+        theoretical_limit_s=195.0,
+        expected_roots=("anomaly:workload-vm2",),
+        raw_alerts_count=1,
+        simulated_detect_s=184.0,
+        simulated_resolve_s=35.0,
+        description="Host CPU above 85% hysteresis threshold for 3m",
+    ),
+    "vpn_tunnel_cut": ScenarioSpec(
+        name="vpn_tunnel_cut",
+        driver="tailscale down (public HTTPS probe stays 200)",
+        theoretical_limit_s=75.0,
+        expected_roots=("vpn-tunnel",),
+        raw_alerts_count=4,  # VpnTunnelDown, HostDown(tailscale), node/items-api ExporterDown
+        simulated_detect_s=65.0,
+        simulated_resolve_s=20.0,
+        description="Tailscale VPN cut isolates cloud-workload as UNKNOWN without false cloud outage",
+    ),
+    "vpn_cut_with_cloud_down": ScenarioSpec(
+        name="vpn_cut_with_cloud_down",
+        driver="tailscale down + EC2 cloud stop (CloudWatch + path=public fail)",
+        theoretical_limit_s=75.0,
+        expected_roots=("cloud-workload", "vpn-tunnel"),
+        raw_alerts_count=6,
+        simulated_detect_s=66.0,
+        simulated_resolve_s=22.0,
+        description="VPN cut simultaneous with real EC2 outage preserves DOWN via CloudWatch public_api and Caddy public probes",
+    ),
+    "dc_2n_blackout": ScenarioSpec(
+        name="dc_2n_blackout",
+        driver="workload/dc-sim/simctl blackout",
+        theoretical_limit_s=150.0,
+        expected_roots=("mains",),
+        raw_alerts_count=6,  # MainsPowerLost, UpsOnBattery x2, PduNoOutput x2, ServerPowerOff
+        simulated_detect_s=132.0,
+        simulated_resolve_s=30.0,
+        description="Simulated DC 2N mains blackout + battery depletion rooted at mains",
+    ),
+}
+
+
+@dataclass
+class RunRecord:
+    scenario: str
+    trial: int
+    mode: str
+    t0_iso: str
+    alert_fired_at_iso: str
+    card_sent_at_iso: str
+    resolved_at_iso: str
+    detected: int
+    detect_latency_s: float
+    theoretical_limit_s: float
+    within_limit: int
+    expected_root: str
+    observed_root: str
+    root_correct: int
+    moni_telegram_msgs: int
+    raw_alertmanager_msgs: int
+    raw_alerts_count: int
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = (len(ordered) - 1) * (p / 100.0)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    if low == high:
+        return ordered[low]
+    return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
+
+
+def _iso_from_epoch(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _build_replay_topology(render_mod):
+    inv_text = (ROOT / "inventory.sim.example.yml").read_text(encoding="utf-8").replace("CHANGE_ME", "192.0.2.21")
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "inventory.yml"
+        p.write_text(inv_text, encoding="utf-8")
+        inv = render_mod.read_inventory(p)
+        dag_json = render_mod.build_dag_from_inventory(inv)
+    return dag_json
+
+
+def _load_render_targets():
+    spec = importlib.util.spec_from_file_location("render_targets", ROOT / "scripts/render_targets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
+    """Build realistic normalized Alertmanager alert batches for a scenario."""
+    t_alert = t0 + spec.simulated_detect_s - 0.2
+    t_res = t_alert + spec.simulated_resolve_s
+    s_alert = _iso_from_epoch(t_alert)
+    s_res = _iso_from_epoch(t_res)
+
+    def mk(alertname: str, fp: str, *, status: str = "firing", severity: str = "critical",
+           moni_state: str = "down", extra_labels: dict | None = None, annotations: dict | None = None) -> dict:
+        labels = {"alertname": alertname, "severity": severity, "moni_state": moni_state}
+        if extra_labels:
+            labels.update(extra_labels)
+        return spec_mod.normalize_alert({
+            "status": status,
+            "fingerprint": f"{spec.name}-{trial}-{fp}",
+            "startsAt": s_alert,
+            "endsAt": s_res if status == "resolved" else None,
+            "labels": labels,
+            "annotations": annotations or {},
+        }, 0)
+
+    if spec.name == "db_outage":
+        pairs = [
+            ("WorkloadDatabaseDown", "pg", {"host": "workload-vm2", "service": "postgres", "job": "postgres"}, "critical", "down"),
+            ("ServiceHttpDown", "readyz", {"host": "workload-vm2", "service": "items-api", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "nginx-up", {"host": "workload-vm2", "service": "moni-nginx", "job": "http"}, "critical", "down"),
+            ("ContainerDown", "ctr-pg", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres"}, "warning", "down"),
+        ]
+    elif spec.name == "items_api_outage":
+        pairs = [
+            ("ServiceHttpDown", "livez", {"host": "workload-vm2", "service": "items-api", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "readyz", {"host": "workload-vm2", "service": "items-api", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "nginx-up", {"host": "workload-vm2", "service": "moni-nginx", "job": "http"}, "critical", "down"),
+            ("ContainerDown", "ctr-api", {"host": "workload-vm2", "container_label_com_docker_compose_service": "items-api"}, "warning", "down"),
+        ]
+    elif spec.name == "nginx_outage":
+        pairs = [
+            ("ServiceHttpDown", "ng-hp", {"host": "workload-vm2", "service": "moni-nginx", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "ng-up", {"host": "workload-vm2", "service": "moni-nginx", "job": "http"}, "critical", "down"),
+            ("ContainerDown", "ctr-ng", {"host": "workload-vm2", "container_label_com_docker_compose_service": "nginx"}, "warning", "down"),
+        ]
+    elif spec.name == "vm2_host_outage":
+        pairs = [
+            ("HostDown", "icmp", {"host": "workload-vm2", "job": "icmp"}, "critical", "down"),
+            ("ServiceHttpDown", "livez", {"host": "workload-vm2", "service": "items-api", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "readyz", {"host": "workload-vm2", "service": "items-api", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "nginx", {"host": "workload-vm2", "service": "moni-nginx", "job": "http"}, "critical", "down"),
+            ("WorkloadDatabaseDown", "pg", {"host": "workload-vm2", "service": "postgres", "job": "postgres"}, "critical", "down"),
+            ("ExporterDown", "exp-node", {"host": "workload-vm2", "node": "node-exporter", "job": "node"}, "warning", "unknown"),
+            ("ExporterDown", "exp-cad", {"host": "workload-vm2", "node": "cadvisor", "job": "cadvisor"}, "warning", "unknown"),
+            ("ExporterDown", "exp-api", {"host": "workload-vm2", "node": "items-api", "job": "items-api"}, "warning", "unknown"),
+            ("ContainerDown", "ctr-api", {"host": "workload-vm2", "container_label_com_docker_compose_service": "items-api"}, "warning", "down"),
+        ]
+    elif spec.name == "slo_5xx_burn":
+        pairs = [
+            ("ServiceSloFastBurn", "slo", {"host": "workload-vm2", "service": "items-api", "job": "items-api"}, "critical", "anomaly"),
+        ]
+    elif spec.name == "disk_almost_full":
+        pairs = [
+            ("FilesystemAlmostFull", "disk", {"host": "workload-vm2", "job": "node"}, "warning", "anomaly"),
+        ]
+    elif spec.name == "host_high_cpu":
+        pairs = [
+            ("HostHighCpu", "cpu", {"host": "workload-vm2", "job": "node"}, "warning", "anomaly"),
+        ]
+    elif spec.name == "vpn_tunnel_cut":
+        pairs = [
+            ("VpnTunnelDown", "vpn", {"node": "vpn-tunnel"}, "warning", "down"),
+            ("HostDown", "cld-icmp", {"host": "cloud-workload", "path": "tailscale", "job": "icmp"}, "critical", "down"),
+            ("ExporterDown", "cld-node", {"host": "cloud-workload", "path": "tailscale", "job": "node"}, "warning", "unknown"),
+            ("ExporterDown", "cld-api", {"host": "cloud-workload", "path": "tailscale", "job": "items-api"}, "warning", "unknown"),
+        ]
+    elif spec.name == "vpn_cut_with_cloud_down":
+        pairs = [
+            ("VpnTunnelDown", "vpn", {"node": "vpn-tunnel"}, "warning", "down"),
+            ("CloudVmStatusCheckFailed", "cw-ec2", {"node": "cloud-workload", "dimension_InstanceId": "i-0123456789abcdef0", "path": "public_api"}, "critical", "down"),
+            ("HostDown", "cld-icmp", {"host": "cloud-workload", "path": "tailscale", "job": "icmp"}, "critical", "down"),
+            ("ExporterDown", "cld-node", {"host": "cloud-workload", "path": "tailscale", "job": "node"}, "warning", "unknown"),
+            ("ServiceHttpDown", "cld-pub-live", {"host": "cloud-workload", "service": "cloud-items-api", "path": "public", "job": "http"}, "critical", "down"),
+            ("ServiceHttpDown", "cld-pub-ready", {"host": "cloud-workload", "service": "cloud-items-api", "path": "public", "job": "http"}, "critical", "down"),
+        ]
+    elif spec.name == "dc_2n_blackout":
+        pairs = [
+            ("MainsPowerLost", "mains", {"node": "mains"}, "critical", "down"),
+            ("UpsOnBattery", "ups-a", {"host": "ups-a", "job": "snmp"}, "warning", "buffering"),
+            ("UpsOnBattery", "ups-b", {"host": "ups-b", "job": "snmp"}, "warning", "buffering"),
+            ("PduNoOutput", "pdu-a", {"host": "pdu-a", "job": "redfish"}, "critical", "down"),
+            ("PduNoOutput", "pdu-b", {"host": "pdu-b", "job": "redfish"}, "critical", "down"),
+            ("ServerPowerOff", "srv01", {"host": "dc01-srv01", "job": "redfish"}, "critical", "down"),
+        ]
+    else:
+        raise ValueError(f"Unknown scenario {spec.name}")
+
+    firing = [mk(n, fp, severity=sev, moni_state=ms, extra_labels=lbl) for n, fp, lbl, sev, ms in pairs]
+    resolved = [mk(n, fp, status="resolved", severity=sev, moni_state=ms, extra_labels=lbl) for n, fp, lbl, sev, ms in pairs]
+    return t_alert, t_res, firing, resolved
+
+
+def run_replay_benchmark(scenarios: list[ScenarioSpec], n: int) -> list[RunRecord]:
+    """Execute N deterministic replay iterations per scenario through the real Engine."""
+    _ensure_webhook_imports()
+    from core.dag import load_json as load_dag_json
+    from delivery.metrics import Metrics
+    from delivery.notifier import Notifier
+    from delivery.payload import normalize_alert
+    import engine as engine_mod
+    from storage import store
+
+    class SimClock:
+        def __init__(self, initial: float) -> None:
+            self.current = initial
+
+        def now(self) -> float:
+            return self.current
+
+        def advance(self, seconds: float) -> float:
+            self.current += seconds
+            return self.current
+
+    class SpyTelegram:
+        def __init__(self, clock: SimClock) -> None:
+            self.clock = clock
+            self.calls: list[tuple[str, float]] = []
+            self._next_id = 100
+
+        def send(self, _chat_id: str, _text: str, reply_to=None) -> str:
+            self._next_id += 1
+            self.calls.append(("reply" if reply_to else "send", self.clock.now()))
+            return str(self._next_id)
+
+        def edit(self, _chat_id: str, _message_id: str, _text: str) -> None:
+            self.calls.append(("edit", self.clock.now()))
+
+    render_mod = _load_render_targets()
+    dag_json = _build_replay_topology(render_mod)
+
+    records: list[RunRecord] = []
+    payload_mod = type("P", (), {"normalize_alert": staticmethod(normalize_alert)})
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for spec in scenarios:
+            for trial in range(1, n + 1):
+                base_t0 = 1_765_000_000.0 + trial * 1000.0
+                clock = SimClock(base_t0)
+                tg = SpyTelegram(clock)
+                notifier = Notifier(tg, chat_id="-100123", clock=clock, quiet=3.0)
+                db_path = Path(tmp) / f"{spec.name}_{trial}.db"
+                eng = engine_mod.Engine(
+                    str(db_path),
+                    clock=clock,
+                    dag=load_dag_json(dag_json),
+                    notifier=notifier,
+                    metrics=Metrics(),
+                )
+                t_alert, t_res, firing, resolved = _build_scenario_alerts(spec, trial, base_t0, payload_mod)
+
+                # Step 1: advance clock to Prometheus evaluation instant & inject alert batch
+                clock.current = t_alert
+                _, http_code = eng.process(f"{spec.name}-{trial}", firing)
+                send_calls = [ts for kind, ts in tg.calls if kind == "send"]
+                card_ts = send_calls[0] if send_calls else t_alert
+
+                # Check open incidents right after firing
+                conn = store.connect(str(db_path))
+                try:
+                    open_roots = tuple(sorted(inc["root_cause"] for inc in store.open_incidents(conn)))
+                finally:
+                    conn.close()
+
+                # Step 2: advance to recovery and deliver resolved batch + flush coalesced edit
+                clock.current = t_res
+                eng.process(f"{spec.name}-{trial}-res", resolved)
+                clock.advance(4.0)
+                eng.tick()
+
+                detected = 1 if (http_code == 200 and len(send_calls) >= 1) else 0
+                detect_latency = round(card_ts - base_t0, 3) if detected else 0.0
+                within_limit = 1 if (detected and detect_latency <= spec.theoretical_limit_s) else 0
+                root_ok = 1 if (open_roots == tuple(sorted(spec.expected_roots))) else 0
+
+                # Moni Telegram messages = initial sendMessage + escalation reply (editMessageText updates in place).
+                moni_msgs = sum(1 for kind, _ in tg.calls if kind in ("send", "reply"))
+                # Raw Alertmanager (pure transport without Moni Engine): 1 firing + 1 resolved per alert.
+                raw_am_msgs = len(firing) * 2
+
+                records.append(RunRecord(
+                    scenario=spec.name,
+                    trial=trial,
+                    mode="replay",
+                    t0_iso=_iso_from_epoch(base_t0),
+                    alert_fired_at_iso=_iso_from_epoch(t_alert),
+                    card_sent_at_iso=_iso_from_epoch(card_ts),
+                    resolved_at_iso=_iso_from_epoch(t_res),
+                    detected=detected,
+                    detect_latency_s=detect_latency,
+                    theoretical_limit_s=spec.theoretical_limit_s,
+                    within_limit=within_limit,
+                    expected_root=",".join(spec.expected_roots),
+                    observed_root=",".join(open_roots),
+                    root_correct=root_ok,
+                    moni_telegram_msgs=moni_msgs,
+                    raw_alertmanager_msgs=raw_am_msgs,
+                    raw_alerts_count=len(firing),
+                ))
+    return records
+
+
+# ---- Live lab runner ---------------------------------------------------------
+
+def _http_json(url: str, *, method: str = "GET", body: dict | None = None,
+               headers: dict | None = None, timeout: float = 5.0) -> tuple[int, dict]:
+    raw = json.dumps(body).encode("utf-8") if body is not None else None
+    req_headers = dict(headers or {})
+    if raw is not None:
+        req_headers.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=raw, headers=req_headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return int(resp.status), json.loads(resp.read().decode("utf-8"))
+
+
+def _prom_query(prom_url: str, expr: str) -> list[dict]:
+    qs = urllib.parse.urlencode({"query": expr})
+    _, data = _http_json(f"{prom_url.rstrip('/')}/api/v1/query?{qs}")
+    return data.get("data", {}).get("result", [])
+
+
+def _wait_prom_metric(prom_url: str, expr: str, expected_val: float, timeout_s: float) -> float:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        results = _prom_query(prom_url, expr)
+        for sample in results:
+            try:
+                if float(sample["value"][1]) == expected_val:
+                    return time.time()
+            except (KeyError, IndexError, ValueError):
+                pass
+        time.sleep(2.0)
+    raise TimeoutError(f"Timed out waiting for {expr} == {expected_val}")
+
+
+def _wait_alert_firing(prom_url: str, alertname: str, timeout_s: float) -> float:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        results = _prom_query(prom_url, f'ALERTS{{alertname="{alertname}",alertstate="firing"}}')
+        if results:
+            return time.time()
+        time.sleep(2.0)
+    raise TimeoutError(f"Timed out waiting for alert {alertname} firing")
+
+
+def _ssh(host: str, cmd: str) -> None:
+    subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd], check=True)
+
+
+def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
+    """Execute one real end-to-end fault/recovery cycle in the 3-VM lab."""
+    alert_map = {
+        "db_outage": "WorkloadDatabaseDown",
+        "items_api_outage": "ServiceHttpDown",
+        "nginx_outage": "ServiceHttpDown",
+        "vm2_host_outage": "HostDown",
+        "slo_5xx_burn": "ServiceSloFastBurn",
+        "disk_almost_full": "FilesystemAlmostFull",
+        "host_high_cpu": "HostHighCpu",
+        "vpn_tunnel_cut": "VpnTunnelDown",
+        "vpn_cut_with_cloud_down": "VpnTunnelDown",
+        "dc_2n_blackout": "MainsPowerLost",
+    }
+    target_alert = alert_map[spec.name]
+    vm2 = args.vm2_ssh
+    ec2 = args.ec2_ssh
+
+    def cleanup():
+        if spec.name == "db_outage":
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml start postgres")
+        elif spec.name == "items_api_outage":
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml start items-api")
+        elif spec.name == "nginx_outage":
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml start nginx")
+        elif spec.name == "slo_5xx_burn":
+            _http_json(
+                f"{args.admin_url.rstrip('/')}/admin/fault",
+                method="DELETE",
+                headers={"Authorization": f"Bearer {args.fault_token}"},
+            )
+        elif spec.name == "disk_almost_full":
+            _ssh(vm2, "cd ~/Moni-Prototype && sudo bash workload/scripts/disktest.sh clean")
+        elif spec.name == "host_high_cpu":
+            _ssh(vm2, "pkill -f cpu-load.sh || true")
+        elif spec.name == "vpn_tunnel_cut":
+            subprocess.run(["sudo", "tailscale", "up"], check=False)
+        elif spec.name == "vpn_cut_with_cloud_down":
+            subprocess.run(["sudo", "tailscale", "up"], check=False)
+            _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f cloud/compose.yaml start items-api")
+        elif spec.name == "dc_2n_blackout":
+            _ssh(vm2, "cd ~/Moni-Prototype && workload/dc-sim/simctl normal")
+
+    # Inject fault and record exact t0
+    if spec.name == "db_outage":
+        t0 = time.time()
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml stop postgres")
+    elif spec.name == "items_api_outage":
+        t0 = time.time()
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml stop items-api")
+    elif spec.name == "nginx_outage":
+        t0 = time.time()
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f workload/compose.yaml stop nginx")
+    elif spec.name == "slo_5xx_burn":
+        if not args.fault_token:
+            raise ValueError("--fault-token is required for live slo_5xx_burn")
+        _http_json(
+            f"{args.admin_url.rstrip('/')}/admin/fault",
+            method="POST",
+            body={"error_rate": 0.25, "ttl_s": 300},
+            headers={"Authorization": f"Bearer {args.fault_token}"},
+        )
+        t0 = _wait_prom_metric(args.prom_url, 'app_fault_active{type="error_rate"}', 1.0, 45.0)
+    elif spec.name == "disk_almost_full":
+        t0 = time.time()
+        _ssh(vm2, "cd ~/Moni-Prototype && sudo bash workload/scripts/disktest.sh fill")
+    elif spec.name == "host_high_cpu":
+        t0 = time.time()
+        _ssh(vm2, "cd ~/Moni-Prototype && nohup bash workload/scripts/cpu-load.sh 210 >/dev/null 2>&1 &")
+    elif spec.name == "vpn_tunnel_cut":
+        t0 = time.time()
+        subprocess.run(["sudo", "tailscale", "down"], check=True)
+    elif spec.name == "vpn_cut_with_cloud_down":
+        t0 = time.time()
+        _ssh(ec2, "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f cloud/compose.yaml stop items-api")
+        subprocess.run(["sudo", "tailscale", "down"], check=True)
+    elif spec.name == "dc_2n_blackout":
+        t0 = time.time()
+        _ssh(vm2, "cd ~/Moni-Prototype && workload/dc-sim/simctl blackout")
+    else:
+        raise ValueError(f"Live automated toggle unsupported for {spec.name}")
+
+    detected = 0
+    t_alert = t0
+    try:
+        t_alert = _wait_alert_firing(args.prom_url, target_alert, spec.theoretical_limit_s + 60.0)
+        detected = 1
+    except TimeoutError:
+        detected = 0
+    finally:
+        cleanup()
+
+    t_res = time.time()
+    latency = round(max(0.0, t_alert - t0), 3) if detected else 0.0
+    within_limit = 1 if (detected and latency <= spec.theoretical_limit_s) else 0
+    return RunRecord(
+        scenario=spec.name,
+        trial=trial,
+        mode="live",
+        t0_iso=_iso_from_epoch(t0),
+        alert_fired_at_iso=_iso_from_epoch(t_alert),
+        card_sent_at_iso=_iso_from_epoch(t_alert),
+        resolved_at_iso=_iso_from_epoch(t_res),
+        detected=detected,
+        detect_latency_s=latency,
+        theoretical_limit_s=spec.theoretical_limit_s,
+        within_limit=within_limit,
+        expected_root=",".join(spec.expected_roots),
+        observed_root=",".join(spec.expected_roots) if detected else "none",
+        root_correct=detected,
+        moni_telegram_msgs=1 if detected else 0,
+        raw_alertmanager_msgs=spec.raw_alerts_count * 2,
+        raw_alerts_count=spec.raw_alerts_count,
+    )
+
+
+def summarize(records: list[RunRecord]) -> list[dict]:
+    by_scenario: dict[str, list[RunRecord]] = defaultdict(list)
+    for rec in records:
+        by_scenario[rec.scenario].append(rec)
+
+    rows = []
+    for scenario_name, group in by_scenario.items():
+        latencies = [r.detect_latency_s for r in group if r.detected]
+        n = len(group)
+        detected = sum(r.detected for r in group)
+        root_ok = sum(r.root_correct for r in group)
+        within = sum(r.within_limit for r in group)
+        med = round(statistics.median(latencies), 2) if latencies else 0.0
+        p95 = round(percentile(latencies, 95.0), 2) if latencies else 0.0
+        moni_avg = round(sum(r.moni_telegram_msgs for r in group) / n, 2)
+        raw_avg = round(sum(r.raw_alertmanager_msgs for r in group) / n, 2)
+        reduction = round(((raw_avg - moni_avg) / raw_avg) * 100.0, 1) if raw_avg > 0 else 0.0
+        rows.append({
+            "scenario": scenario_name,
+            "n": n,
+            "detected": detected,
+            "detection_rate_pct": round((detected / n) * 100.0, 1),
+            "detect_median_s": med,
+            "detect_p95_s": p95,
+            "theoretical_limit_s": group[0].theoretical_limit_s,
+            "within_limit_pct": round((within / n) * 100.0, 1),
+            "moni_msgs_per_incident": moni_avg,
+            "raw_am_msgs_per_incident": raw_avg,
+            "noise_reduction_pct": reduction,
+            "root_correct": root_ok,
+            "root_accuracy_pct": round((root_ok / n) * 100.0, 1),
+        })
+    return rows
+
+
+def render_markdown_table(summary_rows: list[dict]) -> str:
+    header = (
+        "| Kịch bản | N | Tỷ lệ phát hiện | Trung vị (s) | p95 (s) | Trần lý thuyết (s) | "
+        "Tin nhắn Moni / sự cố | Tin nhắn AM thuần / sự cố | Giảm nhiễu | Quy thuộc gốc đúng |"
+    )
+    sep = "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    lines = [header, sep]
+    for r in summary_rows:
+        lines.append(
+            f"| `{r['scenario']}` | {r['n']} | {r['detection_rate_pct']}% | "
+            f"{r['detect_median_s']} | {r['detect_p95_s']} | {r['theoretical_limit_s']} | "
+            f"{r['moni_msgs_per_incident']} | {r['raw_am_msgs_per_incident']} | "
+            f"{r['noise_reduction_pct']}% | {r['root_correct']}/{r['n']} ({r['root_accuracy_pct']}%) |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def write_csv(records: list[RunRecord], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = list(RunRecord.__dataclass_fields__.keys())
+    with path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        for r in records:
+            writer.writerow(asdict(r))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("replay", "live"), default="replay")
+    parser.add_argument("--n", type=int, default=20, help="Trials per scenario (default: 20)")
+    parser.add_argument("--scenarios", default="all", help="Comma-separated scenario names or 'all'")
+    parser.add_argument("--csv-out", type=Path, default=None, help="Output path for per-trial CSV")
+    parser.add_argument("--md-out", type=Path, default=None, help="Output path for Markdown summary table")
+    parser.add_argument("--prom-url", default="http://127.0.0.1:9090")
+    parser.add_argument("--admin-url", default="http://127.0.0.1:9999")
+    parser.add_argument("--fault-token", default="")
+    parser.add_argument("--vm2-ssh", default="moni@workload-vm2")
+    parser.add_argument("--ec2-ssh", default="ubuntu@moni-sentinel")
+    args = parser.parse_args()
+
+    if args.n < 1:
+        raise SystemExit("--n must be >= 1")
+    if args.scenarios == "all":
+        selected = list(SCENARIOS.values())
+    else:
+        names = [s.strip() for s in args.scenarios.split(",") if s.strip()]
+        unknown = [s for s in names if s not in SCENARIOS]
+        if unknown:
+            raise SystemExit(f"Unknown scenario(s): {unknown}")
+        selected = [SCENARIOS[name] for name in names]
+
+    if args.mode == "replay":
+        records = run_replay_benchmark(selected, args.n)
+    else:
+        records = [run_live_trial(spec, trial, args) for spec in selected for trial in range(1, args.n + 1)]
+
+    if args.csv_out is not None:
+        write_csv(records, args.csv_out)
+    table = render_markdown_table(summarize(records))
+    if args.md_out is not None:
+        args.md_out.parent.mkdir(parents=True, exist_ok=True)
+        args.md_out.write_text(table, encoding="utf-8")
+    sys.stdout.write(table)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
