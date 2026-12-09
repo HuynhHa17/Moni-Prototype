@@ -397,6 +397,7 @@ class Engine:
             return outcomes, 200
         batch = [alert for _, alert in work]
 
+        deferred_sends: list = []
         with self._lock:
             stage = "ingest"
             try:
@@ -411,10 +412,11 @@ class Engine:
                     self._forecast(views)                                              # 3
                     self._store_ttl(conn, views, now)
                     stage = "notifier"
-                    self._notify(conn, views)                                          # 4
-                    self._watermark(conn, views, now)   # side channel, after the Notifier
+                    self._notify(conn, views, deferred_sends)                          # 4
+                    self._watermark(conn, views, now, deferred_sends)   # side channel, after the Notifier
                 finally:
                     conn.close()
+                self.metrics.set_ready(True)
             except Exception as exc:
                 if isinstance(exc, TelegramError):
                     # Telegram, not the database: the episode is stored, the card is retried by tick().
@@ -423,16 +425,27 @@ class Engine:
                     return outcomes, 200
                 if is_db_error(exc):
                     self.metrics.inc_db_error()
+                    self.metrics.set_ready(False)
                 log.error("Engine lỗi ở bước %s (%s: %s), trả 500 để Alertmanager gửi lại",
                           stage, type(exc).__name__, exc)
                 return outcomes, 500
-            return outcomes, 200
+        try:
+            self.notifier.deliver_deferred(deferred_sends, self.connect, self.metrics)
+        except Exception as exc:
+            if is_db_error(exc) or isinstance(exc, NotifierStoreError):
+                self.metrics.inc_db_error()
+                self.metrics.set_ready(False)
+            log.error("Engine lỗi khi lưu thẻ sau gửi (%s: %s), trả 500 để Alertmanager gửi lại",
+                      type(exc).__name__, exc)
+            return outcomes, 500
+        return outcomes, 200
 
     def refresh(self) -> bool:
         """Steps 2-4 and the watermark without new alerts (timer, reconciler).
 
         A failure here is only logged: there is no alert to deliver.
         """
+        deferred_sends: list = []
         with self._lock:
             now = self.clock.now()
             try:
@@ -442,14 +455,25 @@ class Engine:
                     views, created = self._correlate(conn, now)
                     self._forecast(views)
                     self._store_ttl(conn, views, now)
-                    self._notify(conn, views)
-                    self._watermark(conn, views, now)
+                    self._notify(conn, views, deferred_sends)
+                    self._watermark(conn, views, now, deferred_sends)
                 finally:
                     conn.close()
-                return True
+                self.metrics.set_ready(True)
             except Exception as exc:
+                if is_db_error(exc):
+                    self.metrics.inc_db_error()
+                    self.metrics.set_ready(False)
                 log.warning("refresh không chạy được: %s: %s", type(exc).__name__, exc)
                 return False
+        try:
+            self.notifier.deliver_deferred(deferred_sends, self.connect, self.metrics)
+        except Exception as exc:
+            if is_db_error(exc) or isinstance(exc, NotifierStoreError):
+                self.metrics.inc_db_error()
+                self.metrics.set_ready(False)
+            log.warning("chưa lưu được thẻ sau gửi: %s: %s", type(exc).__name__, exc)
+        return True
 
     def tick(self) -> None:
         """One timer round: due edits, refresh, due edits again."""
@@ -879,14 +903,15 @@ class Engine:
 
     # -- 4. Notifier ----------------------------------------------------------------------------
 
-    def _notify(self, conn, views) -> None:
+    def _notify(self, conn, views, deferred_sends: list | None = None) -> None:
         """Step 5. A Telegram error skips that card; a later round retries it."""
         for view in sorted(views, key=lambda v: v.incident_id):
             try:
                 if view.status == "resolved" and self.notifier.card(conn, view.incident_id) is None:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
-                                      resolved=view.status == "resolved", kind=view.kind)
+                                      resolved=view.status == "resolved", kind=view.kind,
+                                      deferred_sends=deferred_sends)
             except TelegramError as exc:
                 self.metrics.inc_telegram_error()
                 log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s",
@@ -915,7 +940,7 @@ class Engine:
             self._clocks[inc["id"]] = clock
         return clock
 
-    def _watermark(self, conn, views, now) -> None:
+    def _watermark(self, conn, views, now, deferred_sends: list | None = None) -> None:
         """Move the lock fields of open incidents; re-render the cards that changed."""
         try:
             if self._last_watchdog_at is not None and now - self._last_watchdog_at <= 300.0:
@@ -945,7 +970,8 @@ class Engine:
                 changed.append(view)
             for view in changed:
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
-                                      resolved=view.status == "resolved", kind=view.kind)
+                                      resolved=view.status == "resolved", kind=view.kind,
+                                      deferred_sends=deferred_sends)
         except Exception as exc:
             # Alerts are already out: a watermark failure is retried on the next tick.
             log.warning("watermark chưa cập nhật được: %s: %s", type(exc).__name__, exc)

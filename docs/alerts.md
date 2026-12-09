@@ -338,24 +338,30 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## EngineFailOpenRelay
 
-- **Quan sát:** Engine không được Prometheus thu thập (`up{job="webhook"} == 0`
-  hoặc mất hẳn series) liên tục 1 phút. Mọi alert đang **firing** (không tính
-  alert còn pending, `Watchdog` và `Engine*`) được Prometheus chuyển thẳng qua
-  `telegram-direct`, gom một tin mỗi phút (`group_by: ['alertname']`,
-  `group_interval: 1m`, `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên
-  alert gốc; tin Telegram ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt
-  `[FAIL-OPEN] <tên gốc> (<host>)`.
-- **Kiểm tra đầu tiên:** xử lý alert gốc theo runbook của nó; song song khôi
-  phục webhook (xem `EngineDown`).
-- **Không kết luận:** các alert này độc lập với nhau. Chúng chưa được tương
-  quan nên không có gốc chung và không có vùng ảnh hưởng.
-- **Hết cảnh báo:** khi webhook được thu thập lại, hoặc khi alert gốc hết.
-- **Đánh đổi (CLN-02):** thay cho cơ chế Fail-Open ghi WAL cục bộ trong Engine
-  trước đây. Khi Engine chết, người trực nhận tin thô gom theo phút. Khi Engine sống lại,
-  Alertmanager gửi lại theo `repeat_interval` (5 phút) và Engine tạo thẻ sự cố
-  mới; tin thô **không** được sửa thành thẻ nữa. Lỗi CSDL khi Engine vẫn sống
-  thì `/alerts` trả HTTP 500 (không gửi gì), Alertmanager tự gửi lại; nếu kéo
-  dài thì `EngineDown` hoặc relay này lo.
+- **Quan sát:** Engine ngừng được Prometheus thu thập (`up{job="webhook"} != 1`)
+  **hoặc** tiến trình vẫn sống nhưng mất kết nối PostgreSQL
+  (`moni_engine_ready{job="webhook"} == 0`) liên tục 1 phút. Mọi alert đang
+  **firing** (không tính alert còn pending, `Watchdog`, `Engine*` và
+  `ExternalDeadmanDown`) được Prometheus chuyển thẳng qua `telegram-direct`,
+  gom một tin mỗi phút (`group_by: ['alertname']`, `group_interval: 1m`,
+  `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên alert gốc; tin Telegram
+  ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt `[FAIL-OPEN] <tên gốc> (<host>)`.
+- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps webhook postgres`
+  và logs `webhook`/`postgres`; song song xử lý alert gốc theo runbook của nó.
+- **Không kết luận:** các alert này độc lập với nhau (chưa được tương quan nên
+  không có gốc chung và không có vùng ảnh hưởng).
+- **Hết cảnh báo:** khi `up{job="webhook"} == 1` và `moni_engine_ready == 1`
+  trở lại, hoặc khi alert gốc hết firing.
+
+## ExternalDeadmanDown
+
+- **Quan sát:** Prometheus trên `VM1` không scrape được `/healthz` của tiến trình
+  `deadman` ngoài miền lỗi trên EC2 (`up{job="deadman"} == 0`) liên tục 2 phút.
+- **Kiểm tra đầu tiên:** trạng thái `systemctl status moni-deadman` trên EC2 và
+  kết nối Tailscale/HTTPS từ `VM1` sang EC2.
+- **Không kết luận:** `VM1` đã sập — `VM1` vẫn đang chạy nhưng kênh báo động
+  ngoài miền lỗi hiện mất khả năng canh chừng nếu `VM1` sập sau đó.
+- **Hết cảnh báo:** khi `VM1` scrape được `/healthz` của `deadman` trở lại.
 
 ## VpnTunnelDown
 

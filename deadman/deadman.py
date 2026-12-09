@@ -6,6 +6,7 @@ DEADMAN_SILENCE seconds (180 by default) one Telegram message says the core
 went silent, and one more when pings come back. Standard library only.
 """
 
+import hmac
 import http.server
 import json
 import os
@@ -18,11 +19,25 @@ SILENCE = float(os.environ.get("DEADMAN_SILENCE", "180"))
 TOKEN = open(os.environ["DEADMAN_TOKEN_FILE"], encoding="utf-8").read().strip()
 BOT = open(os.environ["TELEGRAM_BOT_TOKEN_FILE"], encoding="utf-8").read().strip()
 CHAT = os.environ["TELEGRAM_CHAT_ID"]
+PROBE_URL = os.environ.get("DEADMAN_PROBE_URL", "").strip()
 DOWN_TEXT = "🔴 Lõi giám sát im lặng: không nhận được Watchdog từ VM1 quá {:.0f} giây."
+DOWN_VM1_ONLY_TEXT = "🔴 Chỉ riêng VM1 giám sát im lặng quá {:.0f} giây (VM2 vẫn phản hồi qua Tailscale)."
+DOWN_LAB_TEXT = "🔴 Cả phòng lab On-Prem im lặng quá {:.0f} giây (VM1 mất nhịp và VM2 không phản hồi)."
 UP_TEXT = "🟢 Lõi giám sát đã có nhịp trở lại."
 
 state = {"last": time.time(), "silent": False}
 lock = threading.Lock()
+
+
+def probe_vm2(url: str = PROBE_URL) -> bool | None:
+    """Optional reverse probe over Tailscale when VM1 goes silent."""
+    if not url:
+        return None
+    try:
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            return 200 <= resp.status < 400
+    except OSError:
+        return False
 
 
 def telegram(text):
@@ -33,13 +48,19 @@ def telegram(text):
         print(f"telegram failed: {exc}", flush=True)
 
 
-def check(now):
+def check(now, prober=probe_vm2):
     """Return the message to send, if the silent/alive state just changed."""
     with lock:
         if not state["silent"] and now - state["last"] > SILENCE:
             state["silent"] = True
-            return DOWN_TEXT.format(SILENCE)
-    return None
+        else:
+            return None
+    vm2_alive = prober()
+    if vm2_alive is True:
+        return DOWN_VM1_ONLY_TEXT.format(SILENCE)
+    if vm2_alive is False:
+        return DOWN_LAB_TEXT.format(SILENCE)
+    return DOWN_TEXT.format(SILENCE)
 
 
 def ping(now):
@@ -56,7 +77,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path != "/ping":
             return self._reply(404)
-        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {TOKEN}"):
             return self._reply(401)
         message = ping(time.time())
         if message:

@@ -38,6 +38,11 @@ class DeadmanTests(unittest.TestCase):
             self.assertIsNone(self.dm.ping(float(t)))
             self.assertIsNone(self.dm.check(t + 30.0))
 
+    def test_reverse_probe_distinguishes_vm1_only_from_full_lab_silence(self):
+        self.assertIn("Chỉ riêng VM1", self.dm.check(1181.0, prober=lambda: True))
+        self.dm.state.update(last=1000.0, silent=False)
+        self.assertIn("Cả phòng lab", self.dm.check(1181.0, prober=lambda: False))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ class Metrics:
         self.truncated_alerts = 0
         self.telegram_errors = 0
         self.last_processed = 0.0
+        self.ready = 1
 
     def inc_request(self, path: str, code: int) -> None:
         with self._lock:
@@ -39,6 +40,10 @@ class Metrics:
     def set_last_processed(self, epoch: float) -> None:
         with self._lock:
             self.last_processed = max(self.last_processed, float(epoch))
+
+    def set_ready(self, ready: bool) -> None:
+        with self._lock:
+            self.ready = 1 if ready else 0
 
     def render(self) -> str:
         lines = [
@@ -67,6 +72,9 @@ class Metrics:
                 "# HELP moni_engine_telegram_errors_total Telegram calls of the Notifier that failed and are retried later.",
                 "# TYPE moni_engine_telegram_errors_total counter",
                 f"moni_engine_telegram_errors_total {self.telegram_errors}",
+                "# HELP moni_engine_ready 1 when Engine can read/write PostgreSQL, 0 when DB is unreachable (triggers Fail-Open).",
+                "# TYPE moni_engine_ready gauge",
+                f"moni_engine_ready {self.ready}",
             ])
         return "\n".join(lines) + "\n"
 

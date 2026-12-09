@@ -266,3 +266,48 @@ tests:
         alertname: EngineLagging
         exp_alerts: []
 
+  - name: EngineFailOpenRelay fires when Engine process is alive but PostgreSQL is down (moni_engine_ready=0)
+    interval: 15s
+    input_series:
+      - series: 'up{job="webhook",instance="webhook:8080"}'
+        values: '1x12'
+      - series: 'moni_engine_ready{job="webhook",instance="webhook:8080"}'
+        values: '0x12'
+      - series: 'ALERTS{alertname="HostDown",alertstate="firing",host="workload-vm2",severity="critical"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EngineFailOpenRelay
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              relayed_alert: HostDown
+              host: workload-vm2
+            exp_annotations:
+              summary: "[FAIL-OPEN] HostDown (workload-vm2)"
+              description: "Engine không hoạt động hoặc mất kết nối PostgreSQL nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine sẵn sàng trở lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
+              action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
+              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginefailopenrelay"
+
+  - name: ExternalDeadmanDown fires when VM1 loses scrape of deadman /healthz
+    interval: 15s
+    input_series:
+      - series: 'up{job="deadman",instance="ec2:9097"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: ExternalDeadmanDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: unknown
+              job: deadman
+              instance: ec2:9097
+            exp_annotations:
+              summary: "Không liên lạc được trạm canh ngoài miền lỗi deadman trên EC2 (ec2:9097)"
+              description: "Prometheus trên VM1 không scrape được /healthz của tiến trình deadman ngoài miền lỗi liên tục 2 phút. Kênh báo động dự phòng khi VM1 sập hiện đang mất tác dụng."
+              action: "Kiểm tra dịch vụ moni-deadman và Caddy/Tailscale trên máy EC2; xác nhận VM1 vẫn còn định tuyến ra Internet/Tailscale."
+              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#externaldeadmandown"
+

@@ -109,8 +109,11 @@ services:
         sed "s/chat_id: -1000000000000$$/chat_id: $${AM_TELEGRAM_CHAT_ID:--1000000000000}/" \
           /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
         if [ -n "$$AM_DEADMAN_URL" ]; then
-          printf '    webhook_configs:\n      - url: %s/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token\n' "$${AM_DEADMAN_URL%/}" >> /tmp/alertmanager.yml
+          sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:\n      - url: $${AM_DEADMAN_URL%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token|" /tmp/alertmanager.yml
+        else
+          sed -i '/# __DEADMAN_WEBHOOK__/d' /tmp/alertmanager.yml
         fi
+        amtool check-config /tmp/alertmanager.yml
         exec /bin/alertmanager --config.file=/tmp/alertmanager.yml \
           --storage.path=/alertmanager --cluster.listen-address=
     volumes:
@@ -147,9 +150,10 @@ services:
         bind:
           create_host_path: false
 
-  # DC-01 exporters. Idle until inventory.yml has hosts with profile snmp / redfish.
+  # DC-01 exporters. Idle unless --profile sim is enabled.
   snmp-exporter:
     image: prom/snmp-exporter:v0.28.0
+    profiles: ["sim"]
     restart: unless-stopped
     mem_limit: 64m
     cpus: "0.25"
