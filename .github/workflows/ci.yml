@@ -41,6 +41,8 @@ jobs:
         run: python -m unittest discover -s deadman/tests -v
       - name: Run dc-sim tests
         run: python -m unittest discover -s workload/dc-sim/tests -v
+      - name: Run workload app tests
+        run: python -m unittest discover -s workload/app/tests -v
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks

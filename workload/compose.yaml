@@ -39,17 +39,72 @@ services:
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
-  podinfo:
-    image: ghcr.io/stefanprodan/podinfo:6.17.0
+  postgres:
+    image: postgres:16-alpine
     restart: unless-stopped
-    command: ["./podinfo", "--port=9898", "--port-metrics=9797", "--level=info", "--ui-message=moni-podinfo"]
+    mem_limit: 256m
+    cpus: "0.5"
+    environment:
+      POSTGRES_DB: "${WORKLOAD_PG_DB:-moni_app}"
+      POSTGRES_USER: "${WORKLOAD_PG_USER:-moni_app}"
+      POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}"
+      POSTGRES_REPLICATION_USER: "${WORKLOAD_PG_REPL_USER:-replicator}"
+      POSTGRES_REPLICATION_PASSWORD: "${WORKLOAD_PG_REPL_PASSWORD:-}"
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=5
+      - -c
+      - wal_keep_size=128MB
+      - -c
+      - listen_addresses=*
+    ports:
+      - "${WORKLOAD_PG_BIND_IP:-127.0.0.1}:${WORKLOAD_PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-moni_app} -d ${WORKLOAD_PG_DB:-moni_app}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - workload-pg-data:/var/lib/postgresql/data
+      - ./postgres/init-primary.sh:/docker-entrypoint-initdb.d/10-init-primary.sh:ro
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.2"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${WORKLOAD_PG_USER:-moni_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-moni_app}?sslmode=disable"
+    ports:
+      - "${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
+
+  podinfo:
+    build: ./app
+    image: moni-workload-app:local
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: "0.25"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_DB_DSN: "postgresql://${WORKLOAD_PG_USER:-moni_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-moni_app}"
+      APP_READ_ONLY: "0"
+      APP_PORT: "9898"
+      METRICS_PORT: "9797"
     read_only: true
     security_opt: ["no-new-privileges:true"]
-    expose: ["9898"]
     ports:
+      - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_APP_PORT:-9898}:9898"
       - "${WORKLOAD_PODINFO_METRICS_PORT:-9797}:9797"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9898/healthz"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/healthz', timeout=3).read()"]
       interval: 15s
       timeout: 3s
       retries: 3
@@ -87,3 +142,6 @@ services:
       - /tmp:rw,noexec,nosuid,size=1m
     volumes:
       - ./scripts/container-memory-load.py:/opt/moni-scripts/container-memory-load.py:ro
+
+volumes:
+  workload-pg-data:
