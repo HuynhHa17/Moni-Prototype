@@ -1,4 +1,4 @@
-"""Extract 24–72h empirical baseline statistics from Prometheus TSDB for docs/baseline.md.
+"""Extract 24–72h empirical baseline statistics from Prometheus TSDB for evidence/baseline.md.
 
 Queries Prometheus `/api/v1/query_range` across the completed baseline window,
 computes min / p50 / p95 / p99 / max / mean / stddev for each monitored signal,
@@ -323,8 +323,8 @@ def main() -> int:
     parser.add_argument("--hours", type=float, default=48.0, help="Baseline window length in hours (24..72)")
     parser.add_argument("--step-seconds", type=int, default=60, help="Query range resolution in seconds (default: 60)")
     parser.add_argument("--end-epoch", type=float, default=None, help="Optional UTC epoch end timestamp (default: now)")
-    parser.add_argument("--csv-out", type=Path, default=None)
-    parser.add_argument("--md-out", type=Path, default=None)
+    parser.add_argument("--csv-out", type=Path, default=Path("evidence/baseline.csv"))
+    parser.add_argument("--md-out", type=Path, default=Path("evidence/baseline.md"))
     args = parser.parse_args()
 
     end_ts = args.end_epoch if args.end_epoch is not None else time.time()

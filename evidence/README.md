@@ -2,7 +2,7 @@
 
 Thư mục này lưu trữ các kết quả đo đạc thực nghiệm phục vụ nghiệm thu đề tài `N4.7`:
 - Ảnh chụp thẻ cảnh báo Telegram và đồ thị Grafana từ đợt **Smoke Test** & **Demo** (đã che tên nhóm chat cá nhân).
-- Bảng CSV & tổng kết từ đợt đo **`--mode live` (`N = 20`)**, diễn tập **`pg_restore` RTO**, và đối chứng **`z-score` trên bộ dữ liệu NAB**.
+- Bảng CSV & tổng kết từ đợt đo **`--mode live` (`N = 20`)**, trích xuất **Baseline 24–72 giờ** và diễn tập **`pg_restore` RTO**.
 
 ## Quy tắc an toàn thông tin bắt buộc trước khi commit (được CI quét tự động)
 

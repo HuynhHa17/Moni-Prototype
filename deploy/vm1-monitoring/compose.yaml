@@ -118,7 +118,7 @@ services:
           --storage.path=/alertmanager --cluster.listen-address=
     volumes:
       # alertmanager.yml plus the gitignored secret files telegram_bot_token
-      # and deadman_token (see docs/setup.md).
+      # and deadman_token (validated by bootstrap.sh).
       - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
 
