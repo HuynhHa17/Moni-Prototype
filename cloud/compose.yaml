@@ -1,56 +1,30 @@
 name: moni-cloud
 
-# Cloud standby stack on EC2 t3.micro (1 GiB RAM):
-# - postgres-replica (~90-120 MiB): streaming replica over Tailscale (mem_limit 192m)
-# - app-ro (~25-32 MiB): read-only standby for /api/info, /api/items, /healthz (mem_limit 64m)
-# Combined with Caddy (~40 MiB), deadman (~15 MiB), and node-exporter (~25 MiB),
-# total RSS stays around ~370-470 MiB on a 1 GiB t3.micro.
+# Cloud workload stack on AWS EC2 t3.micro (1 GiB RAM):
+# - items-api (~25-32 MiB): standalone in-memory service behind Caddy TLS (mem_limit 64m)
+# Combined with Caddy (~35 MiB), deadman (~15 MiB), and node-exporter (~20 MiB),
+# total user-space + OS RSS stays around ~250-280 MiB on a 1 GiB instance.
 services:
-  postgres-replica:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    mem_limit: 192m
-    cpus: "0.4"
-    environment:
-      PGDATA: /var/lib/postgresql/data
-      PRIMARY_HOST: "${VM2_TAILSCALE_IP:-100.64.0.2}"
-      PRIMARY_PORT: "${WORKLOAD_PG_PORT:-5432}"
-      WORKLOAD_PG_REPL_USER: "${WORKLOAD_PG_REPL_USER:-replicator}"
-      WORKLOAD_PG_REPL_PASSWORD: "${WORKLOAD_PG_REPL_PASSWORD:-CHANGE_ME_REPL}"
-    entrypoint: ["/bin/sh", "/usr/local/bin/replica-entrypoint.sh"]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${WORKLOAD_PG_USER:-moni_app} -d ${WORKLOAD_PG_DB:-moni_app}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    volumes:
-      - cloud-pg-replica:/var/lib/postgresql/data
-      - ./postgres/replica-entrypoint.sh:/usr/local/bin/replica-entrypoint.sh:ro
-
-  app-ro:
-    build: ../workload/app
-    image: moni-workload-app:local
+  items-api:
+    image: ghcr.io/huynhha17/items-api:v1.0.0@sha256:3cdfe5a1e4830a299892f62243aa13f27a3026c58bce631b93bc78253c74f174
     restart: unless-stopped
     mem_limit: 64m
-    cpus: "0.25"
-    depends_on:
-      postgres-replica:
-        condition: service_healthy
+    cpus: "0.5"
     environment:
-      APP_DB_DSN: "postgresql://${WORKLOAD_PG_USER:-moni_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres-replica:5432/${WORKLOAD_PG_DB:-moni_app}"
-      APP_READ_ONLY: "1"
+      STORAGE_BACKEND: "memory"
       APP_PORT: "9898"
       METRICS_PORT: "9797"
+      ADMIN_PORT: "9999"
+      FAULT_ENABLED: "${CLOUD_FAULT_ENABLED:-0}"
+      FAULT_TOKEN: "${CLOUD_FAULT_TOKEN:-}"
     read_only: true
     security_opt: ["no-new-privileges:true"]
     ports:
       - "127.0.0.1:9898:9898"
       - "${CLOUD_TAILSCALE_IP:-127.0.0.1}:9797:9797"
+      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9999:9999"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/healthz', timeout=3).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
       interval: 15s
       timeout: 3s
       retries: 3
-
-volumes:
-  cloud-pg-replica:

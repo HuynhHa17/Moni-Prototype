@@ -39,37 +39,23 @@ services:
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
+
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     mem_limit: 256m
     cpus: "0.5"
     environment:
-      POSTGRES_DB: "${WORKLOAD_PG_DB:-moni_app}"
-      POSTGRES_USER: "${WORKLOAD_PG_USER:-moni_app}"
+      POSTGRES_DB: "${WORKLOAD_PG_DB:-items_app}"
+      POSTGRES_USER: "${WORKLOAD_PG_USER:-items_app}"
       POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}"
-      POSTGRES_REPLICATION_USER: "${WORKLOAD_PG_REPL_USER:-replicator}"
-      POSTGRES_REPLICATION_PASSWORD: "${WORKLOAD_PG_REPL_PASSWORD:-}"
-    command:
-      - postgres
-      - -c
-      - wal_level=replica
-      - -c
-      - max_wal_senders=5
-      - -c
-      - wal_keep_size=128MB
-      - -c
-      - listen_addresses=*
-    ports:
-      - "${WORKLOAD_PG_BIND_IP:-127.0.0.1}:${WORKLOAD_PG_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-moni_app} -d ${WORKLOAD_PG_DB:-moni_app}"]
+      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-items_app} -d ${WORKLOAD_PG_DB:-items_app}"]
       interval: 10s
       timeout: 5s
       retries: 5
     volumes:
       - workload-pg-data:/var/lib/postgresql/data
-      - ./postgres/init-primary.sh:/docker-entrypoint-initdb.d/10-init-primary.sh:ro
 
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.17.1
@@ -80,31 +66,34 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATA_SOURCE_NAME: "postgresql://${WORKLOAD_PG_USER:-moni_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-moni_app}?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://${WORKLOAD_PG_USER:-items_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-items_app}?sslmode=disable"
     ports:
-      - "${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
+      - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
 
-  podinfo:
-    build: ./app
-    image: moni-workload-app:local
+  items-api:
+    image: ghcr.io/huynhha17/items-api:v1.0.0@sha256:3cdfe5a1e4830a299892f62243aa13f27a3026c58bce631b93bc78253c74f174
     restart: unless-stopped
     mem_limit: 96m
-    cpus: "0.25"
+    cpus: "0.5"
     depends_on:
       postgres:
-        condition: service_healthy
+        condition: service_started
     environment:
-      APP_DB_DSN: "postgresql://${WORKLOAD_PG_USER:-moni_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-moni_app}"
-      APP_READ_ONLY: "0"
+      STORAGE_BACKEND: "postgres"
+      DATABASE_URL: "postgresql://${WORKLOAD_PG_USER:-items_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-items_app}"
       APP_PORT: "9898"
       METRICS_PORT: "9797"
+      ADMIN_PORT: "9999"
+      FAULT_ENABLED: "${WORKLOAD_FAULT_ENABLED:-0}"
+      FAULT_TOKEN: "${WORKLOAD_FAULT_TOKEN:-}"
     read_only: true
     security_opt: ["no-new-privileges:true"]
     ports:
       - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_APP_PORT:-9898}:9898"
-      - "${WORKLOAD_PODINFO_METRICS_PORT:-9797}:9797"
+      - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_ITEMS_API_METRICS_PORT:-9797}:9797"
+      - "${WORKLOAD_ADMIN_BIND_IP:-127.0.0.1}:${WORKLOAD_ADMIN_PORT:-9999}:9999"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/healthz', timeout=3).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
       interval: 15s
       timeout: 3s
       retries: 3
@@ -118,30 +107,17 @@ services:
     profiles: ["sim"]
     restart: unless-stopped
     mem_limit: 96m
+    cpus: "0.25"
     ports:
-      - "1161:1161/udp"   # ups-a  SNMP
-      - "1162:1162/udp"   # ups-b  SNMP
-      - "1163:1163/udp"   # rack-01-env SNMP (temperature, humidity)
-      - "1164:1164/udp"   # sw-01  SNMP IF-MIB
-      - "8001:8001"       # pdu-a  Redfish
-      - "8002:8002"       # pdu-b  Redfish
-      - "8003:8003"       # dc01-srv01 Redfish (BMC)
+      - "${DC_SIM_UPS_A_PORT:-1161}:1161/udp"
+      - "${DC_SIM_UPS_B_PORT:-1162}:1162/udp"
+      - "${DC_SIM_ENV_PORT:-1163}:1163/udp"
+      - "${DC_SIM_SW_PORT:-1164}:1164/udp"
+      - "${DC_SIM_PDU_A_PORT:-8001}:8001"
+      - "${DC_SIM_PDU_B_PORT:-8002}:8002"
+      - "${DC_SIM_SRV_PORT:-8003}:8003"
     volumes:
-      - ./dc-sim/state:/app/state:ro
-
-  memory-test:
-    image: python:3.13-alpine
-    profiles: ["ctn-test"]
-    restart: "no"
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 256m
-    memswap_limit: 256m
-    command: ["python3", "-c", "import time; time.sleep(10**9)"]
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=1m
-    volumes:
-      - ./scripts/container-memory-load.py:/opt/moni-scripts/container-memory-load.py:ro
+      - ./dc-sim/state:/state
 
 volumes:
   workload-pg-data:

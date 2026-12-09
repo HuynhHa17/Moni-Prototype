@@ -2,7 +2,7 @@ groups:
   - name: monitoring_coverage
     rules:
       - alert: ExporterDown
-        expr: up{job=~"node|cadvisor|podinfo|blackbox-exporter"} == 0
+        expr: up{job=~"node|cadvisor|items-api|blackbox-exporter"} == 0
         for: 1m
         keep_firing_for: 1m
         labels:
@@ -12,7 +12,7 @@ groups:
           # Engine marks only that exporter UNKNOWN, not the whole host. Targets
           # scraped over path=tailscale omit the workload-vm2 exporter alias so
           # they resolve by host (e.g. cloud-workload) and correlate via vpn-tunnel.
-          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if eq $labels.job "podinfo" }}podinfo{{ end }}'
+          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if eq $labels.job "items-api" }}items-api{{ end }}'
         annotations:
           summary: "Prometheus không thu thập được {{ $labels.job }} tại {{ $labels.instance }}"
           description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."

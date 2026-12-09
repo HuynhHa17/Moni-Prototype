@@ -567,7 +567,7 @@
         },
         {
           "refId": "F",
-          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=\"podinfo\"} == 1))",
+          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=\"items-api\"} == 1))",
           "format": "table",
           "instant": true,
           "range": false

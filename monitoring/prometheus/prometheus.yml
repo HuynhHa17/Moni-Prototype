@@ -102,11 +102,11 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  - job_name: podinfo
+  - job_name: items-api
     metrics_path: /metrics
     file_sd_configs:
       - files:
-          - /etc/prometheus/targets/podinfo.json
+          - /etc/prometheus/targets/items-api.json
         refresh_interval: 15s
 
   - job_name: postgres

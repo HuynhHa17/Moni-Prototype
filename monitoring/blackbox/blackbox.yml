@@ -20,8 +20,7 @@ modules:
       follow_redirects: false
       preferred_ip_protocol: ip4
       fail_if_body_not_matches_regexp:
-        - '"message":\s*"moni-podinfo"'
-        - '"hostname":\s*"[^"]+"'
+        - '"status":\s*"ready"'
 
   icmp_host:
     prober: icmp

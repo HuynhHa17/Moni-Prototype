@@ -46,22 +46,22 @@ $guard$;
 -- 1. dag_snapshots ----------------------------------------------------------------
 INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES
     ('seed-dsh12', '{"seed": "DSH-12", "nodes": ["ups-a", "ups-b", "pdu-a", "pdu-b", "dc01-srv01",
-      "vpn-tunnel", "cloud-workload", "workload-vm2", "moni-nginx", "podinfo", "node-exporter", "cadvisor"]}',
+      "vpn-tunnel", "cloud-workload", "workload-vm2", "moni-nginx", "items-api", "node-exporter", "cadvisor"]}',
      now() - interval '1 day')
 ON CONFLICT DO NOTHING;
 
 -- 2. episodes (one row per alert firing) -------------------------------------------
 INSERT INTO episodes (id, fingerprint, starts_at, alertname, host, service, severity, labels_json,
                       status, ends_at, first_received_at, last_received_at) VALUES
-    -- #900001: moni-nginx down, podinfo behind it (open, not locked yet)
+    -- #900001: moni-nginx down, items-api behind it (open, not locked yet)
     (900001, 'seed-nginx-http', now() - interval '6 minutes', 'ServiceHttpDown', 'workload-vm2', 'moni-nginx',
      'critical', '{"alertname": "ServiceHttpDown", "service": "moni-nginx", "moni_state": "down"}',
      'firing', NULL, now() - interval '6 minutes', now() - interval '1 minute'),
-    (900002, 'seed-podinfo-http', now() - interval '6 minutes', 'ServiceHttpDown', 'workload-vm2', 'podinfo',
-     'critical', '{"alertname": "ServiceHttpDown", "service": "podinfo", "moni_state": "down"}',
+    (900002, 'seed-items-api-http', now() - interval '6 minutes', 'ServiceHttpDown', 'workload-vm2', 'items-api',
+     'critical', '{"alertname": "ServiceHttpDown", "service": "items-api", "moni_state": "down"}',
      'firing', NULL, now() - interval '6 minutes', now() - interval '1 minute'),
-    (900003, 'seed-podinfo-slo', now() - interval '4 minutes', 'ServiceSloFastBurn', 'workload-vm2', 'podinfo',
-     'critical', '{"alertname": "ServiceSloFastBurn", "service": "podinfo", "moni_state": "anomaly"}',
+    (900003, 'seed-items-api-slo', now() - interval '4 minutes', 'ServiceSloFastBurn', 'workload-vm2', 'items-api',
+     'critical', '{"alertname": "ServiceSloFastBurn", "service": "items-api", "moni_state": "anomaly"}',
      'firing', NULL, now() - interval '4 minutes', now() - interval '1 minute'),
     -- #900002: pdu-a down, dc01-srv01 still on pdu-b (open, root locked)
     (900004, 'seed-pdu-a', now() - interval '25 minutes', 'PduOutletDown', NULL, NULL,
@@ -100,7 +100,7 @@ INSERT INTO incidents (id, root_cause, dag_version, status, severity, t0, root_l
                        stabilized_by_timeout, flapping, blast_radius_json, resolved_at, created_at, updated_at) VALUES
     (900001, 'moni-nginx', 'seed-dsh12', 'open', 'critical', now() - interval '6 minutes',
      NULL, NULL, 0, 0,
-     '{"impacted": ["podinfo"], "degraded": [], "at_risk": [], "unknown": []}',
+     '{"impacted": ["items-api"], "degraded": [], "at_risk": [], "unknown": []}',
      NULL, now() - interval '6 minutes', now() - interval '1 minute'),
     (900002, 'pdu-a', 'seed-dsh12', 'open', 'critical', now() - interval '25 minutes',
      now() - interval '24 minutes', NULL, 0, 0,
@@ -113,7 +113,7 @@ INSERT INTO incidents (id, root_cause, dag_version, status, severity, t0, root_l
      NULL, now() - interval '12 minutes', now() - interval '1 minute'),
     (900004, 'workload-vm2', 'seed-dsh12', 'resolved', 'critical', now() - interval '3 hours',
      now() - interval '179 minutes', now() - interval '178 minutes', 0, 0,
-     '{"impacted": ["moni-nginx", "podinfo"], "degraded": [], "at_risk": [],
+     '{"impacted": ["moni-nginx", "items-api"], "degraded": [], "at_risk": [],
        "unknown": ["cadvisor", "node-exporter"]}',
      now() - interval '150 minutes', now() - interval '3 hours', now() - interval '150 minutes'),
     (900005, 'vpn-tunnel', 'seed-dsh12', 'resolved', 'warning', now() - interval '5 hours',

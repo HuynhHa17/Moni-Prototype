@@ -22,10 +22,10 @@ hosts:
     site: onprem-lab
     rack: rack-01
     team: app
-    profiles: [node, http, cadvisor, podinfo, icmp]
+    profiles: [node, http, cadvisor, items-api, icmp]
     node_port: 9100
     cadvisor_port: 8081
-    podinfo_metrics_port: 9797
+    items_api_metrics_port: 9797
     expected_containers:
       - project: moni-workload
         service: nginx
@@ -34,14 +34,14 @@ hosts:
       - project: moni-workload
         service: cadvisor
       - project: moni-workload
-        service: podinfo
+        service: items-api
     http_probes:
       - service: moni-nginx
         port: 8080
         path: /health
-      - service: podinfo
+      - service: items-api
         port: 8080
-        path: /app/api/info
+        path: /app/readyz
         module: http_app
 
   # SIMULATED (CLN-06): Data Center devices answered by dc-sim on VM2
@@ -171,9 +171,9 @@ topology:
       kind: service
       depends_on: [workload-vm2]
       aliases: [nginx]
-    - id: podinfo
+    - id: items-api
       kind: service
-      depends_on: [moni-nginx]      # /app/api/info is probed through moni-nginx
+      depends_on: [moni-nginx]      # /app/readyz is probed through moni-nginx
     - id: node-exporter
       kind: exporter
       depends_on: [workload-vm2]

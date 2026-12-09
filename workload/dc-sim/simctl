@@ -7,8 +7,8 @@ Examples (from the repository root on VM2):
     workload/dc-sim/simctl on-battery ups-a --runtime 900 # mains lost on A, 15 min of battery
     workload/dc-sim/simctl blackout --runtime 600         # both UPS on battery, 10 min
     workload/dc-sim/simctl delay 60                       # next changes reach SNMP/Redfish 60 s late
-    workload/dc-sim/simctl pdu-down pdu-a --couple-stop podinfo   # stop a container at the same t0
-    workload/dc-sim/simctl normal --couple-start podinfo
+    workload/dc-sim/simctl pdu-down pdu-a --couple-stop items-api   # stop a container at the same t0
+    workload/dc-sim/simctl normal --couple-start items-api
     workload/dc-sim/simctl temp 38                        # rack temperature (DC-05)
     workload/dc-sim/simctl humidity 85
     workload/dc-sim/simctl gpu-hot | gpu-cool | gpu-ecc 3

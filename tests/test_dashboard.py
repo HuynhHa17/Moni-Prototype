@@ -150,13 +150,13 @@ class ServiceDashboardTests(unittest.TestCase):
     def test_uid_and_host_variable(self):
         self.assertEqual(self.dashboard["uid"], "moni-service")
         host_var = self.dashboard["templating"]["list"][0]
-        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|podinfo"}, host)')
+        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|items-api"}, host)')
         self.assertEqual(host_var["query"]["query"], host_var["definition"])
 
     def test_collection_panels_tell_missing_target_from_not_installed(self):
         """DSH-14: -2 = no such target for the host in the inventory, -1 = expected but lost."""
         for pid, job, text in ((8, "http", "Host này không có kiểm tra HTTP"),
-                               (9, "podinfo", "Host này không chạy podinfo")):
+                               (9, "items-api", "Host này không chạy items-api")):
             with self.subTest(panel=pid):
                 expr = self.panels[pid]["targets"][0]["expr"]
                 self.assertIn(f'moni:target_expected{{job="{job}",host="$host"}}', expr)
@@ -165,11 +165,11 @@ class ServiceDashboardTests(unittest.TestCase):
                 self.assertEqual(mapping["-2"]["text"], text)
                 self.assertEqual(mapping["-1"]["text"], "CHƯA XÁC ĐỊNH")
 
-    def test_probes_separate_nginx_and_podinfo_with_unknown_fallback(self):
+    def test_probes_separate_nginx_and_items_api_with_unknown_fallback(self):
         nginx_expr = self.panels[1]["targets"][0]["expr"]
         app_expr = self.panels[2]["targets"][0]["expr"]
         self.assertIn('service="moni-nginx"', nginx_expr)
-        self.assertIn('service="podinfo"', app_expr)
+        self.assertIn('service="items-api"', app_expr)
         for expr in (nginx_expr, app_expr):
             self.assertIn('(up{job="http",host="$host"} == 1)', expr)
             self.assertIn("vector(-1)", expr)
@@ -479,7 +479,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         rows = {row[0]: row for row in self.query("Sự cố (đang mở và trong khoảng thời gian)")}
         self.assertEqual(list(rows)[:4], ["900006", "900003", "900002", "900001"], "open first, newest first")
         impacted, degraded, at_risk, unknown = 6, 7, 8, 9
-        self.assertEqual(rows["900001"][impacted], "podinfo")
+        self.assertEqual(rows["900001"][impacted], "items-api")
         self.assertEqual(rows["900002"][degraded], "dc01-srv01")
         self.assertEqual(rows["900003"][at_risk], "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)")
         self.assertEqual(rows["900004"][unknown], "cadvisor, node-exporter")
@@ -497,8 +497,8 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         episodes = self.query("Cảnh báo thành phần của sự cố #${incident}", incident="900001")
         self.assertEqual([(r[0], r[1], r[2], r[4]) for r in episodes],
                          [("root", "ServiceHttpDown", "moni-nginx", "down"),
-                          ("symptom", "ServiceHttpDown", "podinfo", "down"),
-                          ("symptom", "ServiceSloFastBurn", "podinfo", "anomaly")])
+                          ("symptom", "ServiceHttpDown", "items-api", "down"),
+                          ("symptom", "ServiceSloFastBurn", "items-api", "anomaly")])
         self.assertEqual(self.query("Cảnh báo thành phần của sự cố #${incident}", incident=""), [])
 
 
