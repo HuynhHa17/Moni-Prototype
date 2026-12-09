@@ -162,7 +162,9 @@ services:
     environment:
       PYTHONUNBUFFERED: "1"
       TRAFFIC_TARGETS: "${TRAFFIC_TARGETS:-http://${WORKLOAD_IP:-CHANGE_ME}:${WORKLOAD_HTTP_PORT:-8080}/app}"
-      TRAFFIC_RPS: "${TRAFFIC_RPS:-1.0}"
+      TRAFFIC_RPS: "${TRAFFIC_RPS:-1.2}"
+      TRAFFIC_PATTERN: "${TRAFFIC_PATTERN:-diurnal}"
+      TRAFFIC_TZ_OFFSET_HOURS: "${TRAFFIC_TZ_OFFSET_HOURS:-7.0}"
       TRAFFIC_WRITE_RATIO: "${TRAFFIC_WRITE_RATIO:-0.2}"
     command: ["python", "/app/traffic_gen.py"]
     volumes:
