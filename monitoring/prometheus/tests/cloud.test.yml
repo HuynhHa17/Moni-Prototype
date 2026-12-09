@@ -86,9 +86,9 @@ tests:
   - name: AWS CloudWatch StatusCheckFailed and low CPUCreditBalance fire with public_api path
     interval: 15s
     input_series:
-      - series: 'aws_ec2_status_check_failed_maximum{dimension_InstanceId="i-0123456789abcdef0",host="cloud-workload"}'
+      - series: 'aws_ec2_status_check_failed_maximum{dimension_InstanceId="i-0123456789abcdef0"}'
         values: '1x28'
-      - series: 'aws_ec2_cpucredit_balance_minimum{dimension_InstanceId="i-0123456789abcdef0",host="cloud-workload"}'
+      - series: 'aws_ec2_cpucredit_balance_minimum{dimension_InstanceId="i-0123456789abcdef0"}'
         values: '12x28'
     alert_rule_test:
       - eval_time: 2m
@@ -98,8 +98,8 @@ tests:
               severity: critical
               moni_state: down
               path: public_api
+              node: cloud-workload
               dimension_InstanceId: i-0123456789abcdef0
-              host: cloud-workload
             exp_annotations:
               summary: "AWS CloudWatch báo StatusCheckFailed trên instance i-0123456789abcdef0"
               description: "Kiểm tra hệ thống hoặc instance từ Control Plane AWS (path=public_api) thất bại liên tục 1 phút."
@@ -113,8 +113,8 @@ tests:
               severity: warning
               moni_state: anomaly
               path: public_api
+              node: cloud-workload
               dimension_InstanceId: i-0123456789abcdef0
-              host: cloud-workload
             exp_annotations:
               summary: "Quỹ CPU Credits trên AWS EC2 i-0123456789abcdef0 xuống thấp (12.0)"
               description: "Số dư CPU Credit của dòng burstable t3/t4g dưới 20 liên tục 5 phút; sắp bị giới hạn xung nhịp CPU về mức nền."

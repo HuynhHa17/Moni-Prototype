@@ -52,6 +52,7 @@ groups:
           severity: critical
           moni_state: down
           path: public_api
+          node: cloud-workload
         annotations:
           summary: "AWS CloudWatch báo StatusCheckFailed trên instance {{ $labels.dimension_InstanceId }}"
           description: "Kiểm tra hệ thống hoặc instance từ Control Plane AWS (path=public_api) thất bại liên tục 1 phút."
@@ -66,6 +67,7 @@ groups:
           severity: warning
           moni_state: anomaly
           path: public_api
+          node: cloud-workload
         annotations:
           summary: "Quỹ CPU Credits trên AWS EC2 {{ $labels.dimension_InstanceId }} xuống thấp ({{ $value | printf \"%.1f\" }})"
           description: "Số dư CPU Credit của dòng burstable t3/t4g dưới 20 liên tục 5 phút; sắp bị giới hạn xung nhịp CPU về mức nền."

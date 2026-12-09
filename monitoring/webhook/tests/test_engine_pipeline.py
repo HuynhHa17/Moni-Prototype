@@ -1593,6 +1593,39 @@ class CloudVpnPipelineTests(unittest.TestCase):
         self.assertEqual([i["root_cause"] for i in open_], ["vpn-tunnel"])
         self.assertEqual(open_[0]["blast_radius"]["unknown"], ["cloud-workload"])
 
+    def test_vpn_cut_treats_pathless_episode_as_unknown_conservatively(self):
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(30), node="vpn-tunnel", moni_state="down"))
+        rig.send(alert("HostDown", "fp-cld-nopath", at(30), host="cloud-workload",
+                       severity="critical", moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["root_cause"], "vpn-tunnel")
+        self.assertEqual(incidents[0]["blast_radius"]["unknown"], ["cloud-workload"])
+
+    def test_vpn_cut_plus_public_probe_down_keeps_cloud_workload_down(self):
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(30), node="vpn-tunnel", moni_state="down"))
+        rig.send(alert("HostDown", "fp-cld-ts", at(30), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
+        rig.send(alert("ServiceHttpDown", "fp-cld-pub", at(30), host="cloud-workload",
+                       path="public", severity="critical", moni_state="down"))
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "RESOLVED")
+        self.assertEqual(open_roots, ["cloud-workload", "vpn-tunnel"])
+
+    def test_vpn_cut_plus_cloudwatch_public_api_down_keeps_cloud_workload_down(self):
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(30), node="vpn-tunnel", moni_state="down"))
+        rig.send(alert("ExporterDown", "fp-cld-exp", at(30), host="cloud-workload",
+                       path="tailscale", severity="warning", moni_state="unknown"))
+        # Real CloudWatch alert: carries dimension_InstanceId + node=cloud-workload + path=public_api (no host label)
+        rig.send(alert("CloudVmStatusCheckFailed", "fp-cw-status", at(30),
+                       dimension_InstanceId="i-0123456789abcdef0",
+                       node="cloud-workload", path="public_api",
+                       severity="critical", moni_state="down"))
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "RESOLVED")
+        self.assertEqual(open_roots, ["cloud-workload", "vpn-tunnel"])
+
 
 class ReadinessAndLockTests(unittest.TestCase):
     """PR 1 (FIX): moni_engine_ready flips to 0 on DB errors and Telegram runs outside Engine._lock."""
