@@ -16,8 +16,10 @@ services:
     pid: host
     command:
       - --path.rootfs=/host
+      - --collector.textfile.directory=/textfile
     volumes:
       - /:/host:ro,rslave
+      - workload-textfile:/textfile:ro
 
   cadvisor:
     image: ghcr.io/google/cadvisor:0.55.1
@@ -70,6 +72,28 @@ services:
     ports:
       - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
 
+  pg-backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: "0.2"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      POSTGRES_DB: "${WORKLOAD_PG_DB:-items_app}"
+      POSTGRES_USER: "${WORKLOAD_PG_USER:-items_app}"
+      POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}"
+      BACKUP_KEEP_COUNT: "${BACKUP_KEEP_COUNT:-7}"
+      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-86400}"
+    entrypoint: ["/bin/sh", "/usr/local/bin/pg_backup.sh"]
+    volumes:
+      - ./backup/pg_backup.sh:/usr/local/bin/pg_backup.sh:ro
+      - workload-pg-backups:/backups
+      - workload-textfile:/textfile
+
   items-api:
     image: ghcr.io/huynhha17/items-api:v1.0.0@sha256:3cdfe5a1e4830a299892f62243aa13f27a3026c58bce631b93bc78253c74f174
     restart: unless-stopped
@@ -121,3 +145,5 @@ services:
 
 volumes:
   workload-pg-data:
+  workload-pg-backups:
+  workload-textfile:

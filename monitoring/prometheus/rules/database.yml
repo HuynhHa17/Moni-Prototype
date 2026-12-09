@@ -9,7 +9,27 @@ groups:
           moni_state: down
         annotations:
           summary: "Cơ sở dữ liệu PostgreSQL của ứng dụng trên {{ $labels.host }} không sẵn sàng"
-          description: "pg_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này."
+          description: "pg_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này (/readyz trả 503 trong khi /livez vẫn 200)."
           action: "Kiểm tra container postgres và postgres-exporter trên {{ $labels.host }} cùng dung lượng đĩa dữ liệu."
           dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#workloaddatabasedown"
+
+      - alert: BackupStale
+        expr: |
+          (
+            ((time() - moni_pg_backup_last_success_timestamp_seconds{job="node"}) > 26 * 3600)
+            or
+            (moni_pg_backup_last_status{job="node"} == 0)
+          )
+          and on(job, instance, host)
+          (up{job="node"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+        annotations:
+          summary: "Bản sao lưu pg_dump trên {{ $labels.host }} bị lỗi hoặc cũ hơn 26 giờ"
+          description: "Job pg-backup trên {{ $labels.host }} báo lỗi (status = 0) hoặc bản sao lưu thành công gần nhất đã quá 26 giờ. Khả năng khôi phục dữ liệu (RPO 24h) đang bị đe dọa."
+          action: "Kiểm tra container pg-backup trên {{ $labels.host }} (docker compose -f workload/compose.yaml logs pg-backup), dung lượng volume workload-pg-backups và file /textfile/pg_backup.prom."
+          dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#backupstale"
