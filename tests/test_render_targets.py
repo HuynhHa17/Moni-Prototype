@@ -254,6 +254,12 @@ hosts:
         self.assertIn(("icmp", "workload-vm2"), jobs)
         self.assertIn(("icmp", "ipv6-vm"), jobs)
 
+    def test_postgres_profile_renders_postgres_json(self):
+        inventory = {"hosts": [{"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "postgres"]}]}
+        result = render.build_targets_from_inventory(inventory)
+        self.assertEqual(result["postgres.json"][0]["targets"], ["192.0.2.21:9187"])
+        self.assertEqual(result["postgres.json"][0]["labels"]["service"], "postgres")
+
     def test_optional_path_label_propagates_to_targets_and_expected_rules(self):
         inventory = {
             "hosts": [{

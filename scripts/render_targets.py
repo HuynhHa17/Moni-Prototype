@@ -20,7 +20,7 @@ INVENTORY_KEYS = {
     "WORKLOAD_IP", "WORKLOAD_HOST", "WORKLOAD_HTTP_PORT", "ENVIRONMENT",
     "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
-VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "icmp", "snmp", "redfish"}
+VALID_PROFILES = {"node", "http", "cadvisor", "podinfo", "postgres", "icmp", "snmp", "redfish"}
 DAG_MODULE = ROOT / "monitoring/webhook/core/dag.py"
 
 
@@ -256,7 +256,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
     if not isinstance(raw_hosts, list) or not raw_hosts:
         raise ValueError("inventory.hosts must be a non-empty list")
 
-    nodes, probes, containers, apps, icmps, snmps, redfishes = [], [], [], [], [], [], []
+    nodes, probes, containers, apps, pgs, icmps, snmps, redfishes = [], [], [], [], [], [], [], []
     expected_containers = []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
@@ -387,6 +387,13 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "labels": register("podinfo", f"podinfo-{host}", {"service": "podinfo"}),
             })
 
+        if "postgres" in profiles:
+            pg_port = validate_port(entry.get("postgres_exporter_port", "9187"), f"hosts[{idx}].postgres_exporter_port")
+            pgs.append({
+                "targets": [f"{authority}:{pg_port}"],
+                "labels": register("postgres", f"postgres-{host}", {"service": "postgres"}),
+            })
+
         if "icmp" in profiles:
             icmps.append({
                 "targets": [authority.strip("[]")],
@@ -413,6 +420,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         ("http", probes),
         ("cadvisor", containers),
         ("podinfo", apps),
+        ("postgres", pgs),
         ("icmp", icmps),
         ("snmp", snmps),
         ("redfish", redfishes),
@@ -425,6 +433,8 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "icmp.json": icmps,
         "expected.rules.yml": inventory_rules(job_map, expected_containers),
     }
+    if pgs:
+        result["postgres.json"] = pgs
     if snmps:
         result["snmp.json"] = snmps
     if redfishes:

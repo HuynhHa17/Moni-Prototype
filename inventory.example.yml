@@ -15,10 +15,11 @@ hosts:
     site: onprem-lab
     rack: rack-01
     team: app
-    profiles: [node, http, cadvisor, podinfo, icmp]
+    profiles: [node, http, cadvisor, podinfo, postgres, icmp]
     node_port: 9100
     cadvisor_port: 8081
     podinfo_metrics_port: 9797
+    postgres_exporter_port: 9187
     expected_containers:
       - project: moni-workload
         service: nginx
@@ -28,6 +29,10 @@ hosts:
         service: cadvisor
       - project: moni-workload
         service: podinfo
+      - project: moni-workload
+        service: postgres
+      - project: moni-workload
+        service: postgres-exporter
     http_probes:
       - service: moni-nginx
         port: 8080
@@ -80,6 +85,10 @@ topology:
     - id: podinfo
       kind: service
       depends_on: [moni-nginx]      # /app/api/info is probed through moni-nginx
+    - id: workload-db
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [postgres, postgres-exporter]
     - id: node-exporter
       kind: exporter
       depends_on: [workload-vm2]

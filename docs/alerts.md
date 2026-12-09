@@ -545,3 +545,17 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   định thì sự cố gốc là `sw-01`.
 - **Kiểm tra đầu tiên:** SwitchUnreachable / SwitchPortDown, cáp của cả hai NIC.
 - **Hết cảnh báo:** khi ít nhất một NIC có link trở lại.
+
+## WorkloadDatabaseDown
+
+- **Quan sát:** `pg_up == 0` hoặc `moni_app_db_up == 0` liên tục 1 phút trên `VM2` (primary) hoặc `EC2` (replica).
+- **Kiểm tra đầu tiên:** `docker compose -f workload/compose.yaml ps postgres postgres-exporter` và logs PostgreSQL.
+- **Không kết luận:** toàn bộ dịch vụ người dùng đã chết nếu còn replica read-only dự phòng trên Cloud.
+- **Hết cảnh báo:** khi kết nối PostgreSQL phục hồi (`pg_up == 1` và `moni_app_db_up == 1`).
+
+## PostgresReplicationLagHigh
+
+- **Quan sát:** `moni_app_pg_replication_lag_seconds > 30` liên tục 2 phút trên node replica (`moni_state: anomaly`, không lan truyền sập trên DAG).
+- **Kiểm tra đầu tiên:** kết nối Tailscale giữa `VM2` và `EC2`, `pg_stat_replication` trên primary `VM2`, và tải CPU/I/O của `EC2`.
+- **Không kết luận:** replica đã chết — nó vẫn đọc được dữ liệu cũ hơn tối đa vài chục giây.
+- **Hết cảnh báo:** khi độ trễ đồng bộ WAL giảm xuống dưới `30s`.

@@ -109,6 +109,13 @@ scrape_configs:
           - /etc/prometheus/targets/podinfo.json
         refresh_interval: 15s
 
+  - job_name: postgres
+    metrics_path: /metrics
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/postgres*.json
+        refresh_interval: 15s
+
   - job_name: icmp
     metrics_path: /probe
     params:
