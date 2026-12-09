@@ -71,6 +71,32 @@ jobs:
           ! docker compose -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx redfish-exporter
           ! docker compose -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx snmp-exporter
           ! docker compose -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
+      - name: Validate bootstrap.sh and demo.sh preflight & dry-run
+        run: |
+          bash -n bootstrap.sh demo.sh
+          # Verify bootstrap.sh catches CHANGE_ME placeholders cleanly
+          ! bash bootstrap.sh --role vm1 --dry-run --env-file .env.example
+          # Verify bootstrap.sh passes idempotently on valid RFC-5737 test configs
+          sed -e 's/CHANGE_ME_GRAFANA/ci-gf-pass/' \
+              -e 's/CHANGE_ME_POSTGRES/ci-pg-pass/' \
+              -e 's/CHANGE_ME_WORKLOAD_PG/ci-wkl-pass/' \
+              -e 's/WORKLOAD_IP=CHANGE_ME/WORKLOAD_IP=192.0.2.21/' \
+              -e 's/WORKLOAD_APP_BIND_IP=127.0.0.1/WORKLOAD_APP_BIND_IP=192.0.2.21/' \
+              .env.example > .runtime/ci.env
+          sed -e 's/CHANGE_ME/192.0.2.21/g' \
+              -e 's|https://cloud\.example\.com|https://ci-cloud.internal|g' \
+              deploy/inventories/inventory.example.yml > .runtime/ci.inventory.yml
+          bash bootstrap.sh --role vm1 --dry-run --env-file .runtime/ci.env --inventory .runtime/ci.inventory.yml
+          bash bootstrap.sh --role vm2 --dry-run --env-file .runtime/ci.env
+          # Verify demo.sh --dry-run across all scenario groups
+          for sc in preflight status reset cpu-high disk-full nginx-down app-down db-down exporter-down slo-5xx latency-high vpn-cut vpn-and-cloud-down caddy-down engine-down engine-db-down dc-ups-single dc-blackout; do
+            if [ "$sc" = "preflight" ] || [ "$sc" = "status" ] || [ "$sc" = "reset" ]; then
+              bash demo.sh --dry-run "$sc"
+            else
+              bash demo.sh --dry-run --vm2-ssh moni@192.0.2.21 --ec2-ssh ubuntu@100.64.0.10 "$sc" start
+              bash demo.sh --dry-run --vm2-ssh moni@192.0.2.21 --ec2-ssh ubuntu@100.64.0.10 "$sc" stop
+            fi
+          done
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \

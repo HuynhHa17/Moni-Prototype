@@ -79,8 +79,11 @@ Moni-Prototype/
 │   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py & tests/
 │   ├── dcsim/                   # Bộ mô phỏng DC (SNMP/Redfish, simctl) + redfish_exporter.py & tests/ (MÔ PHỎNG)
 │   └── tools/                   # Công cụ CLI: render_targets.py, eval_benchmark.py, backup_restore_bench.py, http_load.py
-├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark)
-├── docs/                        # Tài liệu kiến trúc, ADR, alerts, setup, rollout-cutover, evaluation, designs/ & e2e/
+├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark, hygiene)
+├── docs/                        # Tài liệu kiến trúc, ADR, alerts, setup, rollout-cutover, evaluation, n47-alignment
+├── evidence/                    # Thư mục lưu CSV thực nghiệm & ảnh thẻ Telegram đã che thông tin nhạy cảm
+├── bootstrap.sh                 # Công cụ kiểm tra preflight (CHANGE_ME, bind IP, secret) & dựng idempotent theo máy
+├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 15 kịch bản lỗi
 └── README.md
 ```
 
