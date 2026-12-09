@@ -114,6 +114,7 @@ hosts:
     profiles: [node, http, items-api, icmp]
     node_port: 9100
     items_api_metrics_port: 9797
+    items_api_service: cloud-items-api
     http_probes:
       - service: cloud-items-api
         url: https://cloud.example.com/livez

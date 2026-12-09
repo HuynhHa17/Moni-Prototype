@@ -179,6 +179,13 @@ hosts:
         self.assertEqual(result["items-api.json"][0]["targets"], ["192.0.2.21:9797"])
         self.assertEqual(result["items-api.json"][0]["labels"]["service"], "items-api")
         self.assertEqual(result["items-api.json"][0]["labels"]["target_id"], "items-api-workload-vm2")
+        cloud_res = render.build_targets_from_inventory({
+            "hosts": [{
+                "host": "cloud-workload", "address": "100.64.0.10",
+                "path": "tailscale", "profiles": ["items-api"],
+            }],
+        })
+        self.assertEqual(cloud_res["items-api.json"][0]["labels"]["service"], "cloud-items-api")
         jobs = {rule["labels"]["job"] for rule in result["expected.rules.yml"]["groups"][0]["rules"]}
         self.assertIn("items-api", jobs)
         inventory["hosts"][0]["items_api_metrics_port"] = "8080"

@@ -77,42 +77,49 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
     def exec_pg(service: str, script: str) -> str:
         return run_cmd(base + ["exec", "-T", service, "sh", "-c", script])
 
-    # 1. Verify latest backup archive exists and passes pg_restore --list
+    # 1. Verify latest pg-backup archive exists and passes pg_restore --list
     latest = exec_pg("pg-backup", 'ls -1t /backups/*.dump | head -n 1')
     if not latest:
         raise RuntimeError("No .dump archive found in pg-backup /backups volume")
     exec_pg("pg-backup", f'pg_restore --list "{latest}" >/dev/null')
-    archive_bytes = int(exec_pg("pg-backup", f'wc -c < "{latest}" | tr -d " "'))
 
-    # 2. Record baseline row count & take safety pre-restore snapshot
-    rows_before = int(exec_pg(
-        "pg-backup",
-        'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM items;"',
-    ))
-    exec_pg(
-        "pg-backup",
-        'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -Fc -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /backups/pre_restore_safety.dump',
-    )
+    # 2. Pause items-api briefly around consistent snapshot + truncate + restore + parity count
+    # so continuous background traffic-gen writes cannot shift row counts mid-drill.
+    drill_dump = "/backups/pre_restore_safety.dump"
+    run_cmd(base + ["pause", "items-api"])
+    try:
+        rows_before = int(exec_pg(
+            "pg-backup",
+            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM items;"',
+        ))
+        exec_pg(
+            "pg-backup",
+            f'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -Fc -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f "{drill_dump}"',
+        )
+        exec_pg("pg-backup", f'pg_restore --list "{drill_dump}" >/dev/null')
+        archive_bytes = int(exec_pg("pg-backup", f'wc -c < "{drill_dump}" | tr -d " "'))
 
-    # 3. Simulate data loss (TRUNCATE items) and time pg_restore RTO
-    exec_pg(
-        "pg-backup",
-        'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "TRUNCATE items;"',
-    )
+        # 3. Simulate data loss (TRUNCATE items) and time pg_restore + unpause + /readyz RTO
+        exec_pg(
+            "pg-backup",
+            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "TRUNCATE items;"',
+        )
 
-    started = time.perf_counter()
-    exec_pg(
-        "pg-backup",
-        f'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists "{latest}"',
-    )
+        started = time.perf_counter()
+        exec_pg(
+            "pg-backup",
+            f'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists "{drill_dump}"',
+        )
+        rows_after = int(exec_pg(
+            "pg-backup",
+            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM items;"',
+        ))
+    finally:
+        run_cmd(base + ["unpause", "items-api"])
+
     with urllib.request.urlopen(readyz_url, timeout=5) as resp:
         ready_code = int(resp.status)
     rto = round(time.perf_counter() - started, 3)
-
-    rows_after = int(exec_pg(
-        "pg-backup",
-        'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM items;"',
-    ))
 
     return RestoreResult(
         timestamp_iso=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
