@@ -1,6 +1,6 @@
 {
   "uid": "moni-service",
-  "title": "Service — HTTP và podinfo",
+  "title": "Moni · Dịch vụ HTTP, SLO & PostgreSQL",
   "description": "Chọn host. Theo dõi probe HTTP qua Nginx, lưu lượng, tỷ lệ lỗi 5xx và độ trễ của podinfo. Thiếu dữ liệu hiện CHƯA XÁC ĐỊNH.",
   "tags": [
     "moni",
@@ -694,7 +694,7 @@
     },
     {
       "id": 9,
-      "title": "Thu thập · podinfo",
+      "title": "Thu thập · moni-app",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -771,7 +771,7 @@
     {
       "id": 101,
       "type": "row",
-      "title": "Ứng dụng podinfo",
+      "title": "Ứng dụng moni-app",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -1099,6 +1099,120 @@
           "legendFormat": "{{service}}",
           "instant": false,
           "range": true
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "type": "stat",
+      "title": "PostgreSQL DB Up (Primary / Replica)",
+      "description": "Trạng thái kết nối PostgreSQL từ moni-app và postgres-exporter.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moni-prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "noValue": "Chưa cấu hình"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "moni_app_db_up{host=\"$host\"} or pg_up{host=\"$host\"}",
+          "legendFormat": "{{host}}"
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "type": "timeseries",
+      "title": "PostgreSQL WAL Replication Lag (s)",
+      "description": "Độ trễ đồng bộ streaming replication từ VM2 Primary sang EC2 Replica.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moni-prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 16,
+        "x": 8,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 10
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "moni_app_pg_replication_lag_seconds{host=\"$host\"}",
+          "legendFormat": "{{host}} lag"
         }
       ]
     }

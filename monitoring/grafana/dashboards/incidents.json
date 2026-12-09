@@ -1,6 +1,6 @@
 {
   "uid": "moni-incidents",
-  "title": "Sự cố gốc và vùng ảnh hưởng",
+  "title": "Moni · Sự cố gốc & Vùng ảnh hưởng",
   "description": "Các sự cố Correlation Engine đã gom (gốc, 4 lớp vùng ảnh hưởng, trạng thái chốt), đọc thẳng từ PostgreSQL (DSH-12).",
   "tags": [
     "moni",
