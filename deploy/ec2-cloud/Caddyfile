@@ -1,10 +1,35 @@
-# Public HTTPS Reverse Proxy on EC2: exposes only the application port (:9898)
-# of the local items-api container and /ping for deadman (:9097).
+# Public HTTPS Reverse Proxy on EC2 (t4g.micro arm64): exposes only the application
+# port (:9898) of the local items-api container and POST /ping for deadman (:9097).
 # Never proxies metrics (:9797) or admin fault injection (:9999).
+{
+	servers {
+		timeouts {
+			read_header 5s
+			read_body   10s
+			write       15s
+			idle        30s
+		}
+	}
+}
+
 cloud.example.com {
-	@deadman path /ping
-	handle @deadman {
+	@deadman_post {
+		method POST
+		path /ping
+	}
+	handle @deadman_post {
+		request_body {
+			max_size 4KB
+		}
 		reverse_proxy 127.0.0.1:9097
+	}
+
+	@deadman_other_method {
+		not method POST
+		path /ping
+	}
+	handle @deadman_other_method {
+		respond "Method Not Allowed" 405
 	}
 
 	@app path /livez /readyz /api/* /app/*

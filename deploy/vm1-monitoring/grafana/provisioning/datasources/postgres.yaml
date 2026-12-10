@@ -6,13 +6,12 @@ datasources:
     type: grafana-postgresql-datasource
     access: proxy
     url: postgres:5432
-    user: ${POSTGRES_USER}
+    user: grafana_ro
     secureJsonData:
-      password: ${POSTGRES_PASSWORD}
+      password: ${GRAFANA_PG_PASSWORD}
     jsonData:
       database: ${POSTGRES_DB}
       sslmode: disable
       postgresVersion: 1600
       timescaledb: false
     editable: false
-

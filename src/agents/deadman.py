@@ -1,4 +1,4 @@
-"""Dead man's switch for the monitoring core (CLN-03).
+"""Dead man's switch for the monitoring core (CLN-03, SEC-04).
 
 Runs on EC2, outside VM1's failure domain. Alertmanager on VM1 POSTs its
 always-firing Watchdog to /ping every minute; when no ping arrives for
@@ -15,6 +15,7 @@ import time
 import urllib.parse
 import urllib.request
 
+MAX_BODY_BYTES = 4096
 SILENCE = float(os.environ.get("DEADMAN_SILENCE", "180"))
 TOKEN = open(os.environ["DEADMAN_TOKEN_FILE"], encoding="utf-8").read().strip()
 BOT = open(os.environ["TELEGRAM_BOT_TOKEN_FILE"], encoding="utf-8").read().strip()
@@ -73,12 +74,34 @@ def ping(now):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 10
+
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        # SEC-04: verify path and Bearer token BEFORE reading any request body,
+        # and bound body reads to MAX_BODY_BYTES (4 KiB) to prevent OOM DoS.
         if self.path != "/ping":
+            self.close_connection = True
             return self._reply(404)
         if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {TOKEN}"):
+            self.close_connection = True
             return self._reply(401)
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.close_connection = True
+            return self._reply(413)
+        raw_len = self.headers.get("Content-Length")
+        try:
+            length = int(raw_len) if raw_len is not None else 0
+        except ValueError:
+            self.close_connection = True
+            return self._reply(400)
+        if length < 0:
+            self.close_connection = True
+            return self._reply(400)
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True
+            return self._reply(413)
+        if length > 0:
+            self.rfile.read(length)
         message = ping(time.time())
         if message:
             telegram(message)
@@ -92,8 +115,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _reply(self, code, body=b""):
         self.send_response(code)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        return
 
 
 def watch():

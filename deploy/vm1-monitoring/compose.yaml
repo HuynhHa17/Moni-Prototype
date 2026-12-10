@@ -2,12 +2,12 @@ name: moni-monitoring
 
 services:
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
     restart: unless-stopped
     mem_limit: 1536m
     cpus: "1.5"
     ports:
-      - "${MONITORING_BIND_IP:-0.0.0.0}:${PROMETHEUS_PORT:-9090}:9090"
+      - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:${PROMETHEUS_PORT:-9090}:9090"
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -25,7 +25,7 @@ services:
       - prometheus-data:/prometheus
 
   blackbox:
-    image: prom/blackbox-exporter:v0.26.0
+    image: prom/blackbox-exporter:v0.26.0@sha256:92e05d5fe0df01d3980518dc42f07b778a8997048b57392ebc7f7391ebd7bb06
     restart: unless-stopped
     mem_limit: 128m
     cpus: "0.25"
@@ -37,7 +37,7 @@ services:
       - ./blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
 
   node-exporter:
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
     mem_limit: 128m
     cpus: "0.25"
@@ -49,14 +49,16 @@ services:
       - /:/host:ro,rslave
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     restart: unless-stopped
     mem_limit: 256m
     cpus: "0.5"
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-moni_history}"
       POSTGRES_USER: "${POSTGRES_USER:-moni}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD chưa đặt trong .env}"
+      GRAFANA_PG_PASSWORD: "${GRAFANA_PG_PASSWORD:?GRAFANA_PG_PASSWORD chưa đặt trong .env}"
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-moni} -d ${POSTGRES_DB:-moni_history}"]
       interval: 10s
@@ -64,9 +66,12 @@ services:
       retries: 5
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ../../src/engine/sql/schema_pg.sql:/docker-entrypoint-initdb.d/00-schema.sql:ro
+      - ./postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+      - ./postgres/init/01-roles.sql:/etc/moni-pg-init/01-roles.sql:ro
 
   grafana:
-    image: grafana/grafana:12.3.0
+    image: grafana/grafana:12.3.0@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8
     restart: unless-stopped
     mem_limit: 512m
     cpus: "0.75"
@@ -76,22 +81,21 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${MONITORING_BIND_IP:-0.0.0.0}:${GRAFANA_PORT:-3000}:3000"
+      - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:${GRAFANA_PORT:-3000}:3000"
     environment:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_SECURITY_ADMIN_USER: "${GF_SECURITY_ADMIN_USER:-admin}"
-      GF_SECURITY_ADMIN_PASSWORD: "${GF_SECURITY_ADMIN_PASSWORD:-CHANGE_ME_GRAFANA}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD chưa đặt trong .env}"
       POSTGRES_DB: "${POSTGRES_DB:-moni_history}"
-      POSTGRES_USER: "${POSTGRES_USER:-moni}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES}"
+      GRAFANA_PG_PASSWORD: "${GRAFANA_PG_PASSWORD:?GRAFANA_PG_PASSWORD chưa đặt trong .env}"
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
 
   alertmanager:
-    image: prom/alertmanager:v0.28.1
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
     restart: unless-stopped
     mem_limit: 128m
     cpus: "0.25"
@@ -132,17 +136,19 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      WEBHOOK_DSN: "postgresql://${POSTGRES_USER:-moni}:${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES}@postgres:5432/${POSTGRES_DB:-moni_history}"
+      WEBHOOK_DSN: "postgresql://${POSTGRES_USER:-moni}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD chưa đặt trong .env}@postgres:5432/${POSTGRES_DB:-moni_history}"
       WEBHOOK_DB: /data/history.db
       WEBHOOK_DAG: /etc/moni/dag.json
       PROMETHEUS_URL: http://prometheus:9090
       ALERTMANAGER_URL: http://alertmanager:9093
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      # SEC-05: read Telegram bot token from mounted read-only secret file (not env).
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       # Telemetry sources the watermark waits for: prometheus, plus oob with DC-01.
       ENGINE_SOURCES: ${ENGINE_SOURCES:-prometheus}
     volumes:
       - webhook-data:/data
+      - ./alertmanager/telegram_bot_token:/run/secrets/telegram_bot_token:ro
       - type: bind
         source: ../../.runtime
         target: /etc/moni
@@ -153,7 +159,7 @@ services:
   # User-perspective background traffic generator on VM1: calls Nginx on VM2
   # and Caddy HTTPS on EC2 so SLO & anomaly rules have continuous live baselines.
   traffic-gen:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
     restart: unless-stopped
     mem_limit: 48m
     cpus: "0.15"
@@ -185,7 +191,7 @@ services:
 
   # Optional AWS CloudWatch Control Plane exporter (CLD, --profile cloudwatch).
   cloudwatch-exporter:
-    image: prom/cloudwatch-exporter:v0.16.0
+    image: prom/cloudwatch-exporter:v0.16.0@sha256:71c2e988af061257ecec8dadf7ff1c98831bc82842e97a893b3eb7ede383b59f
     profiles: ["cloudwatch"]
     restart: unless-stopped
     mem_limit: 128m

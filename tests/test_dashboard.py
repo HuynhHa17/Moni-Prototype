@@ -436,7 +436,38 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         cls.run_sql(SCHEMA_PG.read_text(encoding="utf-8"))
         cls.run_sql(SEED.read_text(encoding="utf-8"))
         cls.run_sql(SEED.read_text(encoding="utf-8"))  # loading twice is harmless
+        # SEC-02: provision least-privilege grafana_ro (VM1) and app_rw/exporter/backup (VM2)
+        # on the real PostgreSQL 16 test database, and execute dashboard queries as grafana_ro.
+        from urllib.parse import urlparse, urlunparse
+        parsed = urlparse(cls.dsn)
+        db_name = (parsed.path or "/moni_test").lstrip("/") or "moni_test"
+        cls._run_init_script(
+            ROOT / "deploy/vm1-monitoring/postgres/init/01-roles.sql",
+            {"db_name": db_name, "gf_ro_pw": "ci_gf_ro_pw"},
+        )
+        cls._run_init_script(
+            ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql",
+            {"db_name": db_name, "app_pw": "ci_app_pw", "exp_pw": "ci_exp_pw", "bk_pw": "ci_bk_pw"},
+        )
+        cls.run_sql(
+            f"GRANT USAGE ON SCHEMA {cls.schema} TO grafana_ro;"
+            f" GRANT SELECT ON ALL TABLES IN SCHEMA {cls.schema} TO grafana_ro;",
+            search_path=False,
+        )
+        host_port = f"{parsed.hostname or 'localhost'}:{parsed.port or 5432}"
+        cls.ro_dsn = urlunparse((parsed.scheme, f"grafana_ro:ci_gf_ro_pw@{host_port}", parsed.path, "", "", ""))
+        cls.app_dsn = urlunparse((parsed.scheme, f"app_rw:ci_app_pw@{host_port}", parsed.path, "", "", ""))
+        cls.backup_dsn = urlunparse((parsed.scheme, f"backup:ci_bk_pw@{host_port}", parsed.path, "", "", ""))
         cls.dashboard = json.loads(INCIDENTS.read_text(encoding="utf-8"))
+
+    @classmethod
+    def _run_init_script(cls, script_path: Path, variables: dict[str, str]):
+        cmd = [cls.psql, cls.dsn, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", str(script_path)]
+        for k, v in variables.items():
+            cmd.extend(["-v", f"{k}={v}"])
+        done = subprocess.run(cmd, capture_output=True, env=dict(os.environ, PGCLIENTENCODING="UTF8"), timeout=60)
+        if done.returncode != 0:
+            raise AssertionError(done.stderr.decode("utf-8", "replace"))
 
     @classmethod
     def tearDownClass(cls):
@@ -444,12 +475,12 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             cls.run_sql(f"DROP SCHEMA IF EXISTS {cls.schema} CASCADE", search_path=False)
 
     @classmethod
-    def run_sql(cls, sql, search_path=True):
+    def run_sql(cls, sql, search_path=True, dsn=None):
         env = dict(os.environ, PGCLIENTENCODING="UTF8")
         if search_path:
             env["PGOPTIONS"] = f"-c search_path={cls.schema}"
         done = subprocess.run(
-            [cls.psql, cls.dsn, "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1"],
+            [cls.psql, dsn or cls.dsn, "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1"],
             input=sql.encode("utf-8"), capture_output=True, env=env, timeout=60)
         if done.returncode != 0:
             raise AssertionError(done.stderr.decode("utf-8", "replace") + "\n--- SQL:\n" + sql)
@@ -457,13 +488,33 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
 
     def query(self, title, incident="900001"):
         sql = dict(sql_targets(self.dashboard))[title]
-        return self.run_sql(expand_macros(sql, incident))
+        return self.run_sql(expand_macros(sql, incident), dsn=self.ro_dsn)
 
     def test_every_query_runs(self):
         for title, sql in sql_targets(self.dashboard):
             with self.subTest(panel=title):
-                self.run_sql(expand_macros(sql))
-                self.run_sql(expand_macros(sql, incident=""))  # no incident chosen yet
+                self.run_sql(expand_macros(sql), dsn=self.ro_dsn)
+                self.run_sql(expand_macros(sql, incident=""), dsn=self.ro_dsn)  # no incident chosen yet
+
+    def test_sec02_least_privilege_roles_forbid_copy_program_and_writes(self):
+        # app_rw can CRUD public.items, but COPY ... TO PROGRAM is strictly denied (no RCE)
+        self.run_sql("INSERT INTO public.items (name) VALUES ('sec02-probe');", search_path=False, dsn=self.app_dsn)
+        with self.assertRaises(AssertionError) as copy_err:
+            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.app_dsn)
+        self.assertRegex(str(copy_err.exception).lower(), r"permission denied|must be superuser")
+
+        # backup can SELECT public.items and sequence, but cannot INSERT/TRUNCATE or COPY PROGRAM
+        cnt = self.run_sql("SELECT count(*) FROM public.items;", search_path=False, dsn=self.backup_dsn)
+        self.assertGreaterEqual(int(cnt[0][0]), 1)
+        with self.assertRaises(AssertionError):
+            self.run_sql("DELETE FROM public.items;", search_path=False, dsn=self.backup_dsn)
+
+        # grafana_ro can SELECT incidents, but cannot mutate or run COPY PROGRAM
+        with self.assertRaises(AssertionError):
+            self.run_sql("DELETE FROM incidents;", dsn=self.ro_dsn)
+        with self.assertRaises(AssertionError) as gf_copy_err:
+            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", dsn=self.ro_dsn)
+        self.assertRegex(str(gf_copy_err.exception).lower(), r"permission denied|must be superuser|read-only")
 
     def test_seed_refuses_a_database_with_real_incidents_and_unseed_keeps_them(self):
         """DSH-12b on its own schema: one real incident (id 1) next to the seed."""

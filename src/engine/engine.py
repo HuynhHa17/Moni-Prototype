@@ -255,10 +255,18 @@ class Engine:
         elif dag_path:
             log.warning("không thấy WEBHOOK_DAG=%s: mỗi cảnh báo thành một sự cố riêng", dag_path)
 
-        token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        token = ""
         token_file = os.environ.get("TELEGRAM_BOT_TOKEN_FILE", "")
         if token_file and pathlib.Path(token_file).exists():
             token = pathlib.Path(token_file).read_text(encoding="utf-8").strip()
+        elif os.environ.get("TELEGRAM_BOT_TOKEN", ""):
+            log.warning(
+                "SEC-05: TELEGRAM_BOT_TOKEN truyền qua biến môi trường sẽ bị xoá ở bản sau "
+                "(lộ qua docker inspect); hãy chuyển sang TELEGRAM_BOT_TOKEN_FILE"
+            )
+            token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        if token.startswith("000000000:"):
+            token = ""
         chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
         if token and chat_id:
             client = TelegramClient(token, os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org"))

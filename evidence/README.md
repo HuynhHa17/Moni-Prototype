@@ -3,6 +3,7 @@
 Thư mục này lưu trữ các kết quả đo đạc thực nghiệm phục vụ nghiệm thu đề tài `N4.7`:
 - Ảnh chụp thẻ cảnh báo Telegram và đồ thị Grafana từ đợt **Smoke Test** & **Demo** (đã che tên nhóm chat cá nhân).
 - Bảng CSV & tổng kết từ đợt đo **`--mode live` (`N = 20`)**, trích xuất **Baseline 24–72 giờ** và diễn tập **`pg_restore` RTO**.
+- Thư mục con **`evidence/security/`**: lưu bằng chứng kiểm chứng bảo mật (`ss -tlnp` trên 3 máy xác nhận không lộ `0.0.0.0`, Security Group & `IMDSv2 HttpTokens: required` trên EC2 đã che Account ID).
 
 ## Quy tắc an toàn thông tin bắt buộc trước khi commit (được CI quét tự động)
 
