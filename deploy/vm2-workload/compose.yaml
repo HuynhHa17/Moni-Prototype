@@ -44,22 +44,13 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     cpus: "0.5"
-    entrypoint: ["/bin/sh", "/usr/local/bin/moni-pg-entrypoint.sh"]
-    command:
-      - postgres
-      - -c
-      - hba_file=/run/moni-pg/pg_hba.conf
-      - -c
-      - password_encryption=scram-sha-256
     ports:
       - "${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432:5432"
     environment:
       POSTGRES_DB: "${WORKLOAD_PG_DB:-shop_db}"
       POSTGRES_USER: "${WORKLOAD_PG_USER:-shop_admin}"
       POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:?WORKLOAD_PG_PASSWORD chưa đặt trong .env}"
-      CLOUD_TAILSCALE_IP: "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}"
-      WORKLOAD_PG_CATALOG_PASSWORD: "${WORKLOAD_PG_CATALOG_PASSWORD:?WORKLOAD_PG_CATALOG_PASSWORD chưa đặt trong .env}"
-      WORKLOAD_PG_ORDER_PASSWORD: "${WORKLOAD_PG_ORDER_PASSWORD:?WORKLOAD_PG_ORDER_PASSWORD chưa đặt trong .env}"
+      WORKLOAD_PG_SHOP_PASSWORD: "${WORKLOAD_PG_SHOP_PASSWORD:?WORKLOAD_PG_SHOP_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_EXPORTER_PASSWORD: "${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_BACKUP_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
@@ -71,7 +62,6 @@ services:
     volumes:
       - workload-pg-data:/var/lib/postgresql/data
       - workload-pg-backups:/backups:ro
-      - ./postgres/entrypoint-wrap.sh:/usr/local/bin/moni-pg-entrypoint.sh:ro
       - ./postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
       - ./postgres/init/01-roles.sql:/etc/moni-pg-init/01-roles.sql:ro
 

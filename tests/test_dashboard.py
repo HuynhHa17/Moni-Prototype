@@ -463,8 +463,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql",
             {
                 "db_name": db_name,
-                "catalog_pw": "ci_cat_pw",
-                "order_pw": "ci_ord_pw",
+                "shop_pw": "ci_shop_pw",
                 "exp_pw": "ci_exp_pw",
                 "bk_pw": "ci_bk_pw",
             },
@@ -476,8 +475,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         )
         host_port = f"{parsed.hostname or 'localhost'}:{parsed.port or 5432}"
         cls.ro_dsn = urlunparse((parsed.scheme, f"grafana_ro:ci_gf_ro_pw@{host_port}", parsed.path, "", "", ""))
-        cls.catalog_dsn = urlunparse((parsed.scheme, f"catalog_app:ci_cat_pw@{host_port}", parsed.path, "", "", ""))
-        cls.order_dsn = urlunparse((parsed.scheme, f"order_app:ci_ord_pw@{host_port}", parsed.path, "", "", ""))
+        cls.shop_dsn = urlunparse((parsed.scheme, f"shop_app:ci_shop_pw@{host_port}", parsed.path, "", "", ""))
         cls.backup_dsn = urlunparse((parsed.scheme, f"backup:ci_bk_pw@{host_port}", parsed.path, "", "", ""))
         cls.dashboard = json.loads(INCIDENTS.read_text(encoding="utf-8"))
 
@@ -518,25 +516,24 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
                 self.run_sql(expand_macros(sql, incident=""), dsn=self.ro_dsn)  # no incident chosen yet
 
     def test_sec02_least_privilege_roles_forbid_copy_program_and_writes(self):
-        # catalog_app can read/update seeded products/stock, but cannot touch orders or run COPY PROGRAM
-        seeded = self.run_sql("SELECT count(*) FROM public.products;", search_path=False, dsn=self.catalog_dsn)
+        # shop_app can CRUD products, stock and orders, but cannot run COPY PROGRAM or CREATE in public
+        seeded = self.run_sql("SELECT count(*) FROM public.products;", search_path=False, dsn=self.shop_dsn)
         self.assertEqual(int(seeded[0][0]), 50)
-        self.run_sql("UPDATE public.stock SET available = 119 WHERE product_id = 1;", search_path=False, dsn=self.catalog_dsn)
-        with self.assertRaises(AssertionError):
-            self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.catalog_dsn)
-        with self.assertRaises(AssertionError) as copy_err:
-            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.catalog_dsn)
-        self.assertRegex(str(copy_err.exception).lower(), r"permission denied|must be superuser")
-
-        # order_app can CRUD public.orders and SELECT public.products, but cannot mutate stock/products
+        self.run_sql("UPDATE public.products SET price_cents = price_cents WHERE id = 1;", search_path=False, dsn=self.shop_dsn)
+        self.run_sql("UPDATE public.stock SET available = 119 WHERE product_id = 1;", search_path=False, dsn=self.shop_dsn)
         self.run_sql(
             "INSERT INTO public.orders (product_id, qty, amount_cents, payment_tx, status)"
             " VALUES (1, 1, 8600, 'tx-ci', 'paid');",
             search_path=False,
-            dsn=self.order_dsn,
+            dsn=self.shop_dsn,
         )
-        with self.assertRaises(AssertionError):
-            self.run_sql("UPDATE public.stock SET available = 0 WHERE product_id = 1;", search_path=False, dsn=self.order_dsn)
+        self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.shop_dsn)
+        with self.assertRaises(AssertionError) as copy_err:
+            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.shop_dsn)
+        self.assertRegex(str(copy_err.exception).lower(), r"permission denied|must be superuser")
+        with self.assertRaises(AssertionError) as create_err:
+            self.run_sql("CREATE TABLE public.shop_app_probe (id int);", search_path=False, dsn=self.shop_dsn)
+        self.assertIn("permission denied", str(create_err.exception).lower())
 
         # backup can SELECT all public tables, but cannot DELETE or COPY PROGRAM
         cnt = self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.backup_dsn)

@@ -82,11 +82,10 @@ hosts:
     rack: cloud
     team: app
     path: tailscale
-    profiles: [node, http, shop-api, icmp, vpn-tcp, node-public]
+    profiles: [node, http, shop-api, icmp, vpn-tcp]
     node_port: 9100
     vpn_tcp_port: 9100
     vpn_node: vpn-tunnel
-    public_node_metrics_url: https://cloud.example.com/metrics/node
     shop_services:
       - service: catalog-api
         role: catalog

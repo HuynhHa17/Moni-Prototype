@@ -62,35 +62,22 @@ SELECT idx, 120
 FROM generate_series(1, 50) AS idx
 ON CONFLICT (product_id) DO NOTHING;
 
--- 1. Catalog service role (catalog_app): CRUD on products/stock (+ legacy items), max 4 conns, 5s timeout
+-- 1. Shop application role (shop_app): CRUD on shop tables, max 8 conns, 5s timeout.
+--    Used by both catalog-api and order-api on EC2; never a superuser.
 SELECT format(
-  'CREATE ROLE catalog_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 4',
-  :'catalog_pw'
+  'CREATE ROLE shop_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 8',
+  :'shop_pw'
 )
-WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'catalog_app')\gexec
+WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'shop_app')\gexec
 
 SELECT format(
-  'ALTER ROLE catalog_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 4',
-  :'catalog_pw'
+  'ALTER ROLE shop_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 8',
+  :'shop_pw'
 )\gexec
 
-ALTER ROLE catalog_app SET statement_timeout = '5s';
+ALTER ROLE shop_app SET statement_timeout = '5s';
 
--- 2. Order service role (order_app): CRUD on orders, SELECT only on products, max 4 conns, 5s timeout
-SELECT format(
-  'CREATE ROLE order_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 4',
-  :'order_pw'
-)
-WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'order_app')\gexec
-
-SELECT format(
-  'ALTER ROLE order_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 4',
-  :'order_pw'
-)\gexec
-
-ALTER ROLE order_app SET statement_timeout = '5s';
-
--- 3. Metrics exporter role (exporter) — pg_monitor only, max 2 conns
+-- 2. Metrics exporter role (exporter) — pg_monitor only, max 2 conns
 SELECT format(
   'CREATE ROLE exporter NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT LOGIN PASSWORD %L CONNECTION LIMIT 2',
   :'exp_pw'
@@ -104,7 +91,7 @@ SELECT format(
 
 GRANT pg_monitor TO exporter;
 
--- 4. Logical backup role (backup) — read-only SELECT on tables & sequences, max 1 conn
+-- 3. Logical backup role (backup) — read-only SELECT on tables & sequences, max 1 conn
 SELECT format(
   'CREATE ROLE backup NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 1',
   :'bk_pw'
@@ -120,16 +107,12 @@ ALTER ROLE backup SET default_transaction_read_only = on;
 
 -- Revoke accidental public schema CREATE and apply strict table-level privileges
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-SELECT format('GRANT CONNECT ON DATABASE %I TO catalog_app, order_app, exporter, backup', :'db_name')\gexec
-GRANT USAGE ON SCHEMA public TO catalog_app, order_app, backup;
+SELECT format('GRANT CONNECT ON DATABASE %I TO shop_app, exporter, backup', :'db_name')\gexec
+GRANT USAGE ON SCHEMA public TO shop_app, backup;
 
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM catalog_app, order_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.products, public.stock, public.items TO catalog_app;
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.items_id_seq TO catalog_app;
-
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.orders TO order_app;
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE public.orders_id_seq TO order_app;
-GRANT SELECT ON TABLE public.products TO order_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM shop_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.products, public.stock, public.orders, public.items TO shop_app;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO shop_app;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO backup;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO backup;

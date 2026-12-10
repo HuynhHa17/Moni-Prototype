@@ -77,6 +77,7 @@ run_backup() {
     retained=$(ls -1 "$BACKUP_DIR"/${PGDATABASE}_*.dump 2>/dev/null | wc -l | tr -d ' ')
     write_metrics 0 0 "$retained" "$now_epoch"
     echo "[pg-backup] ERROR pg_dump failed at $stamp" >&2
+    return 1
   fi
 }
 
@@ -90,11 +91,9 @@ while [ "$STOP" -eq 0 ] && [ "$attempt" -lt 15 ]; do
   sleep 2
 done
 
+# A failed pg_dump is retried after BACKUP_RETRY_SECONDS (default 5 min), not a full interval.
 while [ "$STOP" -eq 0 ]; do
-  run_backup
+  if run_backup; then wait_s="$INTERVAL_SECONDS"; else wait_s="${BACKUP_RETRY_SECONDS:-300}"; fi
   elapsed=0
-  while [ "$STOP" -eq 0 ] && [ "$elapsed" -lt "$INTERVAL_SECONDS" ]; do
-    sleep 5
-    elapsed=$((elapsed + 5))
-  done
+  while [ "$STOP" -eq 0 ] && [ "$elapsed" -lt "$wait_s" ]; do sleep 5; elapsed=$((elapsed + 5)); done
 done

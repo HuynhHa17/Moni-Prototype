@@ -58,7 +58,7 @@ class ScenarioSpec:
 SCENARIOS: dict[str, ScenarioSpec] = {
     "vpn_tunnel_cut": ScenarioSpec(
         name="vpn_tunnel_cut",
-        driver="demo.sh vpn-cut (tailscale down on EC2; payment-mock & ec2-node-public stay UP)",
+        driver="demo.sh vpn-cut (tailscale down on EC2; payment-mock public probe stays UP)",
         theoretical_limit_s=75.0,
         expected_roots=("vpn-tunnel",),
         expected_impacted=("catalog-api", "order-api"),

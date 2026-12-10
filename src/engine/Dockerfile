@@ -5,7 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WEBHOOK_PORT=8080 \
     WEBHOOK_DB=/data/history.db
 
-RUN useradd --system --uid 10001 --no-create-home webhook \
+RUN groupadd --system --gid 10001 webhook \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home webhook \
     && mkdir /data \
     && chown webhook:webhook /data
 

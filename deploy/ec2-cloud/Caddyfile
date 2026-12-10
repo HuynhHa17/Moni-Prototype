@@ -1,13 +1,12 @@
-# Public HTTPS Reverse Proxy on EC2 (t4g.micro arm64) — INF-02, MON-01, SEC-04:
+# Public HTTPS Reverse Proxy on EC2 (t4g.micro arm64) — INF-02, SEC-04:
 # - Routes public Shoe Shop APIs only: /api/products* -> catalog-api :9891,
 #   /api/orders* -> order-api :9892 (request bodies capped at 16KB).
 #   /api/stock/* and /api/pay* stay internal: order-api reaches catalog and
 #   payment over the Docker network (CATALOG_URL, PAYMENT_URL); payment health
 #   is still probed publicly via /payment/readyz.
 # - Exposes per-role health probes (/{role}/readyz, /{role}/livez) for public Blackbox checks.
-# - Exposes /metrics/node protected by bcrypt Basic Auth -> local node-exporter :9100 (MON-01).
 # - Exposes POST /ping (max_size 16KB) -> deadman :9097 (SEC-04).
-# - Never proxies service metrics (:9791-9793) or admin fault injection (:9991-9993).
+# - Never proxies node-exporter (:9100), service metrics (:9791-9793) or admin fault injection (:9991-9993).
 {
 	servers {
 		timeouts {
@@ -37,19 +36,6 @@ cloud.example.com {
 	}
 	handle @deadman_other_method {
 		respond "Method Not Allowed" 405
-	}
-
-	# MON-01: non-VPN public HTTPS node-exporter path guarded by bcrypt basic_auth
-	@node_metrics {
-		method GET HEAD
-		path /metrics/node
-	}
-	handle @node_metrics {
-		basic_auth {
-			{$CADDY_METRICS_USER:moni_prom} {$CADDY_METRICS_BCRYPT_HASH}
-		}
-		rewrite * /metrics
-		reverse_proxy 127.0.0.1:9100
 	}
 
 	# INF-02: per-role Blackbox probes (path=public)

@@ -339,7 +339,7 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertIn("postgres.json", targets)
         self.assertIn("shop-api.json", targets)
         self.assertIn("vpn-tunnel.json", targets)
-        self.assertIn("ec2-node-public.json", targets)
+        self.assertNotIn("ec2-node-public.json", targets)
         nodes = nodes_by_id(dag)
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
