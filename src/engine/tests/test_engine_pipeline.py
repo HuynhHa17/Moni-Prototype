@@ -1897,3 +1897,177 @@ class UnmappedServiceLabelTests(unittest.TestCase):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()
+
+
+def shop_backup_topology():
+    """shop_hybrid_topology plus the pg-backup job of VM2 (inventory.example.yml)."""
+    return dagmod.load_topology({"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres"]},
+        {"id": "pg-backup", "kind": "service", "depends_on": ["workload-vm2", "workload-db"]},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "payment-mock", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "catalog-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db"]},
+        {"id": "order-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db", "catalog-api", "payment-mock"]},
+    ]})
+
+
+def slo(name, fingerprint, starts, service):
+    return alert(name, fingerprint, starts, severity="critical", host="cloud-workload",
+                 service=service, moni_state="anomaly")
+
+
+def shop_http_down(service, fingerprint, starts):
+    return alert("ServiceHttpDown", fingerprint, starts, severity="critical",
+                 host="cloud-workload", service=service, job="http", moni_state="down")
+
+
+def pg_down(starts):
+    return alert("WorkloadDatabaseDown", "fp-pg-down", starts, severity="critical",
+                 host="workload-vm2", service="postgres", job="postgres", moni_state="down")
+
+
+def pg_container_down(starts):
+    return alert("ContainerDown", "fp-pg-ctr", starts, severity="critical", host="workload-vm2",
+                 container_label_com_docker_compose_project="moni-workload",
+                 container_label_com_docker_compose_service="postgres", moni_state="down")
+
+
+def backup_stale(starts):
+    return alert("BackupStale", "fp-backup-stale", starts, severity="warning",
+                 host="workload-vm2", service="pg-backup", job="node", moni_state="anomaly")
+
+
+class EpisodeOwnershipTests(unittest.TestCase):
+    """ENG-05/06 + F1 (lab 11/12, incidents #27/#32/#33): each firing episode belongs to
+    exactly one open incident, and re-rooting an unlocked incident never announces a
+    replacement."""
+
+    def assert_one_open_owner(self, rig, step):
+        """T3: no episode is linked to more than one open incident."""
+        conn = store.connect(rig.db)
+        try:
+            rows = conn.execute(
+                "SELECT ie.episode_id, COUNT(*) FROM incident_episodes ie"
+                " JOIN incidents i ON i.id = ie.incident_id"
+                " WHERE i.status = 'open' GROUP BY ie.episode_id HAVING COUNT(*) > 1").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(rows, [], f"{step}: episode thuộc >1 sự cố đang mở")
+
+    def episode_id(self, rig, fingerprint, starts):
+        conn = store.connect(rig.db)
+        try:
+            row = conn.execute("SELECT id FROM episodes WHERE fingerprint = ? AND starts_at = ?",
+                               (fingerprint, starts)).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row, f"episode {fingerprint}@{starts}")
+        return row[0]
+
+    def owners(self, rig, episode_id):
+        return sorted(i["root_cause"] for i in rig.incidents()
+                      if i["status"] == "open" and episode_id in dict(rig.links(i["id"])))
+
+    def assert_no_replacement_notice(self, rig):
+        texts = [call[2] for call in rig.tg.calls if len(call) > 2 and isinstance(call[2], str)]
+        self.assertFalse([t for t in texts if "được thay thế" in t], "không gửi thông báo 'thay thế'")
+
+    def open_slo_cards(self, rig, step):
+        """SLO Fast+Slow burn at catalog and order (t=0); Fast resolves at t=600, Slow keeps firing."""
+        fast_cat = slo("ServiceSloFastBurn", "fp-cat-fast", at(0), "catalog-api")
+        fast_ord = slo("ServiceSloFastBurn", "fp-ord-fast", at(0), "order-api")
+        rig.send(fast_cat, slo("ServiceSloSlowBurn", "fp-cat-slow", at(0), "catalog-api"),
+                 fast_ord, slo("ServiceSloSlowBurn", "fp-ord-slow", at(0), "order-api"))
+        step(rig, "SLO burn t=0")
+        self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
+                         ["anomaly:catalog-api"])
+        rig.clock.advance(570)
+        rig.send(resolved(fast_cat, at(600)), resolved(fast_ord, at(600)))
+        step(rig, "FastBurn resolved t=600")
+
+    def test_t1_db_down_during_old_slo_burn_takes_only_new_episodes(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        self.open_slo_cards(rig, self.assert_one_open_owner)
+        old_card = next(i for i in rig.incidents() if i["status"] == "open")
+
+        rig.clock.advance(960)  # t=1560: +26 min
+        rig.send(shop_http_down("order-api", "fp-ord-http", at(1560)),
+                 shop_http_down("catalog-api", "fp-cat-http", at(1560)),
+                 pg_down(at(1560)), pg_container_down(at(1560)),
+                 slo("ServiceSloFastBurn", "fp-cat-fast", at(1565), "catalog-api"),
+                 slo("ServiceSloFastBurn", "fp-ord-fast", at(1580), "order-api"))
+        self.assert_one_open_owner(rig, "DB down t=1560")
+        rig.clock.advance(30)
+        rig.engine.tick()
+        self.assert_one_open_owner(rig, "tick t=1590")
+
+        down = [i for i in rig.incidents() if i["status"] == "open" and i["root_cause"] == "workload-db"]
+        self.assertEqual(len(down), 1, "1 sự cố gốc workload-db")
+        db_links = dict(rig.links(down[0]["id"]))
+        for fp, starts in (("fp-cat-fast", at(1565)), ("fp-ord-fast", at(1580))):
+            eid = self.episode_id(rig, fp, starts)
+            self.assertEqual(db_links.get(eid), "symptom", f"FastBurn mới {fp} là triệu chứng của DB")
+            self.assertEqual(self.owners(rig, eid), ["workload-db"])
+        for fp in ("fp-cat-slow", "fp-ord-slow"):
+            eid = self.episode_id(rig, fp, at(0))
+            self.assertEqual(self.owners(rig, eid), ["anomaly:catalog-api"],
+                             f"SlowBurn cũ {fp} ở lại thẻ anomaly cũ")
+        self.assertEqual(rig.incident(old_card["id"])["status"], "open")
+        self.assert_no_replacement_notice(rig)
+
+    def test_t2_unlocked_rerooting_order_catalog_db_is_one_incident_without_notice(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        self.open_slo_cards(rig, self.assert_one_open_owner)
+        rig.clock.advance(960)
+        rig.send(shop_http_down("order-api", "fp-ord-http", at(1560)))
+        self.assert_one_open_owner(rig, "order HTTP down")
+        rig.clock.advance(5)
+        rig.send(shop_http_down("catalog-api", "fp-cat-http", at(1565)))
+        self.assert_one_open_owner(rig, "catalog HTTP down")
+        rig.clock.advance(5)
+        rig.send(pg_down(at(1570)))
+        self.assert_one_open_owner(rig, "DB down")
+        rig.clock.advance(30)
+        rig.engine.tick()
+        self.assert_one_open_owner(rig, "tick")
+
+        down = [i for i in rig.incidents()
+                if not i["root_cause"].startswith("anomaly:") and i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in down], ["workload-db"])
+        self.assertEqual(len([i for i in rig.incidents()
+                              if not i["root_cause"].startswith("anomaly:")]), 1,
+                         "dời gốc tại chỗ, không mở sự cố thứ hai")
+        self.assert_no_replacement_notice(rig)
+
+    def test_t2b_rerooting_without_anomaly_cards_sends_no_replacement(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(shop_http_down("order-api", "fp-ord-http", at(0)))
+        self.assert_one_open_owner(rig, "order")
+        rig.clock.advance(5)
+        rig.send(shop_http_down("catalog-api", "fp-cat-http", at(5)))
+        self.assert_one_open_owner(rig, "catalog")
+        rig.clock.advance(5)
+        rig.send(pg_down(at(10)))
+        self.assert_one_open_owner(rig, "db")
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["workload-db"])
+        self.assert_no_replacement_notice(rig)
+
+    def test_t4_backup_stale_during_db_down_is_symptom_of_db_incident(self):
+        rig = Rig(self, dag=shop_backup_topology())
+        rig.send(pg_down(at(0)))
+        rig.clock.advance(360)
+        rig.send(backup_stale(at(360)))
+        self.assert_one_open_owner(rig, "BackupStale")
+        open_incs = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in open_incs], ["workload-db"])
+        eid = self.episode_id(rig, "fp-backup-stale", at(360))
+        self.assertEqual(dict(rig.links(open_incs[0]["id"])).get(eid), "symptom")
+
+    def test_t5_backup_stale_alone_opens_anomaly_card_at_pg_backup(self):
+        rig = Rig(self, dag=shop_backup_topology())
+        rig.send(backup_stale(at(0)))
+        self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
+                         ["anomaly:pg-backup"])
+        self.assertIn("pg-backup", rig.tg.of("send")[0][2])
