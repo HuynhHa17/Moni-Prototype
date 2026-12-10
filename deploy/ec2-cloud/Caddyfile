@@ -1,6 +1,9 @@
 # Public HTTPS Reverse Proxy on EC2 (t4g.micro arm64) — INF-02, MON-01, SEC-04:
-# - Routes Shoe Shop APIs (/api/products*, /api/stock* -> catalog-api :9891;
-#   /api/orders* -> order-api :9892; /api/pay* -> payment-mock :9893).
+# - Routes public Shoe Shop APIs only: /api/products* -> catalog-api :9891,
+#   /api/orders* -> order-api :9892 (request bodies capped at 16KB).
+#   /api/stock/* and /api/pay* stay internal: order-api reaches catalog and
+#   payment over the Docker network (CATALOG_URL, PAYMENT_URL); payment health
+#   is still probed publicly via /payment/readyz.
 # - Exposes per-role health probes (/{role}/readyz, /{role}/livez) for public Blackbox checks.
 # - Exposes /metrics/node protected by bcrypt Basic Auth -> local node-exporter :9100 (MON-01).
 # - Exposes POST /ping (max_size 16KB) -> deadman :9097 (SEC-04).
@@ -76,19 +79,26 @@ cloud.example.com {
 	}
 
 	# INF-02: Shoe Shop public API routes
-	@catalog_api path /api/products /api/products/* /api/stock/*
+	@catalog_api path /api/products /api/products/*
 	handle @catalog_api {
+		request_body {
+			max_size 16KB
+		}
 		reverse_proxy 127.0.0.1:9891
 	}
 
 	@order_api path /api/orders /api/orders/*
 	handle @order_api {
+		request_body {
+			max_size 16KB
+		}
 		reverse_proxy 127.0.0.1:9892
 	}
 
-	@payment_api path /api/pay /api/pay/*
-	handle @payment_api {
-		reverse_proxy 127.0.0.1:9893
+	# Internal-only APIs (stock reserve, payment): never proxied publicly.
+	@internal_api path /api/*
+	handle @internal_api {
+		respond "Not Found" 404
 	}
 
 	handle {

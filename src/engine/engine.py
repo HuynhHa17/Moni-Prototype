@@ -76,6 +76,12 @@ RECOVERY_GRACE = 30.0
 # ENG-01: maximum time gap (seconds) within which a child anomaly starting after
 # an ancestor's open anomaly on the DAG is folded as a symptom into the ancestor's card.
 ANOMALY_CHAIN_WINDOW = 180.0
+# ENG-01: tolerated skew (seconds) for a child anomaly that crosses its threshold
+# slightly *before* its ancestor (same `for:`, ~2 evaluation intervals of 15 s).
+# Within -ANOMALY_CHAIN_SKEW <= dt <= 0 the child is still folded; if the child
+# already opened its own (not yet root-locked) card, that card is relocated to
+# the ancestor's root in place, so the result stays one card.
+ANOMALY_CHAIN_SKEW = 30.0
 # ENG-09: a UPS that runs out of battery stops matching UpsOnBattery at once,
 # while UpsOutputLost needs its own `for: 30s` (+ one evaluation, + the resolve
 # riding Alertmanager's group_interval). Inside that gap the root has no firing
@@ -213,7 +219,8 @@ class Engine:
                  watermarks=None,
                  metrics=None, recovery_grace=RECOVERY_GRACE,
                  active_sources=None, buffering_hold=BUFFERING_HOLD,
-                 anomaly_chain_window=ANOMALY_CHAIN_WINDOW):
+                 anomaly_chain_window=ANOMALY_CHAIN_WINDOW,
+                 anomaly_chain_skew=ANOMALY_CHAIN_SKEW):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
@@ -227,6 +234,7 @@ class Engine:
         self.recovery_grace = float(recovery_grace)
         self.buffering_hold = float(buffering_hold)
         self.anomaly_chain_window = float(anomaly_chain_window)
+        self.anomaly_chain_skew = float(anomaly_chain_skew)
         # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
         # topology that nothing scrapes yet (oob without SNMP/Redfish targets)
         # never reports, so a watermark waiting for it could only end
@@ -748,7 +756,8 @@ class Engine:
 
         # ENG-01: among anomalies not absorbed by a DOWN root, fold a child anomaly
         # as a symptom into an ancestor's open anomaly on the DAG when the ancestor
-        # started before the child within self.anomaly_chain_window (default 180 s).
+        # started before the child within self.anomaly_chain_window (default 180 s),
+        # or after it by at most self.anomaly_chain_skew (default 30 s).
         anomaly_parent: dict[str, str] = {}
         rem_anomalies = {n: eps for n, eps in anomalies.items() if n not in anomaly_home}
         anom_t0 = {
@@ -765,10 +774,18 @@ class Engine:
                     continue
                 t_anc = anom_t0[anc]
                 dt = t_child - t_anc
-                if (0.0 < dt <= self.anomaly_chain_window) or (
-                    dt == 0.0 and (ANOMALY_PREFIX + node) not in by_root
-                ):
+                if 0.0 < dt <= self.anomaly_chain_window:
                     candidates.append((t_anc, anc))
+                elif -self.anomaly_chain_skew <= dt <= 0.0:
+                    # Child fired first (or together). Fold only if it has no card
+                    # yet, or its card can be relocated to the ancestor in place
+                    # (not root-locked, and the ancestor has no card of its own).
+                    child_inc = by_root.get(ANOMALY_PREFIX + node)
+                    if child_inc is None or (
+                        child_inc["root_locked_at"] is None
+                        and (ANOMALY_PREFIX + anc) not in by_root
+                    ):
+                        candidates.append((t_anc, anc))
             if candidates:
                 _, best_anc = min(candidates)
                 anomaly_parent[node] = anomaly_parent.get(best_anc, best_anc)
@@ -864,6 +881,22 @@ class Engine:
             ]
             t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps))
             inc = by_root.get(root)
+            relocated_from = None
+            if inc is None:
+                # ENG-01 skew: a chained child that fired first already has a card;
+                # move that card to this root instead of opening a second one.
+                for child in sorted(c for c, p in anomaly_parent.items() if p == node):
+                    cand = by_root.get(ANOMALY_PREFIX + child)
+                    if (cand is None or cand["id"] in claimed
+                            or cand["root_locked_at"] is not None):
+                        continue
+                    if store.relocate_root(conn, cand["id"], root, t0, stamp):
+                        log.info("sự cố #%s: dời gốc anomaly %s -> %s (con sớm hơn cha)",
+                                 cand["id"], cand["root_cause"], root)
+                        relocated_from = cand["root_cause"]
+                        self._clocks.pop(cand["id"], None)
+                        inc = cand
+                        break
             if inc is None:
                 inc_id = store.open_incident(conn, root, self.dag.version, t0, stamp)
                 created.add(inc_id)
@@ -871,6 +904,7 @@ class Engine:
                 inc_id = inc["id"]
             view = build(inc_id, root, None, eps, chained_symptoms, {}, t0)
             view.created = inc_id in created
+            view.relocated_from = relocated_from
 
         for ep in standalone:
             root = f"alert:{ep['fingerprint']}"

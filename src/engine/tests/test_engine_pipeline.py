@@ -1770,6 +1770,51 @@ class AnomalyParentChildChainTests(unittest.TestCase):
         self.assertEqual(open_roots, ["anomaly:catalog-api", "anomaly:order-api"])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
+    def test_order_burn_15s_before_payment_burn_relocates_into_one_payment_card(self):
+        # payment-fault: both rules use `for: 2m`; order may cross one evaluation
+        # (15 s) earlier and already have its own card when payment lands.
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(alert("ServiceSloFastBurn", "fp-ord-early", at(0),
+                       service="order-api", severity="critical", moni_state="anomaly"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
+                         ["anomaly:order-api"])
+        rig.clock.advance(15)
+        rig.send(alert("ServiceSloFastBurn", "fp-pay-late", at(15),
+                       service="payment-mock", severity="critical", moni_state="anomaly"))
+
+        open_incs = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:payment-mock"])
+        self.assertEqual(len(rig.tg.of("send")), 1, "the order card is moved, not duplicated")
+        rig.clock.advance(5)
+        rig.engine.tick()
+        latest_card = rig.tg.calls[-1][2]
+        self.assertIn("ServiceSloFastBurn@payment-mock", latest_card)
+        self.assertIn("ServiceSloFastBurn@order-api", latest_card)
+
+    def test_order_15s_earlier_in_same_batch_folds_into_one_payment_card(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.clock.advance(15)
+        rig.send(alert("ServiceSloFastBurn", "fp-ord-batch", at(0),
+                       service="order-api", severity="critical", moni_state="anomaly"),
+                 alert("ServiceSloFastBurn", "fp-pay-batch", at(15),
+                       service="payment-mock", severity="critical", moni_state="anomaly"))
+
+        open_incs = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:payment-mock"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_child_earlier_than_skew_does_not_fold(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(alert("ServiceSloFastBurn", "fp-ord-tooearly", at(0),
+                       service="order-api", severity="critical", moni_state="anomaly"))
+        rig.clock.advance(45)
+        rig.send(alert("ServiceSloFastBurn", "fp-pay-toolate", at(45),
+                       service="payment-mock", severity="critical", moni_state="anomaly"))
+
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
+        self.assertEqual(open_roots, ["anomaly:order-api", "anomaly:payment-mock"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
     def test_two_anomalies_10_minutes_apart_open_two_separate_cards(self):
         rig = Rig(self, dag=shop_hybrid_topology())
         rig.send(alert("HttpLatencyAnomaly", "fp-cat-t0", at(0),
