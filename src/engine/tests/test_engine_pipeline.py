@@ -2229,3 +2229,54 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.run_for(again, 30)
         self.assertEqual([i["id"] for i in again.incidents()], [inc_id])
         self.assertEqual(len(again.tg.of("send")), 1)
+
+
+class RecoveryTransitionRoundTests(unittest.TestCase):
+    """Lab 11/12 (#39, #40): in the round where the DOWN root clears, the incident has
+    no recovering_since yet; its anomaly episodes must not slide to an open anomaly card."""
+
+    def check(self, rig, card_id, fast_ids, step):
+        EpisodeOwnershipTests.assert_one_open_owner(self, rig, step)
+        for eid in fast_ids:
+            self.assertEqual(EpisodeOwnershipTests.owners(self, rig, eid), ["workload-db"],
+                             f"{step}: FastBurn ở lại sự cố DB")
+        card = rig.incident(card_id)
+        self.assertEqual(card["severity"], "warning", f"{step}: thẻ anomaly cũ không đổi severity")
+        self.assertNotIn(eid, dict(rig.links(card_id)))
+
+    def test_t12_transition_round_keeps_fastburn_on_recovering_db_incident(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        slow = alert("ServiceSloSlowBurn", "fp-cat-slow", at(0), severity="warning",
+                     host="cloud-workload", service="catalog-api", moni_state="anomaly")
+        rig.send(slow)
+        RecoveryPhaseTests.run_for(self, rig, 120)
+        card = rig.incidents()[0]
+        self.assertEqual(card["root_cause"], "anomaly:catalog-api")
+        self.assertIsNotNone(rig.incident(card["id"])["root_locked_at"], "thẻ anomaly cũ đã khoá gốc")
+
+        pg, h_cat, h_ord = (pg_down(at(120)), shop_http_down("catalog-api", "fp-cat-http", at(120)),
+                            shop_http_down("order-api", "fp-ord-http", at(120)))
+        rig.send(pg, h_cat, h_ord)
+        RecoveryPhaseTests.run_for(self, rig, 60)
+        rig.send(slo("ServiceSloFastBurn", "fp-cat-fast", at(180), "catalog-api"),
+                 slo("ServiceSloFastBurn", "fp-ord-fast", at(180), "order-api"))
+        fast_ids = [EpisodeOwnershipTests.episode_id(self, rig, fp, at(180))
+                    for fp in ("fp-cat-fast", "fp-ord-fast")]
+        self.check(rig, card["id"], fast_ids, "FastBurn mới")
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+            self.check(rig, card["id"], fast_ids, f"tick {rig.clock.now()}")
+        db = next(i for i in rig.incidents() if i["root_cause"] == "workload-db")
+        self.assertIsNotNone(db["root_locked_at"], "gốc DB đã khoá")
+
+        rig.clock.advance(15)
+        rig.send(resolved(pg, at(315)), resolved(h_cat, at(315)), resolved(h_ord, at(315)))
+        self.check(rig, card["id"], fast_ids, "vòng chuyển tiếp")
+        self.assertIsNotNone(rig.incident(db["id"]).get("recovering_since"))
+        for _ in range(4):
+            rig.clock.advance(15)
+            rig.engine.tick()
+            self.check(rig, card["id"], fast_ids, f"hồi phục {rig.clock.now()}")
+        self.assertFalse([c for c in rig.tg.calls if len(c) > 2 and "tăng lên CRITICAL" in str(c[2])
+                          and f"#{card['id']} " in str(c[2])], "thẻ anomaly cũ không bị nâng CRITICAL")

@@ -808,8 +808,14 @@ class Engine:
             nodes = {n for v in radius.values() if isinstance(v, list) for n in v}
             return self._anomaly_scope(inc["root_cause"], nodes)
 
+        # The transition round counts too: the root has just cleared and
+        # recovering_since is only written at the end of this round, so "now" is its mark.
         recovering = {i: inc for i, inc in open_incs.items()
-                      if inc.get("recovering_since") and inc["root_cause"] not in root_set}
+                      if inc["root_cause"] not in root_set and inc["root_cause"] in self.dag.nodes
+                      and obs.get(inc["root_cause"], UP) == UP
+                      and (inc.get("recovering_since") or inc["root_locked_at"] is not None)}
+        recovery_mark = {i: (parse_time(inc["recovering_since"]) if inc.get("recovering_since") else now)
+                         for i, inc in recovering.items()}
         reopenable = {inc["id"]: inc for inc in store.recently_recovered_incidents(
                           conn, format_time(now - self.recovery_hold))
                       if inc["dag_version"] == self.dag.version and inc["root_cause"] in self.dag.nodes
@@ -833,7 +839,8 @@ class Engine:
                     if owner is None and node not in live_scope:
                         started = parse_time(ep["starts_at"])
                         home = next((inc["id"] for inc in homes if node in scope_of(inc)
-                                     and started >= parse_time(inc["recovering_since"]) - self.anomaly_chain_skew),
+                                     and started >= recovery_mark.get(inc["id"], parse_time(inc["recovering_since"] or stamp))
+                                     - self.anomaly_chain_skew),
                                     None)
                     (keep if home is None else recovery_eps.setdefault(home, [])).append(ep)
                 if keep:
