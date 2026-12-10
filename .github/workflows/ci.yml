@@ -78,14 +78,12 @@ jobs:
           python3 src/tools/render_targets.py \
             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.sim.example.yml) \
             --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
-      - name: Create placeholder secret files for Alertmanager, Engine, Prometheus & EC2
+      - name: Create placeholder secret files for Alertmanager, Engine & EC2
         run: |
           # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.
           printf '000000000:ci-placeholder-telegram-token\n' > deploy/vm1-monitoring/alertmanager/telegram_bot_token
           printf 'ci-placeholder-deadman-token\n' > deploy/vm1-monitoring/alertmanager/deadman_token
-          printf 'ci-placeholder-ec2-node-basic-auth\n' > deploy/vm1-monitoring/prometheus/secrets/ec2_node_basic_auth_password
-          printf 'ci-placeholder-catalog-db-pass\n' > deploy/ec2-cloud/secrets/catalog_db_password
-          printf 'ci-placeholder-order-db-pass\n' > deploy/ec2-cloud/secrets/order_db_password
+          printf 'ci-placeholder-shop-db-pass\n' > deploy/ec2-cloud/secrets/shop_db_password
       - name: Validate Docker Compose fail-closed secrets (SEC-03) and specs
         run: |
           # SEC-03: compose config MUST fail when required passwords in .env.example are unset
