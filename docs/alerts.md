@@ -13,10 +13,10 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 
 | `moni_state` | Ý nghĩa | Engine xử lý | Cảnh báo |
 |---|---|---|---|
-| `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown |
+| `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown, GpuLost |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
-| `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | UpsOnBattery, UpsBatteryLow |
-| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | ServerPsuRedundancyLost, RackTempHigh, RackHumidityOutOfRange, Gpu*, SwitchPortDown, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
+| `buffering` | Đang chạy dự phòng (vd pin UPS) | `obs = BUFFERING`, tính `TTL` | Chưa có rule nào dùng sau khi bỏ UPS giả lập (Part B); logic Engine (ENG-09) và test vẫn giữ |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | GpuEccDoubleBit, GpuOverheat, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
 Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng thời nhãn `type` (`service` | `collection` | `noise`, MON-02) phân loại rõ lỗi dịch vụ, lỗi kênh thu thập và cảnh báo nhiễu/tài nguyên sớm. `tests/test_alert_rules.py` kiểm tra bắt buộc cả hai nhãn trên toàn bộ tập luật.
 
@@ -24,8 +24,8 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 |---|---|---|---|---|---|
 | ServiceHttpDown | `service` | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
 | HostDown | `service` | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
-| ServiceSloFastBurn | `service` | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 2m | host, service, role, instance |
-| ServiceSloSlowBurn | `service` | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 15m | host, service, role, instance |
+| ServiceSloFastBurn | `service` | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="shop-api"} == 1` | 2m | host, service, role, instance |
+| ServiceSloSlowBurn | `service` | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="shop-api"} == 1` | 15m | host, service, role, instance |
 | ContainerDown | `service` | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
 | ContainerHighMemory | `noise` | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
 | HostHighCpu | `noise` | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
@@ -33,22 +33,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | HostRebooted | `noise` | info | `max_over_time − min_over_time` của `node_boot_time_seconds` trong 15m > 60s | 0 | host, instance |
 | FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | `noise` | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
-| MainsPowerLost | `service` | critical | mọi UPS cùng `site` có `ups_output_source` 5 (battery) hoặc 2 (none), và ít nhất 1 UPS đang chạy pin hoặc pin cạn | 0s | site (nếu có), node=`mains` |
-| UpsOutputLost | `service` | critical | `ups_output_source{job="snmp"} == 2` (none) | 30s | host (= node UPS), instance |
-| UpsOnBattery | `service` | warning | `ups_output_source{job="snmp"} == 5` (battery) | 30s | host, instance |
-| UpsBatteryLow | `service` | critical | `ups_battery_status{job="snmp"} == 3` (low) | 30s | host, instance |
-| PduNoOutput | `service` | critical | `redfish_pdu_power_on == 0` hoặc điện áp đầu vào PDU = 0 V | 30s | host (= node PDU), instance, pdu |
-| ServerPowerOff | `service` | critical | `redfish_system_power_on == 0` | 30s | host (= node máy chủ), instance, system |
-| ServerPsuRedundancyLost | `service` | warning | `redfish_psu_input_ok == 0` khi máy chủ vẫn bật | 30s | host, instance, chassis, psu |
-| DcTelemetryMissing | `collection` | warning | thiết bị `snmp` (UPS, cảm biến) / `redfish` trong inventory không có số liệu | 2m | job, host, target_id |
-| RackTempHigh | `noise` | warning | `rack_temperature_celsius > 32` (ENTITY-SENSOR-MIB) | 1m | host, sensor |
-| RackHumidityOutOfRange | `noise` | warning | `rack_humidity_percent` < 20 hoặc > 80 | 1m | host, sensor |
-| GpuOverheat | `noise` | warning | `redfish_gpu_temperature_celsius > 85` | 1m | host, gpu |
-| GpuEccErrors | `service` | critical | `redfish_gpu_ecc_uncorrectable_total > 0` | 30s | host, gpu |
-| SwitchPortDown | `noise` | warning | `if_oper_status != 1` khi `if_admin_status == 1` (IF-MIB) | 30s | host, ifIndex, ifDescr |
-| SwitchUnreachable | `collection` | warning | switch trong inventory không trả bảng cổng IF-MIB | 30s | job, host, target_id |
-| ServerNetworkLinkDown | `service` | critical | mọi NIC của máy chủ `LinkDown` khi máy chủ vẫn bật | 90s | host |
-| ExporterDown | `collection` | warning | `up{job=~"node\|ec2-node-public\|cadvisor\|shop-api\|items-api\|blackbox-exporter"} == 0` (trừ khi probe public `== 1`) | 1m | job, instance, host |
+| ExporterDown | `collection` | warning | `up{job=~"node\|cadvisor\|shop-api\|blackbox-exporter\|cloud-api"} == 0` (trừ khi probe public `== 1`) | 1m | job, instance, host |
 | ScrapePathLost | `collection` | warning | mất scrape `shop-api` (`up == 0` hoặc series vắng) nhưng probe `path="public"` tới `/readyz` vẫn `== 1` | 1m | host, service, node |
 | ProbeScrapeFailed | `collection` | warning | `up{job=~"http\|icmp\|vpn-tunnel"} == 0` | 1m | job, host, instance |
 | TargetMissing | `collection` | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
@@ -57,20 +42,21 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
 | PrometheusTSDBNearCap | `collection` | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
 | CpuUsageAnomaly | `noise` | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
-| HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 10m | host, service, role, instance |
-| HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job=~"shop-api\|items-api"} == 1` | 10m | host, service, role, instance |
+| HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
+| HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
 | WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
-| BackupStale | `service` | warning | `(time() - moni_pg_backup_last_success_timestamp_seconds > 26h) or (moni_pg_backup_last_status == 0)`, `up{job="node"} == 1` | 5m | host, instance, service=pg-backup |
+| GpuLost | `service` | critical | series `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` có trong 10 phút qua nhưng nay mất, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
+| GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
+| GpuOverheat | `service` | warning | `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` | 2m | host, gpu, service=`gpu-<n>` |
 | VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
 | CloudCpuStealHigh | `noise` | warning | `CPU steal` trên Cloud (`path="tailscale"`) > 10% | 3m | host, environment |
-| CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
-| CloudCpuCreditsLow | `noise` | warning | `aws_ec2_cpucredit_balance_minimum < 20` (`path="public_api"`) | 5m | dimension_InstanceId, node=`cloud-workload` |
-| ExternalDeadmanDown | `collection` | critical | `up{job="deadman"} == 0` | 2m | job, instance |
+| CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
+| CloudCpuCreditsLow | `noise` | warning | `aws_ec2_cpucredit_balance_minimum{job="cloud-api"} < 20` (`path="public_api"`) | 5m | dimension_InstanceId, node=`cloud-workload` |
 | LogIngestionStopped | `collection` | warning | `(sum(rate(loki_distributor_lines_received_total[10m])) or vector(0)) == 0` | 10m | host, service |
 | Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
-| EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`, `ExternalDeadmanDown`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
+| EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
@@ -116,7 +102,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   **Inspect → Data** (lịch sử từng alert lẻ cũng có sẵn trong chuỗi `ALERTS`
   của Prometheus).
 - `dashboard` là đường dẫn tương đối của Grafana: ghép sau địa chỉ Grafana của
-  lab, ví dụ `http://<VM1>:3000` + `/d/moni-vm2/?var-host=workload-vm2`. Không
+  lab, ví dụ `http://<VM1>:3000` + `/d/moni-host/?var-host=workload-vm2`. Không
   ghi cố định IP vào cảnh báo.
 - Nội dung cảnh báo chỉ mô tả điều quan sát được. Nguyên nhân gốc được xác định
   sau khi kiểm tra, không suy ra từ cảnh báo.
@@ -140,6 +126,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
   - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`, mỗi vai trò hai probe: `/catalog/livez`, `/catalog/readyz`, `/order/livez`, `/order/readyz`, `/payment/livez`, `/payment/readyz`.
+  - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
   - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
 - **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
   - `/livez` đạt (`200`) nhưng `/readyz` của `catalog-api` và `order-api` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `catalog-api` và `order-api` thuộc `IMPACTED`; `payment-mock` không bị ảnh hưởng.
@@ -408,8 +395,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Quan sát:** Engine ngừng được Prometheus thu thập (`up{job="webhook"} != 1`)
   **hoặc** tiến trình vẫn sống nhưng mất kết nối PostgreSQL
   (`moni_engine_ready{job="webhook"} == 0`) liên tục 1 phút. Mọi alert đang
-  **firing** (không tính alert còn pending, `Watchdog`, `Engine*` và
-  `ExternalDeadmanDown`) được Prometheus chuyển thẳng qua `telegram-direct`,
+  **firing** (không tính alert còn pending, `Watchdog` và `Engine*`) được Prometheus chuyển thẳng qua `telegram-direct`,
   gom một tin mỗi phút (`group_by: ['alertname']`, `group_interval: 1m`,
   `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên alert gốc; tin Telegram
   ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt `[FAIL-OPEN] <tên gốc> (<host>)`.
@@ -420,17 +406,6 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Hết cảnh báo:** khi `up{job="webhook"} == 1` và `moni_engine_ready == 1`
   trở lại, hoặc khi alert gốc hết firing.
 - **Cơ sở tham số:** `for: 1m` — **S**: bằng `for` của `EngineDown`, để chuyển tiếp chỉ bắt đầu khi Engine đã được xác nhận không sẵn sàng.
-
-## ExternalDeadmanDown
-
-- **Quan sát:** Prometheus trên `VM1` không scrape được `/healthz` của tiến trình
-  `deadman` ngoài miền lỗi trên EC2 (`up{job="deadman"} == 0`) liên tục 2 phút.
-- **Kiểm tra đầu tiên:** trạng thái `systemctl status moni-deadman` trên EC2 và
-  kết nối Tailscale/HTTPS từ `VM1` sang EC2.
-- **Không kết luận:** `VM1` đã sập — `VM1` vẫn đang chạy nhưng kênh báo động
-  ngoài miền lỗi hiện mất khả năng canh chừng nếu `VM1` sập sau đó.
-- **Hết cảnh báo:** khi `VM1` scrape được `/healthz` của `deadman` trở lại.
-- **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## LogIngestionStopped
 
@@ -461,207 +436,38 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Hết cảnh báo:** khi ít nhất một target qua Tailscale phản hồi trở lại.
 - **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
-## MainsPowerLost
+## GpuLost
 
-- **Quan sát:** mọi UPS của cùng một site (nhóm theo nhãn `site`; không có
-  nhãn thì cả lab là một site) đều đang chạy pin (`upsOutputSource = battery`)
-  hoặc đã ngắt nguồn ra (`none`), và ít nhất một UPS thật sự đang chạy pin hoặc
-  báo pin cạn (`upsBatteryStatus = depleted`). Hai UPS cùng hỏng phần cứng
-  (không có nguồn ra, pin không ở trạng thái cạn) **không** tính là mất điện lưới.
-- **Engine:** `moni_state=down` tại node `mains` (nhãn `node`), cha chung của
-  `ups-a` và `ups-b`. Một lần mất điện toàn site ra **1** sự cố gốc `mains`; các
-  UPS, PDU và `dc01-srv01` là `AT_RISK` kèm TTL pin, rồi chuyển `IMPACTED` khi
-  pin cạn, trên cùng thẻ (ENG-09). Chỉ một UPS chạy pin (`simctl on-battery
-  ups-a`) thì rule không bật, sự cố vẫn có gốc `ups-a`.
-- **Vì sao `for: 0s`:** UPS được scrape lệch nhau tối đa 30 giây. Rule phải tới
-  Engine không muộn hơn `UpsOnBattery` (`for: 30s`) của UPS thấy trước, để sự
-  cố mở ở `mains` ngay từ đầu. Nếu UpsOnBattery vẫn tới trước vài mili giây, sự
-  cố của nó được dời gốc sang `mains` và giữ nguyên thẻ.
-- **Kiểm tra đầu tiên:** điện lưới, aptomat tổng, máy phát; theo dõi thời gian
-  pin trên thẻ để tắt có kiểm soát.
-- **Hết cảnh báo:** khi ít nhất một UPS của site về lại điện lưới.
-- **Cơ sở tham số:** tất cả UPS cùng site chạy pin/không có đầu ra, `for: 0s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng).
+- **Quan sát:** GPU có số liệu (`DCGM_FI_DEV_GPU_TEMP{job="gpu"}`) trong 10 phút qua nhưng nay mất, trong khi exporter vẫn trả lời (`up{job="gpu"} == 1`), liên tục 1 phút. Trên lab là `gpu-sim` lỗi `lost` (XID 79 trong 60 giây rồi GPU biến mất); trên máy thật là GPU rớt khỏi bus PCIe.
+- **Engine:** nhãn `service="gpu-<n>"` (gắn ở `metric_relabel_configs` của job `gpu`) đưa cảnh báo vào nút `gpu-0` của DAG (`depends_on: workload-vm2`). Gốc `gpu-0`, không có vùng ảnh hưởng; không đánh dấu cả `workload-vm2`.
+- **Không kết luận:** exporter chết — khi đó `up{job="gpu"} == 0` và là việc của `ExporterDown`, rule này không bắn.
+- **Kiểm tra đầu tiên:** XID gần nhất trên dashboard GPU, `nvidia-smi` và `dmesg` trên máy chủ GPU. Lab: `./demo.sh gpu-lost stop`.
+- **Hết cảnh báo:** khi series GPU xuất hiện lại.
+- **Cơ sở tham số:** cửa sổ 10 phút, `for: 1m` — **S**: GPU từng có số liệu trong 10 phút mà nay mất trong khi exporter vẫn sống; 10 phút dài hơn nhiều chu kỳ scrape nên không bắn vì một lần scrape hụt. Biểu thức chỉ dùng metric chuẩn của dcgm-exporter nên dùng được cho GPU thật.
 
-## UpsOutputLost
+## GpuEccDoubleBit
 
-- **Quan sát:** UPS báo `upsOutputSource = none` (UPS-MIB) liên tục 30 giây,
-  tức UPS hỏng hoặc pin đã cạn sau một lần chạy pin.
-- **Engine:** `moni_state=down` tại node UPS; PDU cùng nhánh thành `IMPACTED`,
-  `dc01-srv01-power` và `sw-01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia
-  còn điện, nên `dc01-srv01` vẫn chạy.
-- **Kiểm tra đầu tiên:** trên lab, `src/dcsim/simctl status` ở VM2; với UPS
-  thật, màn hình/nhật ký UPS và aptomat đầu vào.
-- **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
-- **Cơ sở tham số:** `ups_output_source == 2` (UPS-MIB: none), `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## UpsOnBattery
-
-- **Quan sát:** `upsOutputSource = battery` liên tục 30 giây: mất điện lưới
-  nhưng thiết bị phía sau vẫn có điện.
-- **Engine:** `moni_state=buffering`; Prometheus tính số giây pin còn lại từ
-  `ups_battery_runtime_seconds{ups="<node>"}` (bản ghi trong `rules/dc.yml`,
-  `upsEstimatedMinutesRemaining × 60`) và gắn vào annotation `ttl_seconds`.
-  Engine đọc `TTL = ttl_seconds − (now − last_received_at)` để báo nhóm
-  `AT_RISK` kèm thời gian còn lại (thiếu hoặc không phải số thì `TTL = ?`, node
-  vẫn `AT_RISK` — CLN-04).
-- **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
-- **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
-  pin cạn.
-- **Pin cạn (ENG-09):** UpsOnBattery hết ngay khi pin cạn, còn UpsOutputLost
-  phải đủ 30 giây mới bật. Engine giữ sự cố của gốc đang chạy pin thêm 90 giây
-  (`BUFFERING_HOLD`) chờ tín hiệu sập: cùng sự cố, cùng thẻ được nâng mức,
-  `AT_RISK` thành `IMPACTED`, không mở sự cố mới. Đổi lại, khi UPS về điện
-  lưới thật thì thẻ chuyển ✅ RESOLVED chậm tối đa 90 giây. Dấu vết trong CSDL:
-
-  ```sql
-  SELECT ev.received_at, ep.alertname, ev.status, ev.outcome, ie.incident_id
-  FROM events ev JOIN episodes ep ON ep.id = ev.episode_id
-  JOIN incident_episodes ie ON ie.episode_id = ep.id
-  WHERE ep.alertname IN ('UpsOnBattery', 'UpsBatteryLow', 'UpsOutputLost')
-  ORDER BY ev.id;
-  ```
-- **Cơ sở tham số:** `ups_output_source == 5` (UPS-MIB: battery), `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## UpsBatteryLow
-
-- **Quan sát:** `upsBatteryStatus = low` liên tục 30 giây (dc-sim báo low khi
-  còn dưới 300 giây pin).
-- **Engine:** vẫn là `buffering` trên cùng node UPS, mức `critical`.
-- **Kiểm tra đầu tiên:** tắt có kiểm soát tải phía sau hoặc chuyển tải sang
-  nhánh nguồn còn lại.
-- **Hết cảnh báo:** khi pin hồi phục/điện lưới trở lại, hoặc UPS ngắt nguồn ra
-  (UpsOutputLost thay thế).
-- **Cơ sở tham số:** `ups_battery_status == 3` (UPS-MIB: batteryLow), `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## PduNoOutput
-
-- **Quan sát:** Redfish của PDU báo `PowerState Off` hoặc đầu vào `0 V`
-  liên tục 30 giây.
-- **Không kết luận:** PDU hỏng. Nếu UPS cùng nhánh cũng có UpsOutputLost thì
-  Engine gom về một sự cố gốc ở UPS; PDU chỉ là nạn nhân (`IMPACTED`).
-- **Kiểm tra đầu tiên:** `PowerState` và `Mains/AC1` của PDU, rồi UPS cấp cho nó.
-- **Hết cảnh báo:** khi PDU bật và đầu vào có điện.
-- **Cơ sở tham số:** PDU tắt hoặc điện áp vào bằng 0, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## ServerPowerOff
-
-- **Quan sát:** BMC báo `PowerState Off` liên tục 30 giây (lab: cả hai PSU
-  mất điện).
-- **Engine:** `moni_state=down` tại `dc01-srv01`; nếu cả `pdu-a` và `pdu-b`
-  đều đang sập, sự cố gốc nằm ở phía nguồn và máy chủ là `IMPACTED`.
-- **Kiểm tra đầu tiên:** PDU A/B và UPS phía trên trước khi bật lại máy chủ.
-- **Hết cảnh báo:** khi BMC báo `PowerState On`.
-- **Cơ sở tham số:** `power_on == 0`, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## ServerPsuRedundancyLost
-
-- **Quan sát:** một PSU của máy chủ mất điện đầu vào trong khi máy chủ vẫn
-  chạy, liên tục 30 giây.
-- **Engine:** `moni_state=anomaly`: không lan truyền; được gộp vào sự cố nguồn
-  đang mở (ví dụ UPS B hỏng) vì máy chủ nằm trong nhánh của gốc.
-- **Kiểm tra đầu tiên:** nhánh PDU/UPS cấp cho PSU ghi trong nhãn `psu`.
-- **Hết cảnh báo:** khi PSU có điện trở lại hoặc máy chủ tắt hẳn (ServerPowerOff).
-- **Cơ sở tham số:** một PSU mất điện vào khi máy vẫn chạy, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## DcTelemetryMissing
-
-- **Quan sát:** thiết bị có `profiles: [snmp]` hoặc `[redfish]` trong inventory
-  nhưng không có `ups_output_source` / `redfish_up == 1` ít nhất 2 phút.
-- **Engine:** `moni_state=unknown`: điện của thiết bị **chưa xác định**, không
-  phải đã mất điện.
-- **Kiểm tra đầu tiên:** container `dc-sim` trên VM2
-  (`docker compose -f deploy/vm2-workload/compose.yaml --profile sim ps`), `snmp-exporter`
-  và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1164 và TCP
-  8001-8003 từ VM1.
-- **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.
-- **Cơ sở tham số:** thiết bị mong đợi không có số liệu, `for: 2m` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## RackTempHigh
-
-- **Quan sát:** cảm biến tủ `rack-01-env` (ENTITY-SENSOR-MIB, sensor 1,
-  `entPhySensorType = celsius`) báo trên 32 °C liên tục 1 phút.
-- **Engine:** `anomaly` trên node `rack-01-env`: thẻ "Bất thường" riêng, không
-  lan truyền.
-- **Kiểm tra đầu tiên:** điều hòa, quạt, cửa tủ; nhiệt độ GPU của `dc01-srv01`.
-- **Hết cảnh báo:** khi nhiệt độ về dưới 32 °C (lab: `simctl temp 24`).
-- **Cơ sở tham số:** > 32 °C, `for: 1m` — **C**: giới hạn trên mức *cho phép* lớp A1 của ASHRAE TC 9.9 (khuyến nghị 18–27 °C). DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng. `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## RackHumidityOutOfRange
-
-- **Quan sát:** độ ẩm tương đối (sensor 2, `percentRH`) dưới 20% hoặc trên 80%
-  liên tục 1 phút.
-- **Kiểm tra đầu tiên:** máy tạo/hút ẩm, điều hòa phòng máy.
-- **Hết cảnh báo:** khi độ ẩm về trong khoảng 20–80% (lab: `simctl humidity 45`).
-- **Cơ sở tham số:** < 20 % hoặc > 80 %, `for: 1m` — **C**: khoảng độ ẩm *cho phép* lớp A1 của ASHRAE TC 9.9. DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng. `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
+- **Quan sát:** bộ đếm lỗi ECC kép `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` tăng trong 10 phút qua (`moni_state: anomaly`, critical). Lab: `gpu-sim` lỗi `ecc` (bộ đếm +1, XID 48).
+- **Kiểm tra đầu tiên:** XID trên dashboard GPU; ngừng giao việc mới cho GPU đó.
+- **Hết cảnh báo:** 10 phút sau lần tăng cuối (bộ đếm không bao giờ giảm, như phần cứng thật).
+- **Cơ sở tham số:** `> 0`, `for: 0m` — **C**: lỗi ECC kép là lỗi bộ nhớ không sửa được; NVIDIA khuyến nghị cách ly GPU. Lưu ý: trong `default-counters.csv` của dcgm-exporter, dòng `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` bị comment; máy GPU thật phải bật nó trong file counters.
 
 ## GpuOverheat
 
-- **Quan sát:** Redfish `Processors/GPU0/ProcessorMetrics.TemperatureCelsius`
-  của `dc01-srv01` trên 85 °C liên tục 1 phút.
-- **Engine:** `anomaly` trên `dc01-srv01`; gộp vào sự cố đang mở nếu máy chủ
-  nằm trong nhánh của gốc (ví dụ đang mất điện một nhánh).
-- **Kiểm tra đầu tiên:** quạt máy chủ, RackTempHigh, tải GPU.
-- **Hết cảnh báo:** khi nhiệt độ GPU về dưới 85 °C (lab: `simctl gpu-cool`).
-- **Cơ sở tham số:** > 85 °C, `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (dựa trên khoảng nhiệt nhà sản xuất GPU thường công bố, chưa ghi nguồn cụ thể; DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng).
+- **Quan sát:** `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` liên tục 2 phút (`moni_state: anomaly`, warning). Lab: `gpu-sim` lỗi `fan` (nhiệt mục tiêu +30 °C, leo dần qua 3–4 phút, SM clock giảm xuống 1000 MHz khi ≥ 87 °C).
+- **Kiểm tra đầu tiên:** quạt, luồng gió, nhiệt độ phòng máy và SM clock trên dashboard GPU.
+- **Hết cảnh báo:** khi nhiệt độ về dưới 85 °C.
+- **Cơ sở tham số:** 85 °C, `for: 2m` — **Đ**: gần ngưỡng giảm xung của GPU datacenter; chờ baseline.
 
-## GpuEccErrors
-
-- **Quan sát:** `CacheMetricsTotal.LifeTime.UncorrectableECCErrorCount` của
-  GPU lớn hơn 0.
-- **Kiểm tra đầu tiên:** nhật ký driver GPU; rút GPU khỏi lịch chạy job.
-- **Không kết luận:** máy chủ sập — máy chủ vẫn chạy, chỉ GPU không còn tin cậy.
-- **Hết cảnh báo:** khi bộ đếm về 0 (GPU được thay; lab: `simctl gpu-cool`).
-- **Cơ sở tham số:** `> 0` lỗi ECC không sửa được, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## SwitchPortDown
-
-- **Quan sát:** cổng của `sw-01` đang bật (`ifAdminStatus = up`) nhưng
-  `ifOperStatus` không phải up, liên tục 30 giây. Nhãn `ifDescr` cho biết thiết
-  bị cắm vào cổng (ví dụ `Gi1/0/1 dc01-srv01 NIC1`).
-- **Engine:** `anomaly` trên node `sw-01`. Máy chủ còn NIC thứ hai nên chưa mất mạng.
-- **Kiểm tra đầu tiên:** cáp, module quang, card mạng phía máy chủ.
-- **Hết cảnh báo:** khi cổng có link trở lại (lab: `simctl port-up <cổng>`).
-- **Cơ sở tham số:** IF-MIB: oper ≠ up khi admin = up, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## SwitchUnreachable
-
-- **Quan sát:** `sw-01` có trong inventory (module `if_mib`) nhưng không trả
-  bảng cổng IF-MIB ít nhất 30 giây.
-- **Engine:** `moni_state=unknown` tại `sw-01`. Nếu đồng thời
-  `dc01-srv01` mất hết mạng (ServerNetworkLinkDown), Engine mở **một** sự cố gốc
-  `sw-01` với máy chủ IMPACTED. Rule này chờ 30 giây, ServerNetworkLinkDown chờ
-  90 giây, để switch luôn tới Engine trước.
-- **Kiểm tra đầu tiên:** nguồn, đèn và cổng console của switch.
-- **Hết cảnh báo:** khi switch trả lời SNMP trở lại (lab: `simctl switch-up`).
-- **Cơ sở tham số:** switch mong đợi không có số liệu IF-MIB, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## ServerNetworkLinkDown
-
-- **Quan sát:** máy chủ vẫn bật (Redfish `PowerState On`) nhưng mọi
-  `EthernetInterfaces` báo `LinkDown`, liên tục 90 giây.
-- **Engine:** `moni_state=down` tại `dc01-srv01`. Node này cần cả
-  `dc01-srv01-power` và `sw-01` (cổng `ALL`, DC-05); nếu `sw-01` đang chưa xác
-  định thì sự cố gốc là `sw-01`.
-- **Kiểm tra đầu tiên:** SwitchUnreachable / SwitchPortDown, cáp của cả hai NIC.
-- **Hết cảnh báo:** khi ít nhất một NIC có link trở lại.
-- **Cơ sở tham số:** mọi NIC mất link khi máy vẫn chạy, `for: 90s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 90s` là **Đ** — đặt tạm, chờ baseline/EVAL.
+**Tên metric:** theo `default-counters.csv` của NVIDIA dcgm-exporter tới bản 4.8.x. Từ 4.9.0 NVIDIA đổi tên có hậu tố đơn vị (vd `DCGM_FI_DEV_GPU_TEMP_CELSIUS`); dùng exporter mới thì phải đổi tên trong `rules/gpu.yml` và dashboard GPU.
 
 ## WorkloadDatabaseDown
 
 - **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`. Cùng lúc đó `/catalog/readyz` và `/order/readyz` trả `503` trong khi `/livez` vẫn trả `200`; `payment-mock` không dùng DB nên vẫn bình thường.
-- **Engine:** theo DAG (`catalog-api` và `order-api` phụ thuộc `workload-db`), Engine quy sự cố gốc về **`workload-db`**, đánh dấu `catalog-api`, `order-api` (và `pg-backup`) là `IMPACTED`.
+- **Engine:** theo DAG (`catalog-api` và `order-api` phụ thuộc `workload-db`), Engine quy sự cố gốc về **`workload-db`**, đánh dấu `catalog-api`, `order-api` là `IMPACTED`.
 - **Kiểm tra đầu tiên:** `docker compose -f deploy/vm2-workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f deploy/vm2-workload/compose.yaml logs postgres`.
 - **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`); `catalog-api` và `order-api` tự động kết nối lại ở request kế tiếp mà không cần restart container (`/readyz` về `200` trong ≤ 15 giây).
 - **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
-
-## BackupStale
-
-- **Quan sát:** bản sao lưu `pg_dump` gần nhất trên `VM2` đã cũ hơn **26 giờ** (`time() - moni_pg_backup_last_success_timestamp_seconds > 93600`) hoặc lần chạy gần nhất thất bại (`moni_pg_backup_last_status == 0`), liên tục 5 phút trong khi `up{job="node"} == 1` (`moni_state: anomaly`).
-- **Kiểm tra đầu tiên:** xem nhật ký `docker compose -f deploy/vm2-workload/compose.yaml logs pg-backup`, kiểm tra dung lượng đĩa và danh sách 7 file `.dump` trong volume `workload-pg-backups` cùng file metric `/textfile/pg_backup.prom`.
-- **Không kết luận:** cơ sở dữ liệu chính đang sập — dịch vụ vẫn chạy, nhưng giới hạn mất dữ liệu tối đa (RPO 24h) không còn được đảm bảo nếu xảy ra sự cố đĩa.
-- **Engine:** nhãn `service: pg-backup` đưa cảnh báo vào nút `pg-backup` của DAG (phụ thuộc `workload-db`). DB đang sập thì `BackupStale` là triệu chứng trong sự cố `workload-db`; DB vẫn sống thì ra thẻ riêng "Bất thường tại: pg-backup".
-- **Hết cảnh báo:** khi `pg-backup` hoàn tất một bản `pg_dump -Fc` mới và vượt qua bước kiểm tra `pg_restore --list` (`moni_pg_backup_last_status = 1`).
-- **Cơ sở tham số:** > 26 h hoặc lần cuối lỗi — **S**: 26 h = chu kỳ `BACKUP_INTERVAL_SECONDS` 24 h + 2 h ân hạn. `for: 5m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## CloudCpuStealHigh
 
@@ -672,21 +478,22 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## CloudVmStatusCheckFailed
 
-- **Quan sát:** `aws_ec2_status_check_failed_maximum > 0` từ CloudWatch Exporter (`path="public_api"`) liên tục 1 phút.
+- **Quan sát:** `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` từ `cloudwatch-exporter` trên VM1 (`path="public_api"`) liên tục 1 phút.
+- **Thu thập:** job `cloud-api` (`static_configs` `cloudwatch-exporter:9106`), `scrape_interval: 120s`, `scrape_timeout: 60s`. Khoá AWS chỉ nằm trong `deploy/vm1-monitoring/prometheus/secrets/aws_credentials` (IAM chỉ đọc), không qua biến môi trường. Exporter chết thì `ExporterDown` mở thẻ riêng (`service: cloudwatch-exporter`), không đánh dấu `cloud-workload`.
 - **Kiểm tra đầu tiên:** trạng thái Instance/System Status Checks trong AWS EC2 Console (`ap-southeast-2`).
 - **Hết cảnh báo:** khi AWS báo status check đạt (`0`).
-- **Cơ sở tham số:** `> 0`, `for: 1m` — **C**: định nghĩa metric `StatusCheckFailed` của AWS EC2 (1 = kiểm tra trạng thái thất bại). `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
+- **Cơ sở tham số:** `> 0` — **C**: định nghĩa metric `StatusCheckFailed` của AWS EC2 (1 = kiểm tra trạng thái thất bại). `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL. `scrape_interval: 120s` — **S**: EC2 basic monitoring về ở mức 1–5 phút nên 120 s đủ bắt; chi phí API khoảng 3 metric × 720 lần/ngày ≈ 0,02 USD/ngày (~0,65 USD/tháng).
 
 ## CloudCpuCreditsLow
 
-- **Quan sát:** `aws_ec2_cpucredit_balance_minimum < 20` liên tục 5 phút (`moni_state: anomaly`, `type: noise`).
+- **Quan sát:** `aws_ec2_cpucredit_balance_minimum{job="cloud-api"} < 20` liên tục 5 phút (`moni_state: anomaly`, `type: noise`).
 - **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t4g.micro` (`arm64`) hoặc cân nhắc nâng loại instance.
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
 - **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại).
 
 ## ScrapePathLost
 
-- **Quan sát:** Prometheus trên `VM1` không thu thập được `/metrics` của dịch vụ ứng dụng (`up{job=~"shop-api|items-api"} == 0` hoặc series mất khỏi discovery so với `moni:target_expected`) liên tục ít nhất 1 phút, **trong khi** probe HTTPS công khai (`job="http"`, `path="public"`) tới `/{role}/readyz` vẫn trả `HTTP 200` (`probe_success == 1`).
+- **Quan sát:** Prometheus trên `VM1` không thu thập được `/metrics` của dịch vụ ứng dụng (`up{job="shop-api"} == 0` hoặc series mất khỏi discovery so với `moni:target_expected`) liên tục ít nhất 1 phút, **trong khi** probe HTTPS công khai (`job="http"`, `path="public"`) tới `/{role}/readyz` vẫn trả `HTTP 200` (`probe_success == 1`).
 - **Phân loại & Engine (`type: collection`, `moni_state: unknown`):** xác nhận dịch vụ trên Cloud vẫn sống và phục vụ người dùng bình thường — chỉ kênh thu thập metric qua VPN Tailscale (cổng `:9791–9793`) bị đứt hoặc chặn. Các luật SLO (`ServiceSloFastBurn`, `ServiceSloSlowBurn`) và bất thường (`HttpLatencyAnomaly`, `HttpTrafficAnomaly`) tự động giữ im lặng, tuyệt đối không báo lỗi giả. Nếu `VpnTunnelDown` bật đồng thời, Engine gộp `ScrapePathLost` của `payment-mock` vào sự cố gốc `vpn-tunnel`.
 - **Kiểm tra đầu tiên:** kiểm tra đường hầm Tailscale giữa `VM1` và `EC2` (`tailscale status`), tường lửa/bind cổng `:9791–9793` trên `EC2` và file `.runtime/prometheus/targets/shop-api.json` trên `VM1`.
 - **Hết cảnh báo:** khi Prometheus thu thập lại được `/metrics` (`up == 1`).

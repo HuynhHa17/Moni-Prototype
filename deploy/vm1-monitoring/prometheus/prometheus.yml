@@ -116,6 +116,14 @@ scrape_configs:
       - files:
           - /etc/prometheus/targets/http.json
         refresh_interval: 15s
+    # Grafana self-check: outside the DAG like loki, so a failed probe
+    # opens its own card instead of touching any host.
+    static_configs:
+      - targets: ["http://grafana:3000/api/health"]
+        labels:
+          host: monitoring-vm1
+          service: grafana
+          environment: lab
     relabel_configs:
       - source_labels: [module]
         regex: (.+)
@@ -180,61 +188,33 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  # DC-01: simulated (or real) UPS over SNMP UPS-MIB, through snmp_exporter.
-  - job_name: snmp
-    scrape_interval: 30s
-    scrape_timeout: 20s
-    metrics_path: /snmp
-    params:
-      auth:
-        - public_v2
+  # Part B: GPU metrics (gpu-sim, or nvidia/dcgm-exporter on a real GPU server).
+  # service="gpu-<gpu>" is required: without it the Engine would pin every GPU alert
+  # on host=workload-vm2 and treat the whole VM2 as failed.
+  - job_name: gpu
     file_sd_configs:
       - files:
-          - /etc/prometheus/targets/snmp*.json
+          - /etc/prometheus/targets/gpu.json
         refresh_interval: 30s
-    relabel_configs:
-      - source_labels: [__address__]
-        target_label: __param_target
-      - source_labels: [snmp_module]
+    metric_relabel_configs:
+      - source_labels: [gpu]
         regex: (.+)
-        target_label: __param_module
-      - source_labels: [__param_target]
-        target_label: instance
-      - target_label: __address__
-        replacement: snmp-exporter:9116
+        target_label: service
+        replacement: gpu-$1
 
-  # DC-01: PDUs and server BMCs over Redfish, through src/dcsim.
-  - job_name: redfish
-    scrape_interval: 30s
-    scrape_timeout: 20s
-    metrics_path: /redfish
-    file_sd_configs:
-      - files:
-          - /etc/prometheus/targets/redfish*.json
-        refresh_interval: 30s
-    relabel_configs:
-      - source_labels: [__address__]
-        target_label: __param_target
-      - source_labels: [__param_target]
-        target_label: instance
-      - target_label: __address__
-        replacement: redfish-exporter:9610
-
+  # A-CW: AWS CloudWatch exporter on VM1. 120s is enough for EC2 basic monitoring
+  # (1-5 min resolution) and keeps the API cost near 0.02 USD/day (docs/alerts.md).
+  # service label: ExporterDown on this job opens its own card instead of marking
+  # cloud-workload UNKNOWN (the exporter runs on VM1, not on EC2).
   - job_name: cloud-api
-    scrape_interval: 60s
-    scrape_timeout: 30s
-    file_sd_configs:
-      - files:
-          - /etc/prometheus/targets/cloud*.json
-        refresh_interval: 30s
-
-  # Giám sát 2 chiều tiến trình deadman ngoài miền lỗi (chỉ bật khi có targets/deadman*.json).
-  - job_name: deadman
-    metrics_path: /healthz
-    file_sd_configs:
-      - files:
-          - /etc/prometheus/targets/deadman*.json
-        refresh_interval: 30s
+    scrape_interval: 120s
+    scrape_timeout: 60s
+    static_configs:
+      - targets: ["cloudwatch-exporter:9106"]
+        labels:
+          host: cloud-workload
+          path: public_api
+          service: cloudwatch-exporter
 
 rule_files:
   - /etc/prometheus/rules/*.yml

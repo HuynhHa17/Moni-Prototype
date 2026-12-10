@@ -5,13 +5,13 @@ tests:
   - name: One failed host does not mark the other host down
     interval: 15s
     input_series:
-      - series: 'probe_success{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="moni-nginx"}'
+      - series: 'probe_success{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="catalog-api"}'
         values: '0+0x12'
-      - series: 'up{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="moni-nginx"}'
+      - series: 'up{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="catalog-api"}'
         values: '1+0x12'
-      - series: 'probe_success{job="http",instance="http://beta/health",host="beta",environment="lab",service="moni-nginx"}'
+      - series: 'probe_success{job="http",instance="http://beta/health",host="beta",environment="lab",service="catalog-api"}'
         values: '1+0x12'
-      - series: 'up{job="http",instance="http://beta/health",host="beta",environment="lab",service="moni-nginx"}'
+      - series: 'up{job="http",instance="http://beta/health",host="beta",environment="lab",service="catalog-api"}'
         values: '1+0x12'
     promql_expr_test:
       - expr: 'count by(host) (ALERTS{alertname="ServiceHttpDown",alertstate="firing"})'
@@ -53,9 +53,9 @@ tests:
   - name: Alert content names the object and links dashboard and runbook
     interval: 15s
     input_series:
-      - series: 'probe_success{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="moni-nginx"}'
+      - series: 'probe_success{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="catalog-api"}'
         values: '0+0x12'
-      - series: 'up{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="moni-nginx"}'
+      - series: 'up{job="http",instance="http://alpha/health",host="alpha",environment="lab",service="catalog-api"}'
         values: '1+0x12'
     alert_rule_test:
       - eval_time: 2m
@@ -69,9 +69,9 @@ tests:
               instance: http://alpha/health
               host: alpha
               environment: lab
-              service: moni-nginx
+              service: catalog-api
             exp_annotations:
-              summary: "Dịch vụ moni-nginx trên alpha không đạt kiểm tra HTTP"
+              summary: "Dịch vụ catalog-api trên alpha không đạt kiểm tra HTTP"
               description: "Kiểm tra http://alpha/health thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả probe (up = 1). Người dùng gọi endpoint này có thể đang nhận lỗi; nguyên nhân chưa xác định."
               action: "Trên EC2 kiểm tra Caddy (systemctl status caddy) và route của URL instance trong Caddyfile, container catalog-api / order-api / payment-mock (docker compose ps), xem log trên dashboard moni-logs và đường mạng từ VM1 tới host đích."
               dashboard: "/d/moni-service/?var-host=alpha"
@@ -79,17 +79,17 @@ tests:
   - name: Only the stale expected container on a healthy host fires
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x24'
-      - series: 'moni:container_expected{host="beta",environment="lab",site="test",rack="rack-2",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="beta",environment="lab",site="test",rack="rack-2",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x24'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '1x24'
       - series: 'up{job="cadvisor",host="beta"}'
         values: '1x24'
-      - series: 'container_last_seen{job="cadvisor",host="alpha",name="old-nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="old-postgres",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '0+15x3 45+0x20'
-      - series: 'container_last_seen{job="cadvisor",host="beta",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'container_last_seen{job="cadvisor",host="beta",name="postgres",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '0+15x24'
     alert_rule_test:
       - eval_time: 2m
@@ -108,23 +108,23 @@ tests:
               rack: rack-1
               team: app
               container_label_com_docker_compose_project: moni-workload
-              container_label_com_docker_compose_service: nginx
+              container_label_com_docker_compose_service: postgres
             exp_annotations:
-              summary: "Container nginx trên alpha không còn được quan sát"
-              description: "Container service nginx thuộc project moni-workload không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
-              action: "Trên alpha, từ repo chạy sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps và sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml logs nginx; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
+              summary: "Container postgres trên alpha không còn được quan sát"
+              description: "Container service postgres thuộc project moni-workload không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
+              action: "Trên alpha, từ repo chạy sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps và sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml logs postgres; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
               dashboard: "/d/moni-container/?var-host=alpha"
               runbook: "docs/alerts.md#containerdown"
   - name: A replacement container with stable Compose labels prevents a false alert
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x24'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '1x24'
-      - series: 'container_last_seen{job="cadvisor",host="alpha",name="old-nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="old-postgres",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '0+15x3 45+0x20'
-      - series: 'container_last_seen{job="cadvisor",host="alpha",name="new-nginx-id",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="new-postgres-id",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '0+15x24'
     promql_expr_test:
       - expr: 'ALERTS{alertname="ContainerDown",alertstate="firing"}'
@@ -133,7 +133,7 @@ tests:
   - name: An expected service missing from cAdvisor fires while scrape is healthy
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x16'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '1x16'
@@ -146,7 +146,7 @@ tests:
   - name: cAdvisor scrape failure does not become ContainerDown
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x24'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '0x24'
@@ -157,11 +157,11 @@ tests:
   - name: A fresh container observation resolves ContainerDown
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x24'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '1x24'
-      - series: 'container_last_seen{job="cadvisor",host="alpha",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="postgres",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '0+15x3 45+0x10 195+15x10'
     promql_expr_test:
       - expr: 'count by(host) (ALERTS{alertname="ContainerDown",alertstate="firing"})'
@@ -203,7 +203,7 @@ tests:
               summary: "Host alpha không phản hồi kiểm tra reachability (ICMP)"
               description: "Kiểm tra ICMP tới 192.0.2.21 thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả từ Blackbox (up = 1). Host có thể đã tắt, mất mạng hoặc bị tường lửa chặn ICMP; chưa kết luận chỉ từ node_exporter."
               action: "Kiểm tra trạng thái nguồn máy chủ alpha, đường mạng từ VM1 tới 192.0.2.21 và quy tắc tường lửa ICMP."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#hostdown"
       - eval_time: 5m
         alertname: HostDown

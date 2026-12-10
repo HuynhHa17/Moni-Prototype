@@ -46,7 +46,7 @@
     {
       "title": "05 · Máy chủ",
       "type": "link",
-      "url": "/d/moni-vm2/?${__url_time_range}",
+      "url": "/d/moni-host/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
@@ -58,9 +58,16 @@
       "includeVars": false
     },
     {
-      "title": "07 · DC (Mô phỏng)",
+      "title": "07 · GPU",
       "type": "link",
-      "url": "/d/moni-dc/?${__url_time_range}",
+      "url": "/d/moni-gpu/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "08 · Log",
+      "type": "link",
+      "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     }
@@ -710,7 +717,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (VM2: postgres, pg-backup, postgres-exporter; EC2: catalog-api, order-api, payment-mock).",
+      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (VM2: node-exporter, cadvisor, postgres, postgres-exporter, alloy, gpu-sim; EC2: catalog-api, order-api, payment-mock).",
       "gridPos": {
         "x": 0,
         "y": 22,

@@ -12,11 +12,19 @@ name: moni-cloud
 # Estimated RSS: 3 × ~45 MiB + node-exporter ~20 MiB + Caddy ~35 MiB + deadman ~15 MiB + Alloy ~50 MiB (LOG-02)
 # + OS ~180 MiB ≈ 435-500 MiB (< 600 MiB).
 
+# F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
+# container; Loki keeps 14 days, so local json-file logs only need to be short.
+# Log options apply only to new containers: deploy with up -d --force-recreate.
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
 services:
   node-exporter:
     image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
     mem_limit: 64m
+    logging: *default-logging
     cpus: "0.15"
     network_mode: host
     pid: host
@@ -31,6 +39,7 @@ services:
     image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
     restart: unless-stopped
     mem_limit: 96m
+    logging: *default-logging
     cpus: "0.4"
     environment:
       SERVICE_ROLE: "catalog"
@@ -62,6 +71,7 @@ services:
     image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
     restart: unless-stopped
     mem_limit: 96m
+    logging: *default-logging
     cpus: "0.3"
     environment:
       SERVICE_ROLE: "payment"
@@ -86,6 +96,7 @@ services:
     image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
     restart: unless-stopped
     mem_limit: 96m
+    logging: *default-logging
     cpus: "0.4"
     depends_on:
       - catalog-api
@@ -125,6 +136,7 @@ services:
     image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
     environment:

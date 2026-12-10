@@ -34,7 +34,7 @@ tests:
               summary: "Prometheus không thu thập được node tại alpha:9100"
               description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
               action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#exporterdown"
 
   - name: Failed probe scrape is unknown, not HTTP down
@@ -60,7 +60,7 @@ tests:
               summary: "Không lấy được kết quả kiểm tra http http://alpha:8080/health trên alpha"
               description: "Prometheus không scrape được Blackbox cho probe http này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
               action: "Kiểm tra container blackbox trên VM1 và log của nó; nếu ExporterDown của blackbox-exporter cũng firing thì xử lý Blackbox trước."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#probescrapefailed"
       - eval_time: 2m
         alertname: ServiceHttpDown
@@ -89,7 +89,7 @@ tests:
               summary: "Không lấy được kết quả kiểm tra icmp 192.0.2.21 trên alpha"
               description: "Prometheus không scrape được Blackbox cho probe icmp này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
               action: "Kiểm tra container blackbox trên VM1 và log của nó; nếu ExporterDown của blackbox-exporter cũng firing thì xử lý Blackbox trước."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#probescrapefailed"
       - eval_time: 2m
         alertname: HostDown
@@ -98,13 +98,13 @@ tests:
   - name: Target that disappears from discovery fires TargetMissing even with sibling target on same host
     interval: 15s
     input_series:
-      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-nginx"}'
+      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-catalog"}'
         values: '1x20'
-      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-items-api"}'
+      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-catalog-api"}'
         values: '1x20'
-      - series: 'up{job="http",instance="http://alpha:8080/health",host="alpha",environment="lab",target_id="http-alpha-nginx"}'
+      - series: 'up{job="http",instance="http://alpha:8080/health",host="alpha",environment="lab",target_id="http-alpha-catalog"}'
         values: '1x20'
-      - series: 'up{job="http",instance="http://alpha:8080/app/readyz",host="alpha",environment="lab",target_id="http-alpha-items-api"}'
+      - series: 'up{job="http",instance="http://alpha:8080/app/readyz",host="alpha",environment="lab",target_id="http-alpha-catalog-api"}'
         values: '1x4 stale'
     alert_rule_test:
       - eval_time: 1m
@@ -120,12 +120,12 @@ tests:
               job: http
               host: alpha
               environment: lab
-              target_id: http-alpha-items-api
+              target_id: http-alpha-catalog-api
             exp_annotations:
-              summary: "Target http (http-alpha-items-api) của alpha không còn trong Prometheus"
+              summary: "Target http (http-alpha-catalog-api) của alpha không còn trong Prometheus"
               description: "Inventory kỳ vọng có target này nhưng Prometheus không còn series up (mất khỏi service discovery hoặc bị relabel loại). Không có dữ liệu để đánh giá; các cảnh báo khác của target có thể đã hết firing vì thiếu dữ liệu."
               action: "Chạy lại src/tools/render_targets.py, kiểm tra .runtime/prometheus/targets và trang Targets của Prometheus; ExporterDown không thay được cảnh báo này."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#targetmissing"
       - eval_time: 5m
         alertname: ExporterDown
@@ -134,9 +134,9 @@ tests:
   - name: Present targets do not fire coverage alerts
     interval: 15s
     input_series:
-      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-nginx"}'
+      - series: 'moni:target_expected{job="http",host="alpha",environment="lab",target_id="http-alpha-catalog"}'
         values: '1x20'
-      - series: 'up{job="http",instance="http://alpha:8080/health",host="alpha",environment="lab",target_id="http-alpha-nginx"}'
+      - series: 'up{job="http",instance="http://alpha:8080/health",host="alpha",environment="lab",target_id="http-alpha-catalog"}'
         values: '1x20'
     promql_expr_test:
       - expr: 'ALERTS{alertname=~"ExporterDown|ProbeScrapeFailed|TargetMissing"}'
@@ -164,7 +164,7 @@ tests:
               summary: "Prometheus tải lại cấu hình thất bại trên localhost:9090"
               description: "prometheus_config_last_reload_successful = 0 liên tục ít nhất 1 phút. Cấu hình hoặc file rule mới có lỗi cú pháp và chưa được áp dụng."
               action: "Chạy promtool check config và promtool check rules, xem log container prometheus trên VM1 để sửa lỗi cú pháp."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#prometheusconfigreloadfailed"
       - eval_time: 3m
         alertname: AlertmanagerNotificationFailed
@@ -180,7 +180,7 @@ tests:
               summary: "Alertmanager gửi thông báo thất bại tới webhook"
               description: "Có 12 lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh webhook. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
               action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
   # Engine self-monitoring (spec v12): webhook left ExporterDown for EngineDown.
@@ -215,7 +215,7 @@ tests:
               summary: "Correlation Engine (webhook) không được Prometheus thu thập"
               description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
               action: "Trên VM1 chạy docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginedown"
 
   - name: Webhook missing from service discovery is EngineDown through absent()
@@ -235,7 +235,7 @@ tests:
               summary: "Correlation Engine (webhook) không được Prometheus thu thập"
               description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
               action: "Trên VM1 chạy docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginedown"
 
   - name: Engine alive but no Watchdog for over 5 minutes is EngineLagging
@@ -262,7 +262,7 @@ tests:
               summary: "Correlation Engine còn sống nhưng không xử lý Watchdog quá 5 phút"
               description: "Tiến trình webhook vẫn trả /metrics nhưng đã 480 giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
               action: "Xem logs webhook trên VM1; kiểm tra route Watchdog thứ hai (receiver engine) trong alertmanager.yml và AlertmanagerNotificationFailed. Nếu Engine treo, khởi động lại webhook."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginelagging"
 
   - name: Watchdog flowing every minute keeps EngineLagging quiet
@@ -298,35 +298,13 @@ tests:
               summary: "[FAIL-OPEN] HostDown (workload-vm2)"
               description: "Engine không hoạt động hoặc mất kết nối PostgreSQL nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine sẵn sàng trở lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
               action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginefailopenrelay"
 
-  - name: ExternalDeadmanDown fires when VM1 loses scrape of deadman /healthz
+  - name: Cloud catalog-api ExporterDown stamps order-api node instead of on-prem catalog-api
     interval: 15s
     input_series:
-      - series: 'up{job="deadman",instance="ec2:9097"}'
-        values: '0x12'
-    alert_rule_test:
-      - eval_time: 2m30s
-        alertname: ExternalDeadmanDown
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              moni_state: unknown
-              type: collection
-              job: deadman
-              instance: ec2:9097
-            exp_annotations:
-              summary: "Không liên lạc được trạm canh ngoài miền lỗi deadman trên EC2 (ec2:9097)"
-              description: "Prometheus trên VM1 không scrape được /healthz của tiến trình deadman ngoài miền lỗi liên tục 2 phút. Kênh báo động dự phòng khi VM1 sập hiện đang mất tác dụng."
-              action: "Kiểm tra dịch vụ moni-deadman và Caddy/Tailscale trên máy EC2; xác nhận VM1 vẫn còn định tuyến ra Internet/Tailscale."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
-              runbook: "docs/alerts.md#externaldeadmandown"
-
-  - name: Cloud items-api ExporterDown stamps cloud-items-api node instead of on-prem items-api
-    interval: 15s
-    input_series:
-      - series: 'up{job="items-api",instance="100.64.0.10:9797",host="cloud-workload",service="cloud-items-api",path="tailscale",environment="lab"}'
+      - series: 'up{job="shop-api",instance="100.64.0.10:9797",host="cloud-workload",service="order-api",path="tailscale",environment="lab"}'
         values: '0x12'
     alert_rule_test:
       - eval_time: 2m
@@ -336,18 +314,18 @@ tests:
               severity: warning
               moni_state: unknown
               type: collection
-              node: cloud-items-api
-              job: items-api
+              node: order-api
+              job: shop-api
               instance: 100.64.0.10:9797
               host: cloud-workload
-              service: cloud-items-api
+              service: order-api
               path: tailscale
               environment: lab
             exp_annotations:
-              summary: "Prometheus không thu thập được items-api tại 100.64.0.10:9797"
+              summary: "Prometheus không thu thập được shop-api tại 100.64.0.10:9797"
               description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
               action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
-              dashboard: "/d/moni-vm2/?var-host=cloud-workload"
+              dashboard: "/d/moni-host/?var-host=cloud-workload"
               runbook: "docs/alerts.md#exporterdown"
 
   - name: MON-02 missing shop-api scrape series keeps SLO silent while ScrapePathLost fires when public probe is up

@@ -91,30 +91,11 @@ SELECT format(
 
 GRANT pg_monitor TO exporter;
 
--- 3. Logical backup role (backup) — read-only SELECT on tables & sequences, max 1 conn
-SELECT format(
-  'CREATE ROLE backup NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 1',
-  :'bk_pw'
-)
-WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'backup')\gexec
-
-SELECT format(
-  'ALTER ROLE backup NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 1',
-  :'bk_pw'
-)\gexec
-
-ALTER ROLE backup SET default_transaction_read_only = on;
-
 -- Revoke accidental public schema CREATE and apply strict table-level privileges
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-SELECT format('GRANT CONNECT ON DATABASE %I TO shop_app, exporter, backup', :'db_name')\gexec
-GRANT USAGE ON SCHEMA public TO shop_app, backup;
+SELECT format('GRANT CONNECT ON DATABASE %I TO shop_app, exporter', :'db_name')\gexec
+GRANT USAGE ON SCHEMA public TO shop_app;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM shop_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.products, public.stock, public.orders, public.items TO shop_app;
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO shop_app;
-
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO backup;
-GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO backup;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO backup;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO backup;

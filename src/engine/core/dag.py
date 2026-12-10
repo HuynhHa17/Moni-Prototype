@@ -209,7 +209,7 @@ def load_topology(topology: dict) -> Dag:
     ``gate`` (ALL by default), ``k`` (K_OF_N only),
     ``source`` (telemetry source for the watermark: prometheus or oob),
     ``aliases`` (other names alerts use for the node, such as the Compose
-    service ``nginx`` of the node ``moni-nginx``), ``simulated`` (true for
+    service ``postgres`` of the node ``workload-db``), ``simulated`` (true for
     nodes fed by dc-sim; cards mark them "(mô phỏng)"),
     ``propagation_delay`` (default for its in-edges), ``depends_on``
     (parent ids, or mappings ``{id, propagation_delay}``) and

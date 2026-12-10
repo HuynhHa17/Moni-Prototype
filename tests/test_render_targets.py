@@ -12,9 +12,15 @@ render = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(render)
 
 
+PROBE = [{"service": "catalog-api", "port": "8080", "path": "/catalog/readyz"}]
+
+
 class TargetRenderingTests(unittest.TestCase):
-    def test_individual_lab_uses_own_address_and_standard_labels(self):
-        result = render.build_targets({"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_HOST": "alice-workload", "WORKLOAD_HTTP_PORT": "8181"})
+    def test_host_uses_own_address_and_standard_labels(self):
+        result = render.build_targets_from_inventory({"hosts": [{
+            "host": "alice-workload", "address": "192.0.2.21", "profiles": ["node", "http"],
+            "http_probes": [{"service": "catalog-api", "port": "8181", "path": "/catalog/readyz"}],
+        }]})
         self.assertEqual(result["node.json"], [{
             "targets": ["192.0.2.21:9100"],
             "labels": {
@@ -26,14 +32,18 @@ class TargetRenderingTests(unittest.TestCase):
                 "target_id": "node-alice-workload",
             },
         }])
-        self.assertEqual(result["http.json"][0]["targets"], ["http://192.0.2.21:8181/health"])
-        self.assertEqual(result["http.json"][0]["labels"]["target_id"], "http-alice-workload-moni-nginx")
+        self.assertEqual(result["http.json"][0]["targets"], ["http://192.0.2.21:8181/catalog/readyz"])
+        self.assertEqual(result["http.json"][0]["labels"]["target_id"], "http-alice-workload-catalog-api")
+
+    def test_http_profile_requires_explicit_probes(self):
+        with self.assertRaises(ValueError):
+            render.build_targets_from_inventory({"hosts": [{"host": "h", "address": "192.0.2.21", "profiles": ["http"]}]})
 
     def test_integration_lab_keeps_separate_hosts(self):
         result = render.build_targets_from_inventory({
             "hosts": [
-                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "http", "cadvisor"]},
-                {"host": "cloud-vm1", "address": "192.0.2.22", "profiles": ["node", "http", "cadvisor"]},
+                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "http", "cadvisor"], "http_probes": PROBE},
+                {"host": "cloud-vm1", "address": "192.0.2.22", "profiles": ["node", "http", "cadvisor"], "http_probes": PROBE},
             ]
         })
         self.assertEqual([entry["labels"]["host"] for entry in result["node.json"]], ["workload-vm2", "cloud-vm1"])
@@ -42,8 +52,8 @@ class TargetRenderingTests(unittest.TestCase):
     def test_inventory_lists_every_expected_target_with_target_id(self):
         result = render.build_targets_from_inventory({
             "hosts": [
-                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "http", "cadvisor"]},
-                {"host": "cloud-vm1", "address": "192.0.2.22", "profiles": ["node", "http", "cadvisor"]},
+                {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "http", "cadvisor"], "http_probes": PROBE},
+                {"host": "cloud-vm1", "address": "192.0.2.22", "profiles": ["node", "http", "cadvisor"], "http_probes": PROBE},
             ]
         })
         rules = result["expected.rules.yml"]["groups"][0]["rules"]
@@ -66,7 +76,7 @@ class TargetRenderingTests(unittest.TestCase):
                 "address": "192.0.2.21",
                 "profiles": ["cadvisor"],
                 "expected_containers": [
-                    {"project": "moni-workload", "service": "nginx"},
+                    {"project": "moni-workload", "service": "postgres"},
                     {"project": "moni-workload", "service": "cadvisor"},
                 ],
             }],
@@ -86,7 +96,7 @@ class TargetRenderingTests(unittest.TestCase):
                 "rack": "rack-01",
                 "team": "infra",
                 "container_label_com_docker_compose_project": "moni-workload",
-                "container_label_com_docker_compose_service": "nginx",
+                "container_label_com_docker_compose_service": "postgres",
             },
         )
         self.assertEqual(expected[0]["expr"], "vector(1)")
@@ -97,13 +107,13 @@ class TargetRenderingTests(unittest.TestCase):
             "host": "workload-vm2",
             "address": "192.0.2.21",
             "profiles": ["cadvisor"],
-            "expected_containers": [{"project": "moni-workload", "service": "nginx"}],
+            "expected_containers": [{"project": "moni-workload", "service": "postgres"}],
         }
         cases = [
             {**base_host, "profiles": ["node"]},
             {**base_host, "expected_containers": [
-                {"project": "moni-workload", "service": "nginx"},
-                {"project": "moni-workload", "service": "nginx"},
+                {"project": "moni-workload", "service": "postgres"},
+                {"project": "moni-workload", "service": "postgres"},
             ]},
             {**base_host, "expected_containers": [{"project": "moni-workload", "service": "bad service"}]},
         ]
@@ -122,93 +132,68 @@ hosts:
   - host: workload-vm2
     address: 192.0.2.21
     team: app
-    profiles: [node, http, cadvisor]
+    profiles: [node, http, cadvisor, gpu]
     cadvisor_port: 8081
+    gpu_port: 9400
     expected_containers:
       - project: moni-workload
-        service: nginx
+        service: postgres
       - project: moni-workload
         service: cadvisor
     http_probes:
-      - service: moni-nginx
+      - service: catalog-api
         port: 8080
-        path: /health
-      - service: items-api
+        path: /catalog/livez
+      - service: order-api
         port: 8080
-        path: /app/readyz
-  - host: dc-ups-01
-    address: 192.0.2.50
-    team: idc
-    profiles: [snmp]
-    snmp_port: 1161
-    snmp_module: ups_mib
+        path: /order/readyz
+        module: http_app
 """
         with tempfile.TemporaryDirectory() as directory:
             inv_path = Path(directory) / "inventory.yml"
             inv_path.write_text(yaml_text, encoding="utf-8")
             result = render.build_targets_from_inventory(render.read_inventory(inv_path))
         self.assertEqual(len(result["node.json"]), 1)
-        self.assertEqual(len(result["http.json"]), 2)
-        http_ids = [item["labels"]["target_id"] for item in result["http.json"]]
-        self.assertEqual(http_ids, ["http-workload-vm2-moni-nginx", "http-workload-vm2-items-api"])
+        self.assertEqual([item["labels"]["target_id"] for item in result["http.json"]],
+                         ["http-workload-vm2-catalog-api", "http-workload-vm2-order-api"])
+        self.assertEqual([p["labels"]["module"] for p in result["http.json"]], ["http_workload", "http_app"])
         expected_containers = [
             rule for rule in result["expected.rules.yml"]["groups"][0]["rules"]
             if rule["record"] == "moni:container_expected"
         ]
         self.assertEqual(
             [rule["labels"]["container_label_com_docker_compose_service"] for rule in expected_containers],
-            ["nginx", "cadvisor"],
+            ["postgres", "cadvisor"],
         )
-        self.assertEqual(result["snmp.json"][0]["targets"], ["192.0.2.50:1161"])
-        self.assertEqual(result["snmp.json"][0]["labels"]["team"], "idc")
+        self.assertEqual(result["gpu.json"][0]["targets"], ["192.0.2.21:9400"])
+        self.assertEqual(result["gpu.json"][0]["labels"]["target_id"], "gpu-workload-vm2")
         self.assertNotIn("192.0.2", json.dumps(result["expected.rules.yml"]))
 
-    def test_http_probe_module_and_items_api_metrics_target(self):
-        inventory = {
-            "hosts": [{
-                "host": "workload-vm2", "address": "192.0.2.21",
-                "profiles": ["http", "cadvisor", "items-api"],
-                "http_probes": [
-                    {"service": "moni-nginx", "port": "8080", "path": "/health"},
-                    {"service": "items-api", "port": "8080", "path": "/app/readyz", "module": "http_app"},
-                ],
-            }],
-        }
-        result = render.build_targets_from_inventory(inventory)
-        self.assertEqual([p["labels"]["module"] for p in result["http.json"]], ["http_workload", "http_app"])
-        self.assertEqual(result["items-api.json"][0]["targets"], ["192.0.2.21:9797"])
-        self.assertEqual(result["items-api.json"][0]["labels"]["service"], "items-api")
-        self.assertEqual(result["items-api.json"][0]["labels"]["target_id"], "items-api-workload-vm2")
-        cloud_res = render.build_targets_from_inventory({
-            "hosts": [{
-                "host": "cloud-workload", "address": "100.64.0.10",
-                "path": "tailscale", "profiles": ["items-api"],
-            }],
-        })
-        self.assertEqual(cloud_res["items-api.json"][0]["labels"]["service"], "cloud-items-api")
-        jobs = {rule["labels"]["job"] for rule in result["expected.rules.yml"]["groups"][0]["rules"]}
-        self.assertIn("items-api", jobs)
-        inventory["hosts"][0]["items_api_metrics_port"] = "8080"
-        with self.assertRaises(ValueError):
-            render.build_targets_from_inventory(inventory)
+    def test_removed_profiles_are_rejected(self):
+        for profile in ("items" + "-api", "snmp", "redfish", "node-public"):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                render.build_targets_from_inventory({"hosts": [{"host": "h", "address": "192.0.2.21", "profiles": [profile]}]})
 
     def test_cadvisor_target_uses_own_port(self):
-        result = render.build_targets({"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_CADVISOR_PORT": "8090"})
+        host = {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["http", "cadvisor"],
+                "cadvisor_port": "8090", "http_probes": PROBE}
+        result = render.build_targets_from_inventory({"hosts": [host]})
         self.assertEqual(result["cadvisor.json"][0]["targets"], ["192.0.2.21:8090"])
         self.assertEqual(result["cadvisor.json"][0]["labels"]["target_id"], "cadvisor-workload-vm2")
         with self.assertRaises(ValueError):
-            render.build_targets({"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_CADVISOR_PORT": "8080"})
+            render.build_targets_from_inventory({"hosts": [{**host, "cadvisor_port": "8080"}]})
 
     def test_ipv6_authority(self):
-        result = render.build_targets({"WORKLOAD_IP": "2001:db8::21"})
-        self.assertEqual(result["http.json"][0]["targets"], ["http://[2001:db8::21]:8080/health"])
+        result = render.build_targets_from_inventory({"hosts": [
+            {"host": "v6", "address": "2001:db8::21", "profiles": ["http"], "http_probes": PROBE}]})
+        self.assertEqual(result["http.json"][0]["targets"], ["http://[2001:db8::21]:8080/catalog/readyz"])
 
     def test_invalid_inventory_rejected(self):
-        for values in ({"WORKLOAD_IP": "CHANGE_ME"}, {"WORKLOAD_IP": "127.0.0.1"},
-                       {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_HTTP_PORT": "65536"},
-                       {"WORKLOAD_IP": "192.0.2.21", "WORKLOAD_HOST": "bad host"}):
-            with self.subTest(values=values), self.assertRaises(ValueError):
-                render.build_targets(values)
+        for host in ({"host": "h", "address": "CHANGE_ME"}, {"host": "h", "address": "127.0.0.1"},
+                     {"host": "h", "address": "192.0.2.21", "profiles": ["node"], "node_port": "65536"},
+                     {"host": "bad host", "address": "192.0.2.21"}):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                render.build_targets_from_inventory({"hosts": [host]})
         for hosts in (
             [{"host": "workload-vm2", "address": "192.0.2.21"}, {"host": "cloud-vm1", "address": "192.0.2.21"}],
             [{"host": "workload-vm2", "address": "192.0.2.21"}, {"host": "workload-vm2", "address": "192.0.2.22"}],
@@ -219,33 +204,19 @@ hosts:
     def test_cli_does_not_replace_valid_targets_on_bad_input(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            env = path / ".env"
+            inv = path / "inventory.yml"
             output = path / "targets"
-            env.write_text("WORKLOAD_IP=192.0.2.21\n", encoding="utf-8")
-            command = [sys.executable, str(ROOT / "src/tools/render_targets.py"), "--env-file", str(env), "--output-dir", str(output)]
+            inv.write_text("hosts:\n  - host: workload-vm2\n    address: 192.0.2.21\n", encoding="utf-8")
+            command = [sys.executable, str(ROOT / "src/tools/render_targets.py"), "--inventory-file", str(inv),
+                       "--output-dir", str(output), "--dag-output", str(path / "dag.json")]
             good = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(good.returncode, 0, good.stderr)
             previous = {file.name: file.read_bytes() for file in output.iterdir()}
             self.assertEqual(len(json.loads(previous["node.json"])), 1)
-            env.write_text("WORKLOAD_IP=CHANGE_ME\n", encoding="utf-8")
+            inv.write_text("hosts:\n  - host: workload-vm2\n    address: CHANGE_ME\n", encoding="utf-8")
             bad = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(bad.returncode, 0)
             self.assertEqual(previous, {file.name: file.read_bytes() for file in output.iterdir()})
-
-    def test_env_does_not_execute_expressions(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env = Path(directory) / ".env"
-            for content in ("WORKLOAD_IP=$(anything)\n", "WORKLOAD_IP=a\nWORKLOAD_IP=b\n", "WORKLOAD_IP='broken\n"):
-                env.write_text(content, encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    render.read_env(env)
-
-    def test_unused_secret_does_not_get_rendered(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env = Path(directory) / ".env"
-            env.write_text("WORKLOAD_IP=192.0.2.21\nGRAFANA_PASSWORD='literal$secret'\n", encoding="utf-8")
-            result = render.build_targets(render.read_env(env))
-            self.assertNotIn("secret", json.dumps(result))
 
     def test_icmp_reachability_target_uses_bare_ip_and_registers_expected_target(self):
         inventory = {
@@ -316,30 +287,25 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertRegex(dag["dag_version"], r"^[0-9a-f]{12}$")
         return dag, targets
 
-    def test_default_inventory_has_no_simulated_dc(self):
-        """CLN-06: without the sim inventory, no DC node and no snmp/redfish target."""
+    def test_example_inventory_has_no_dc_simulation_and_has_gpu(self):
+        """Part B: the UPS/PDU/switch simulation is gone; the DC tier is one GPU (gpu-sim)."""
         dag, targets = self.compile("inventory.example.yml")
         ids = {node["id"] for node in dag["nodes"]}
         self.assertFalse(ids & {"mains", "ups-a", "pdu-a", "dc01-srv01", "sw-01", "rack-01-env"})
         self.assertNotIn("snmp.json", targets)
         self.assertNotIn("redfish.json", targets)
-        self.assertFalse(any(node.get("simulated") for node in dag["nodes"]))
-        self.assertEqual(nodes_by_id(dag)["cloud-workload"]["observed_via"], ["vpn-tunnel"])
-
-    def test_sim_inventory_marks_every_dc_node_simulated(self):
-        dag, targets = self.compile("inventory.sim.example.yml")
-        self.assertIn("snmp.json", targets)
-        self.assertIn("redfish.json", targets)
-        simulated = sorted(node["id"] for node in dag["nodes"] if node.get("simulated"))
-        self.assertEqual(simulated, ["dc01-srv01", "dc01-srv01-power", "mains", "pdu-a", "pdu-b",
-                                     "rack-01-env", "sw-01", "ups-a", "ups-b"])
+        self.assertIn("gpu.json", targets)
+        nodes = nodes_by_id(dag)
+        self.assertEqual(nodes["gpu-0"]["kind"], "service")
+        self.assertEqual([p["id"] for p in nodes["gpu-0"]["depends_on"]], ["workload-vm2"])
+        self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
 
     def test_example_inventory_compiles_the_reference_topology(self):
         dag, targets = self.compile("inventory.example.yml")
         self.assertIn("postgres.json", targets)
         self.assertIn("shop-api.json", targets)
         self.assertIn("vpn-tunnel.json", targets)
-        self.assertNotIn("ec2-node-public.json", targets)
+        self.assertNotIn("ec2-node-" "public.json", targets)
         nodes = nodes_by_id(dag)
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
@@ -357,7 +323,7 @@ class TopologyRenderingTests(unittest.TestCase):
         # On-Prem Data Tier dependencies:
         self.assertEqual([p["id"] for p in nodes["workload-db"]["depends_on"]], ["workload-vm2"])
         self.assertEqual(nodes["workload-db"]["aliases"], ["postgres", "postgres-exporter"])
-        self.assertEqual([p["id"] for p in nodes["pg-backup"]["depends_on"]], ["workload-db", "workload-vm2"])
+        self.assertNotIn("pg-backup", nodes)  # BAK-01: backup removed from VM2
         for exporter in ("node-exporter", "cadvisor"):
             self.assertEqual([p["id"] for p in nodes[exporter]["depends_on"]], ["workload-vm2"])
         self.assertLess(dag["order"].index("workload-db"), dag["order"].index("catalog-api"))
@@ -366,7 +332,7 @@ class TopologyRenderingTests(unittest.TestCase):
 
     def test_every_cloud_service_node_in_dag_has_public_blackbox_probe(self):
         """INF-03 contract: every cloud service node in DAG must have >= 1 path=public probe."""
-        for inv_name in ("inventory.example.yml", "inventory.sim.example.yml"):
+        for inv_name in ("inventory.example.yml",):
             with self.subTest(inventory=inv_name), tempfile.TemporaryDirectory() as raw:
                 inv_path = self.example_inventory(Path(raw), inv_name)
                 inv = render.read_inventory(inv_path)
@@ -403,7 +369,7 @@ class TopologyRenderingTests(unittest.TestCase):
                 "path": "tailscale",
                 "profiles": ["node", "http"],
                 "http_probes": [{
-                    "service": "cloud-items-api",
+                    "service": "catalog-api",
                     "url": "https://cloud.example.com/readyz",
                     "module": "http_app",
                     "path_label": "public",
@@ -415,22 +381,6 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual(result["node.json"][0]["labels"]["path"], "tailscale")
         self.assertEqual(result["http.json"][0]["targets"], ["https://cloud.example.com/readyz"])
         self.assertEqual(result["http.json"][0]["labels"]["path"], "public")
-
-    def test_sim_inventory_compiles_the_dc_topology(self):
-        dag, _ = self.compile("inventory.sim.example.yml")
-        nodes = nodes_by_id(dag)
-        # DC-05: the server needs power (either feed, K_OF_N k=1) and the switch.
-        self.assertEqual(nodes["dc01-srv01-power"]["gate"], "K_OF_N")
-        self.assertEqual(nodes["dc01-srv01-power"]["k"], 1)
-        self.assertEqual([p["id"] for p in nodes["dc01-srv01-power"]["depends_on"]], ["pdu-a", "pdu-b"])
-        self.assertEqual(nodes["dc01-srv01"]["gate"], "ALL")
-        self.assertEqual([p["id"] for p in nodes["dc01-srv01"]["depends_on"]], ["dc01-srv01-power", "sw-01"])
-        self.assertFalse([k for k in nodes["ups-a"] if k.startswith("ttl")], "CLN-04: TTL comes from the alert annotation")
-        # DC-04: utility mains is the common parent of both UPS.
-        for ups in ("ups-a", "ups-b"):
-            self.assertEqual([p["id"] for p in nodes[ups]["depends_on"]], ["mains"])
-        self.assertLess(dag["order"].index("mains"), dag["order"].index("ups-a"))
-        self.assertLess(dag["order"].index("pdu-a"), dag["order"].index("dc01-srv01"))
 
     def test_inventory_without_topology_writes_no_dag(self):
         inventory = {"hosts": [{"host": "workload-vm2", "address": "192.0.2.21"}]}

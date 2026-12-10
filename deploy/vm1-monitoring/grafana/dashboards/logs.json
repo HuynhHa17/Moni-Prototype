@@ -46,7 +46,7 @@
     {
       "title": "05 · Máy chủ",
       "type": "link",
-      "url": "/d/moni-vm2/?${__url_time_range}",
+      "url": "/d/moni-host/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
@@ -58,9 +58,9 @@
       "includeVars": false
     },
     {
-      "title": "07 · DC (Mô phỏng)",
+      "title": "07 · GPU",
       "type": "link",
-      "url": "/d/moni-dc/?${__url_time_range}",
+      "url": "/d/moni-gpu/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },

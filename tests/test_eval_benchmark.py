@@ -13,10 +13,6 @@ eval_bench = importlib.util.module_from_spec(eval_spec)
 sys.modules[eval_spec.name] = eval_bench
 eval_spec.loader.exec_module(eval_bench)
 
-rto_spec = importlib.util.spec_from_file_location("backup_restore_bench", ROOT / "src/tools/backup_restore_bench.py")
-rto_bench = importlib.util.module_from_spec(rto_spec)
-sys.modules[rto_spec.name] = rto_bench
-rto_spec.loader.exec_module(rto_bench)
 
 
 class EvalBenchmarkTests(unittest.TestCase):
@@ -42,11 +38,12 @@ class EvalBenchmarkTests(unittest.TestCase):
             self.assertEqual(by_name[single_card_hybrid]["moni_msgs_per_incident"], 1.0)
 
         self.assertEqual(by_name["vm2_host_outage"]["moni_msgs_per_incident"], 1.0)
-        self.assertEqual(by_name["vm2_host_outage"]["raw_am_msgs_per_incident"], 18.0)
-        self.assertGreater(by_name["vm2_host_outage"]["noise_reduction_pct"], 90.0)
+        self.assertEqual(by_name["vm2_host_outage"]["raw_alerts_per_incident"], 9.0)
+        self.assertGreater(by_name["vm2_host_outage"]["noise_reduction_pct"], 85.0)  # (9 - 1) / 9
 
         self.assertEqual(by_name["db_outage"]["moni_msgs_per_incident"], 1.0)
-        self.assertEqual(by_name["db_outage"]["raw_am_msgs_per_incident"], 8.0)
+        self.assertEqual(by_name["db_outage"]["raw_alerts_per_incident"], 4.0)
+        self.assertIn("replay (mô phỏng, không phải số đo lab)", eval_bench.render_markdown_table(summary))
 
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "results.csv"
@@ -97,17 +94,174 @@ class EvalBenchmarkTests(unittest.TestCase):
         ):
             self.assertRegex(demo_sh, re.compile(pattern), f"Missing pattern {pattern!r} in demo.sh")
 
-    def test_backup_restore_dry_run_records_rto_and_parity(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            csv_path = Path(tmp) / "rto.csv"
-            res = rto_bench.run_dry_run(readyz_check=lambda: 200)
-            rto_bench.write_rto_csv(res, csv_path)
-            self.assertEqual(res.row_parity_ok, 1)
-            self.assertEqual(res.readyz_status, 200)
-            self.assertGreater(res.rto_seconds, 0.0)
-            with csv_path.open("r", encoding="utf-8") as f:
-                rows = list(csv.DictReader(f))
-            self.assertEqual(len(rows), 1)
+
+T0 = 1_765_000_000.0
+
+
+class FakeDb:
+    """Engine history as the live runner reads it; every answer is test data."""
+
+    def __init__(self, incidents=None, received=None, sent=None, counts=None, fail=False, open_count=0):
+        self.incidents = incidents if incidents is not None else []
+        self.received, self.sent = received, sent
+        self.counts = counts or {"sent": 0, "edited": 0, "raw": 0}
+        self.fail = fail
+        self.open_count = open_count
+        self.windows = {}
+        self.queried_since = []
+
+    def _check(self):
+        if self.fail:
+            raise eval_bench.MeasureError("psql lỗi: CalledProcessError")
+
+    def open_window(self, run_id, scenario, trial, started_at):
+        self.windows[1] = [run_id, scenario, trial, started_at, None]
+        return 1
+
+    def close_window(self, window_id, ended_at):
+        self.windows[window_id][4] = ended_at
+
+    def trial_incidents(self, since):
+        self._check()
+        self.queried_since.append(since)
+        # The real query filters on created_at / first_received_at >= since.
+        return [i for i in self.incidents if i["_created"] >= since or i.get("_episode_after", 0) >= since]
+
+    def first_received(self, alertname, since):
+        self._check()
+        return self.received
+
+    def first_card_sent(self, ids, since):
+        self._check()
+        return self.sent
+
+    def message_counts(self, since, until):
+        self._check()
+        return self.counts
+
+    def open_incident_count(self):
+        return self.open_count
+
+
+class FakeDeps:
+    def __init__(self, db, alert_after=60.0, firing=None):
+        self.db = db
+        self.t = T0
+        self.alert_after = alert_after
+        self.firing = firing or (lambda t: ["Watchdog"])
+        self.demo_calls = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+    def demo(self, scenario, action):
+        self.demo_calls.append(action)
+
+    def wait_metric(self, expr, timeout_s):
+        return self.t
+
+    def wait_alert(self, alertname, timeout_s):
+        self.t += self.alert_after
+        return self.t
+
+    def firing_alertnames(self):
+        return self.firing(self.t)
+
+
+class Args:
+    fault_token_file = None
+    fault_token = ""
+    ec2_ssh = "ubuntu@cloud-workload"
+    cooldown = 300.0
+
+
+def db_incident(created, status="resolved", root="workload-db", impacted=("catalog-api", "order-api")):
+    return {"id": int(created), "root": root, "br": {"impacted": list(impacted)}, "status": status,
+            "joined_existing": False, "_created": created,
+            "recovering_since": eval_bench._iso_from_epoch(created + 300),
+            "resolved_at": eval_bench._iso_from_epoch(created + 1200)}
+
+
+class LiveTrialMeasuresTests(unittest.TestCase):
+    """C3: the live runner reports what the lab did, never what was expected."""
+
+    SPEC = eval_bench.SCENARIOS["db_outage"]
+
+    def run_trial(self, db, **kw):
+        deps = FakeDeps(db, **kw)
+        return eval_bench.run_live_trial(self.SPEC, 1, Args(), deps, run_id="t"), deps
+
+    def test_database_error_gives_error_not_the_expected_value(self):
+        rec, _ = self.run_trial(FakeDb(fail=True))
+        self.assertEqual(rec.measure_error, 1)
+        self.assertEqual(rec.observed_root, "ERROR")
+        self.assertEqual(rec.observed_cards, "ERROR")
+        self.assertEqual((rec.root_correct, rec.impact_correct, rec.cards_correct), ("", "", ""))
+        self.assertEqual(rec.moni_msgs_sent, "ERROR")
+        summary = eval_bench.summarize([rec])[0]
+        self.assertEqual(summary["measure_errors"], 1)
+        self.assertEqual(summary["root_correct"], 0)
+        self.assertEqual(summary["root_accuracy_pct"], "")
+
+    def test_incident_open_before_t0_is_not_counted(self):
+        old = db_incident(T0 - 3600, status="open", root="catalog-api", impacted=())
+        new = db_incident(T0 + 30)
+        rec, _ = self.run_trial(FakeDb(incidents=[old, new]))
+        self.assertEqual(rec.observed_root, "workload-db")
+        self.assertEqual(rec.observed_cards, 1)
+        self.assertEqual(rec.root_correct, 1)
+
+    def test_card_sent_comes_from_notification_log_not_alert_time(self):
+        received = eval_bench._iso_from_epoch(T0 + 62)
+        sent = eval_bench._iso_from_epoch(T0 + 75)
+        rec, _ = self.run_trial(FakeDb(incidents=[db_incident(T0 + 30)], received=received, sent=sent))
+        self.assertNotEqual(rec.card_sent_at_iso, rec.alert_fired_at_iso)
+        self.assertEqual(rec.card_sent_at_iso, sent)
+        self.assertEqual(rec.detect_latency_s, 60.0)
+        self.assertEqual(rec.fired_to_received_s, 2.0)
+        self.assertEqual(rec.received_to_sent_s, 13.0)
+        self.assertEqual(rec.t0_to_sent_s, 75.0)
+        self.assertEqual(rec.mttr_s, 330.0)     # recovering_since = created + 300
+        self.assertEqual(rec.close_s, 1230.0)
+
+    def test_message_counts_come_from_the_database(self):
+        db = FakeDb(incidents=[db_incident(T0 + 30)], counts={"sent": 2, "edited": 5, "raw": 7})
+        rec, _ = self.run_trial(db)
+        self.assertEqual((rec.moni_msgs_sent, rec.moni_msgs_edited, rec.raw_alerts), (2, 5, 7))
+        summary = eval_bench.summarize([rec])[0]
+        self.assertEqual((summary["moni_msgs_sent_total"], summary["raw_alerts_total"]), (2, 7))
+
+    def test_window_is_closed_even_when_the_trial_is_interrupted(self):
+        db = FakeDb(incidents=[db_incident(T0 + 30)])
+        deps = FakeDeps(db)
+
+        def boom(scenario, action):
+            if action == "start":
+                raise KeyboardInterrupt
+        deps.demo = boom
+        with self.assertRaises(KeyboardInterrupt):
+            eval_bench.run_live_trial(self.SPEC, 1, Args(), deps, run_id="t")
+        self.assertIsNotNone(db.windows[1][4])
+
+
+class CooldownTests(unittest.TestCase):
+    def test_waits_while_an_alert_other_than_watchdog_fires(self):
+        deps = FakeDeps(FakeDb(), firing=lambda t: ["Watchdog", "ServiceSloSlowBurn"] if t < T0 + 600 else ["Watchdog"])
+        self.assertEqual(eval_bench.wait_cooldown(deps, 300.0), 0)
+        self.assertGreaterEqual(deps.t, T0 + 600)
+
+    def test_minimum_rest_even_when_clean(self):
+        deps = FakeDeps(FakeDb())
+        eval_bench.wait_cooldown(deps, 300.0)
+        self.assertGreaterEqual(deps.t, T0 + 300)
+
+    def test_gives_up_after_45_minutes_and_marks_dirty_start(self):
+        deps = FakeDeps(FakeDb(open_count=1))
+        self.assertEqual(eval_bench.wait_cooldown(deps, 300.0), 1)
+        self.assertGreaterEqual(deps.t, T0 + 45 * 60)
 
 
 if __name__ == "__main__":

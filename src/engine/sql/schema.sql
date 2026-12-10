@@ -89,3 +89,40 @@ CREATE TABLE IF NOT EXISTS engine_meta (
 
 CREATE INDEX IF NOT EXISTS idx_incidents_open        ON incidents (status, root_cause);
 CREATE INDEX IF NOT EXISTS idx_incident_episodes_ep  ON incident_episodes (episode_id);
+
+-- C1: one row per Telegram sendMessage/editMessageText call (ok or failed).
+CREATE TABLE IF NOT EXISTS notification_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id INTEGER REFERENCES incidents (id),
+    channel     TEXT    NOT NULL,
+    action      TEXT    NOT NULL CHECK (action IN ('send', 'edit')),
+    ok          INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    error       TEXT,
+    sent_at     TEXT    NOT NULL,
+    text_hash   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notification_log_inc ON notification_log (incident_id, sent_at);
+
+-- E1: benchmark/demo trial windows (the Engine never reads or writes them).
+CREATE TABLE IF NOT EXISTS test_windows (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     TEXT    NOT NULL,
+    scenario   TEXT    NOT NULL,
+    trial      INTEGER,
+    started_at TEXT    NOT NULL,
+    ended_at   TEXT
+);
+
+DROP VIEW IF EXISTS incidents_labeled;
+-- Same definition as schema_pg.sql: t0 in [started_at - 30 s, COALESCE(ended_at, started_at + 2 h) + 900 s].
+CREATE VIEW incidents_labeled AS
+SELECT i.*,
+       (SELECT tw.run_id FROM test_windows tw
+         WHERE ROUND((julianday(i.t0) - julianday(tw.started_at)) * 86400, 3) >= -30
+           AND ROUND((julianday(i.t0) - julianday(COALESCE(tw.ended_at, datetime(tw.started_at, '+2 hours')))) * 86400, 3) <= 900
+         ORDER BY tw.started_at DESC LIMIT 1) IS NOT NULL AS is_test,
+       (SELECT tw.run_id FROM test_windows tw
+         WHERE ROUND((julianday(i.t0) - julianday(tw.started_at)) * 86400, 3) >= -30
+           AND ROUND((julianday(i.t0) - julianday(COALESCE(tw.ended_at, datetime(tw.started_at, '+2 hours')))) * 86400, 3) <= 900
+         ORDER BY tw.started_at DESC LIMIT 1) AS test_run_id
+FROM incidents i;

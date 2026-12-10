@@ -9,7 +9,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
 ROLE=""
-WITH_SIM=0
 CHECK_ONLY=0
 DRY_RUN=0
 SKIP_IP_CHECK=0
@@ -22,7 +21,6 @@ Usage: ./bootstrap.sh --role <vm1|vm2|ec2> [options]
 
 Options:
   --role <vm1|vm2|ec2>   Target machine role to validate and bootstrap (required)
-  --sim                  Also enable Simulated Data Center profile (--profile sim)
   --check-only           Run all preflight validations without starting containers
   --dry-run              Print commands that would run without mutating host state
   --skip-ip-check        Skip verifying that bind IPs exist on local network interfaces
@@ -37,10 +35,6 @@ while [[ $# -gt 0 ]]; do
     --role)
       ROLE="${2:-}"
       shift 2
-      ;;
-    --sim)
-      WITH_SIM=1
-      shift
       ;;
     --check-only)
       CHECK_ONLY=1
@@ -222,7 +216,6 @@ case "$ROLE" in
     PG_PASS="$(read_env_var WORKLOAD_PG_PASSWORD "$ENV_FILE")"
     PG_SHOP_PASS="$(read_env_var WORKLOAD_PG_SHOP_PASSWORD "$ENV_FILE")"
     PG_EXP_PASS="$(read_env_var WORKLOAD_PG_EXPORTER_PASSWORD "$ENV_FILE")"
-    PG_BK_PASS="$(read_env_var WORKLOAD_PG_BACKUP_PASSWORD "$ENV_FILE")"
     VM2_TS_IP="$(read_env_var WORKLOAD_TS_IP "$ENV_FILE")"
     BIND_IP="$(read_env_var WORKLOAD_APP_BIND_IP "$ENV_FILE")"
     MON_TS_IP="$(read_env_var MONITORING_TS_IP "$ENV_FILE")"
@@ -230,7 +223,6 @@ case "$ROLE" in
     require_non_placeholder "WORKLOAD_PG_PASSWORD" "$PG_PASS"
     require_non_placeholder "WORKLOAD_PG_SHOP_PASSWORD" "$PG_SHOP_PASS"
     require_non_placeholder "WORKLOAD_PG_EXPORTER_PASSWORD" "$PG_EXP_PASS"
-    require_non_placeholder "WORKLOAD_PG_BACKUP_PASSWORD" "$PG_BK_PASS"
     check_local_bind_ip "WORKLOAD_TS_IP" "$VM2_TS_IP" 0
     check_local_bind_ip "WORKLOAD_APP_BIND_IP" "$BIND_IP" 0
     require_non_placeholder "MONITORING_TS_IP" "$MON_TS_IP"
@@ -297,6 +289,17 @@ case "$ROLE" in
       fail "${INVENTORY_FILE} is from the old items-api/nginx architecture. Recreate it from deploy/inventories/inventory.example.yml."
     fi
 
+    # A-CW: cloudwatch-exporter reads AWS keys only from this file (never from .env).
+    AWS_CRED_FILE="deploy/vm1-monitoring/prometheus/secrets/aws_credentials"
+    if [[ ! -f "$AWS_CRED_FILE" ]]; then
+      echo "Missing ${AWS_CRED_FILE} (read-only IAM user for cloudwatch-exporter). Create it with:" >&2
+      echo "  install -d -m 700 deploy/vm1-monitoring/prometheus/secrets" >&2
+      echo "  read -rp 'AWS access key id: ' K; read -rsp 'AWS secret access key: ' S; echo" >&2
+      echo "  printf '[default]\\naws_access_key_id = %s\\naws_secret_access_key = %s\\n' \"\$K\" \"\$S\" > ${AWS_CRED_FILE}; unset K S" >&2
+      echo "  chmod 644 ${AWS_CRED_FILE}   # the exporter runs as a non-root user inside the container" >&2
+      fail "cloudwatch-exporter needs ${AWS_CRED_FILE}."
+    fi
+
     # SEC-05: Shared secret file mounted read-only into Alertmanager (UID 65534) AND Engine (UID 10001).
     AM_DIR="deploy/vm1-monitoring/alertmanager"
     TG_FILE="${AM_DIR}/telegram_bot_token"
@@ -341,10 +344,6 @@ case "$ROLE" in
 esac
 
 echo "=== [2/3] Validating Docker Compose specification ==="
-PROFILE_ARGS=()
-if [[ "$WITH_SIM" -eq 1 && "$ROLE" != "ec2" ]]; then
-  PROFILE_ARGS=(--profile sim)
-fi
 
 case "$ROLE" in
   vm1) COMPOSE_FILE="deploy/vm1-monitoring/compose.yaml" ;;
@@ -352,7 +351,7 @@ case "$ROLE" in
   ec2) COMPOSE_FILE="deploy/ec2-cloud/compose.yaml" ;;
 esac
 
-run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "${PROFILE_ARGS[@]}" config -q
+run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config -q
 
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
   echo "=== [3/3] Preflight & config validation PASSED (--check-only) ==="
@@ -363,14 +362,14 @@ echo "=== [3/3] Applying idempotent stack convergence for '${ROLE}' ==="
 case "$ROLE" in
   vm1)
     reconcile_postgres_roles "$COMPOSE_FILE"
-    run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "${PROFILE_ARGS[@]}" up -d --build --remove-orphans
+    run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --build --remove-orphans
     # Re-apply SELECT grants after Engine initializes schema_pg.sql on first boot
     reconcile_postgres_roles "$COMPOSE_FILE"
     ;;
   vm2)
-    run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "${PROFILE_ARGS[@]}" pull
+    run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull
     reconcile_postgres_roles "$COMPOSE_FILE"
-    run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "${PROFILE_ARGS[@]}" up -d --remove-orphans
+    run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --remove-orphans
     ;;
   ec2)
     if [[ "$DRY_RUN" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then

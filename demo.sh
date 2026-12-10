@@ -52,7 +52,7 @@ Options:
 Hybrid Shoe Shop & Lab Scenarios (aliases in parentheses):
   vpn-cut             (vpn_tunnel_cut)           Cut Tailscale on EC2 (1 card: root=vpn-tunnel, IMPACTED=catalog-api,order-api; payment-mock UP)
   wan-slow            (wan_slow)                 Add 300ms netem delay ONLY on tailscale0 of VM2 (1 card: root=anomaly:catalog-api)
-  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api,pg-backup)
+  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api)
   payment-fault       (payment_fault|slo-5xx)    Inject 40% 5xx on payment-mock :9993 (1 card via ENG-01: root=anomaly:payment-mock)
   catalog-slow        (catalog_slow|latency-high) Inject 650ms latency on catalog-api :9991, refreshed every 10m (1 card via ENG-01: root=anomaly:catalog-api)
   payment-down        (payment_outage)           Stop payment-mock container on EC2 (1 card: root=payment-mock, IMPACTED=order-api; catalog-api UP)
@@ -65,8 +65,9 @@ Hybrid Shoe Shop & Lab Scenarios (aliases in parentheses):
   caddy-down                                     Stop public Caddy reverse proxy on EC2
   engine-down                                    Stop Engine webhook on VM1 (triggers EngineFailOpenRelay)
   engine-db-down                                 Stop Engine PostgreSQL on VM1 (moni_engine_ready=0 -> Fail-Open)
-  dc-ups-single                                  Simulated DC: put ups-a on battery (AT_RISK + TTL)
-  dc-blackout         (dc_2n_blackout)           Simulated DC: utility mains blackout across both UPS A & B
+  gpu-overheat        (gpu_overheat)             gpu-sim fan fault on GPU 0: temperature climbs past 85 degC (1 anomaly card at gpu-0)
+  gpu-ecc             (gpu_ecc)                  gpu-sim double-bit ECC error on GPU 0, XID 48 (1 anomaly card at gpu-0)
+  gpu-lost            (gpu_lost)                 gpu-sim GPU 0 falls off the bus: XID 79, then its series vanish (1 card: root=gpu-0)
 EOF
 }
 
@@ -218,6 +219,28 @@ post_fault() {
   fi
 }
 
+# Part B: gpu-sim /fault on VM2, called from VM1 over WORKLOAD_IP. GPU_FAULT_TOKEN comes from
+# .env and goes through a 0600 header file, never on the command line or in the output.
+GPU_SIM_URL="${GPU_SIM_URL:-http://${WORKLOAD_IP:-127.0.0.1}:${GPU_SIM_PORT:-9400}}"
+gpu_fault() {
+  local kind="$1" action="$2"
+  local payload="{\"gpu\": \"0\", \"type\": \"${kind}\", \"action\": \"${action}\"}"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][HTTP POST %s/fault (GPU_FAULT_TOKEN via 0600 file)] %s\n' "$GPU_SIM_URL" "$payload"
+    return 0
+  fi
+  if [[ -z "${GPU_FAULT_TOKEN:-}" ]]; then
+    echo "[ERROR] GPU_FAULT_TOKEN is empty in ${ENV_FILE}; gpu-sim answers 403." >&2
+    exit 1
+  fi
+  local hdr_file rc=0
+  hdr_file="$(umask 077 && mktemp)"
+  printf 'Authorization: Bearer %s\n' "$GPU_FAULT_TOKEN" > "$hdr_file"
+  curl -fsS -X POST "${GPU_SIM_URL}/fault" -H @"$hdr_file" -H 'Content-Type: application/json' -d "$payload" || rc=$?
+  rm -f "$hdr_file"
+  return "$rc"
+}
+
 clear_fault() {
   local target_url="$1"
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -348,8 +371,8 @@ do_reset() {
   run_vm2 "pkill -f moni_wan_slow_guard 2>/dev/null || true; sudo tc qdisc del dev tailscale0 root 2>/dev/null || true"
   run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
   run_vm2 "cd ~/Moni-Prototype && if [ -d /mnt/moni-disktest ]; then sudo bash deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
-  run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter pg-backup >/dev/null 2>&1 || true"
-  run_vm2 "cd ~/Moni-Prototype && if [ -f deploy/dc-sim/state/state.json ]; then python3 src/dcsim/simctl normal || true; fi"
+  run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter >/dev/null 2>&1 || true"
+  if [[ -n "${GPU_FAULT_TOKEN:-}" || "$DRY_RUN" -eq 1 ]]; then gpu_fault clear stop || true; fi
   if [[ -n "$EC2_SSH" ]]; then
     run_ec2 "pkill -f moni_vpn_cut_guard 2>/dev/null || true; sudo tailscale up >/dev/null 2>&1 || true; cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start node-exporter catalog-api order-api payment-mock >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
   fi
@@ -373,10 +396,34 @@ case "$CMD" in
     ;;
 esac
 
+# E1: record the trial window so incidents_labeled can tell test incidents from real ones.
+# eval_benchmark.py writes its own windows and sets MONI_SKIP_TEST_WINDOW=1.
+record_test_window() {
+  local action="$1"
+  [[ "${MONI_SKIP_TEST_WINDOW:-0}" == "1" ]] && return 0
+  [[ "$CMD" =~ ^[A-Za-z0-9_-]+$ ]] || return 0
+  # Only known scenarios (a case label in this file) get a window.
+  grep -Eq "^  ([A-Za-z0-9_-]+\|)*${CMD}(\|[A-Za-z0-9_-]+)*\)$" "${BASH_SOURCE[0]}" || return 0
+  if [[ -z "${POSTGRES_USER:-}" || -z "${POSTGRES_DB:-}" ]]; then
+    echo "[WARNING] POSTGRES_USER/POSTGRES_DB thiếu trong ${ENV_FILE}: không ghi test_windows." >&2
+    return 0
+  fi
+  local sql
+  if [[ "$action" == "start" ]]; then
+    sql="INSERT INTO test_windows (run_id, scenario, trial, started_at) VALUES ('demo-$(date -u +%Y%m%dT%H%M%SZ)', '${CMD}', NULL, now())"
+  else
+    sql="UPDATE test_windows SET ended_at = now() WHERE id = (SELECT id FROM test_windows WHERE scenario = '${CMD}' AND run_id LIKE 'demo-%' AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1)"
+  fi
+  run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml exec -T postgres psql -U '${POSTGRES_USER}' -d '${POSTGRES_DB}' -v ON_ERROR_STOP=1 -qAtc \"${sql}\" >/dev/null" \
+    || echo "[WARNING] Không ghi được test_windows (${action}); sự cố của lần thử này sẽ bị tính là thật." >&2
+}
+
 if [[ "$ACTION" != "start" && "$ACTION" != "stop" ]]; then
   echo "[ERROR] Scenario action must be 'start' or 'stop' (got '${ACTION}')" >&2
   exit 2
 fi
+
+[[ "$ACTION" == "start" ]] && record_test_window start
 
 case "$CMD" in
   vpn-cut|vpn_tunnel_cut)
@@ -403,7 +450,7 @@ case "$CMD" in
   db-down|db_outage)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop postgres"
-      print_eta "WorkloadDatabaseDown & ServiceHttpDown (1 thẻ duy nhất — gốc: workload-db, IMPACTED: catalog-api, order-api, pg-backup) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
+      print_eta "WorkloadDatabaseDown & ServiceHttpDown (1 thẻ duy nhất — gốc: workload-db, IMPACTED: catalog-api, order-api) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres"
     fi
@@ -432,7 +479,7 @@ case "$CMD" in
     fi
     ;;
 
-  payment-down|payment_outage|app-down|items_api_outage)
+  payment-down|payment_outage|app-down)
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop payment-mock"
       print_eta "ServiceHttpDown (1 thẻ duy nhất — gốc: payment-mock, IMPACTED: order-api; catalog-api vẫn phục vụ bình thường) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
@@ -500,7 +547,7 @@ case "$CMD" in
     fi
     ;;
 
-  caddy-down|nginx-down|nginx_outage)
+  caddy-down)
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "sudo systemctl stop caddy"
       print_eta "ServiceHttpDown (path=public trên cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
@@ -527,21 +574,30 @@ case "$CMD" in
     fi
     ;;
 
-  dc-ups-single)
+  gpu-overheat|gpu_overheat)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl on-battery ups-a --runtime 900"
-      print_eta "UpsOnBattery (vùng AT_RISK kèm dự báo TTL pin, mô phỏng) dự kiến bật sau khoảng 45–60 giây (for: 30s)."
+      gpu_fault fan start
+      print_eta "GpuOverheat (thẻ bất thường tại gpu-0) dự kiến bật sau khoảng 5–6 phút: nhiệt leo dần qua 85 °C trong 3–4 phút rồi for: 2m."
     else
-      run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl normal"
+      gpu_fault fan stop
     fi
     ;;
 
-  dc-blackout|dc_2n_blackout)
+  gpu-ecc|gpu_ecc)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl blackout"
-      print_eta "MainsPowerLost (gốc: mains, sập nguồn kép 2N mô phỏng) dự kiến bật sau khoảng 60–150 giây (for: 30s–1m)."
+      gpu_fault ecc start
+      print_eta "GpuEccDoubleBit (thẻ bất thường tại gpu-0, critical) dự kiến bật sau khoảng 15–30 giây (for: 0m)."
     else
-      run_vm2 "cd ~/Moni-Prototype && python3 src/dcsim/simctl normal"
+      gpu_fault ecc stop
+    fi
+    ;;
+
+  gpu-lost|gpu_lost)
+    if [[ "$ACTION" == "start" ]]; then
+      gpu_fault lost start
+      print_eta "GpuLost (1 thẻ, gốc: gpu-0, không có IMPACTED) dự kiến bật sau khoảng 2–2,5 phút: XID 79 trong 60 giây, series biến mất, rồi for: 1m."
+    else
+      gpu_fault lost stop
     fi
     ;;
 
@@ -551,3 +607,6 @@ case "$CMD" in
     exit 2
     ;;
 esac
+
+[[ "$ACTION" == "stop" ]] && record_test_window stop
+exit 0

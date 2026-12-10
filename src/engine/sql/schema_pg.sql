@@ -100,3 +100,50 @@ ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_due TIMESTAMPTZ;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_severity TEXT;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS merged_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE incidents ADD COLUMN IF NOT EXISTS recovering_since TIMESTAMPTZ;
+
+-- C1: one row per Telegram sendMessage/editMessageText call (ok or failed).
+-- Only a hash of the text is kept. Used to measure alert-to-card latency.
+CREATE TABLE IF NOT EXISTS notification_log (
+    id          BIGSERIAL   PRIMARY KEY,
+    incident_id BIGINT      REFERENCES incidents (id),
+    channel     TEXT        NOT NULL,
+    action      TEXT        NOT NULL CHECK (action IN ('send', 'edit')),
+    ok          BOOLEAN     NOT NULL,
+    error       TEXT,
+    sent_at     TIMESTAMPTZ NOT NULL,
+    text_hash   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notification_log_inc ON notification_log (incident_id, sent_at);
+
+-- E1: benchmark/demo trial windows. Written by eval_benchmark.py and demo.sh;
+-- the Engine never reads or writes this table.
+CREATE TABLE IF NOT EXISTS test_windows (
+    id         BIGSERIAL   PRIMARY KEY,
+    run_id     TEXT        NOT NULL,
+    scenario   TEXT        NOT NULL,
+    trial      INTEGER,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at   TIMESTAMPTZ
+);
+
+-- E1: one definition of the test window for dashboard, benchmark and baseline (L10).
+-- An open window counts until started_at + 2h; + 900 s (RECOVERY_HOLD) catches tail cards.
+DROP VIEW IF EXISTS incidents_labeled;
+DROP VIEW IF EXISTS test_window_ranges;
+CREATE VIEW test_window_ranges AS
+SELECT id, run_id, scenario, trial,
+       started_at - INTERVAL '30 seconds' AS lo,
+       COALESCE(ended_at, started_at + INTERVAL '2 hours') + INTERVAL '900 seconds' AS hi
+FROM test_windows;
+
+CREATE VIEW incidents_labeled AS
+SELECT i.*,
+       w.run_id IS NOT NULL AS is_test,
+       w.run_id AS test_run_id
+FROM incidents i
+LEFT JOIN LATERAL (
+    SELECT r.run_id FROM test_window_ranges r
+    WHERE i.t0 >= r.lo AND i.t0 <= r.hi
+    ORDER BY r.lo DESC
+    LIMIT 1
+) w ON TRUE;

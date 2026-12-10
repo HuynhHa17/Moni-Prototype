@@ -61,8 +61,6 @@ jobs:
         run: python -m unittest discover -s src/engine/tests -v
       - name: Run agent tests
         run: python -m unittest discover -s src/agents/tests -v
-      - name: Run dc-sim tests
-        run: python -m unittest discover -s src/dcsim/tests -v
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks
@@ -74,16 +72,14 @@ jobs:
           python3 src/tools/render_targets.py \
             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.example.yml) \
             --output-dir .runtime/prometheus/targets
-          # CLN-06: the simulated DC inventory must compile too (not used for promtool).
-          python3 src/tools/render_targets.py \
-            --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.sim.example.yml) \
-            --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
       - name: Create placeholder secret files for Alertmanager, Engine & EC2
         run: |
           # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.
           printf '000000000:ci-placeholder-telegram-token\n' > deploy/vm1-monitoring/alertmanager/telegram_bot_token
           printf 'ci-placeholder-deadman-token\n' > deploy/vm1-monitoring/alertmanager/deadman_token
           printf 'ci-placeholder-shop-db-pass\n' > deploy/ec2-cloud/secrets/shop_db_password
+          mkdir -p deploy/vm1-monitoring/prometheus/secrets
+          printf '[default]\naws_access_key_id = ci\naws_secret_access_key = ci\n' > deploy/vm1-monitoring/prometheus/secrets/aws_credentials
       - name: Validate Docker Compose fail-closed secrets (SEC-03) and specs
         run: |
           # SEC-03: compose config MUST fail when required passwords in .env.example are unset
@@ -102,7 +98,6 @@ jobs:
               -e 's/^WORKLOAD_PG_PASSWORD=.*/WORKLOAD_PG_PASSWORD=ci-wkl-admin-pass/' \
               -e 's/^WORKLOAD_PG_SHOP_PASSWORD=.*/WORKLOAD_PG_SHOP_PASSWORD=ci-wkl-shop-pass/' \
               -e 's/^WORKLOAD_PG_EXPORTER_PASSWORD=.*/WORKLOAD_PG_EXPORTER_PASSWORD=ci-wkl-exp-pass/' \
-              -e 's/^WORKLOAD_PG_BACKUP_PASSWORD=.*/WORKLOAD_PG_BACKUP_PASSWORD=ci-wkl-bk-pass/' \
               .env.example > .runtime/ci.env
           # Deleting any single required password line must make compose config fail immediately
           sed '/^GF_SECURITY_ADMIN_PASSWORD=/d' .runtime/ci.env > .runtime/ci_missing_pw.env
@@ -113,15 +108,10 @@ jobs:
           docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config -q
           docker compose --env-file .runtime/ci.env -f deploy/vm2-workload/compose.yaml config -q
           docker compose --env-file .runtime/ci.env -f deploy/ec2-cloud/compose.yaml config -q
-          docker compose --env-file .runtime/ci.env -f deploy/dc-sim/compose.yaml --profile sim config -q
-          docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml --profile sim config -q
-          docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml --profile cloudwatch config -q
-          docker compose --env-file .runtime/ci.env -f deploy/vm2-workload/compose.yaml --profile sim config -q
-          # CLN-06: without --profile sim neither simulator nor snmp/redfish exporters start.
-          ! docker compose --env-file .runtime/ci.env -f deploy/vm2-workload/compose.yaml config --services | grep -qx dc-sim
-          ! docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx redfish-exporter
-          ! docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx snmp-exporter
-          ! docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
+          # Part B: gpu-sim always runs on VM2 (no profile).
+          docker compose --env-file .runtime/ci.env -f deploy/vm2-workload/compose.yaml config --services | grep -qx gpu-sim
+          # A-CW: cloudwatch-exporter always runs (no profile).
+          docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
       - name: Validate bootstrap.sh and demo.sh preflight & dry-run
         run: |
           bash -n bootstrap.sh demo.sh
@@ -136,8 +126,8 @@ jobs:
           bash bootstrap.sh --role vm1 --dry-run --env-file .runtime/ci.env --inventory .runtime/ci.inventory.yml
           bash bootstrap.sh --role vm2 --dry-run --env-file .runtime/ci.env
           bash bootstrap.sh --role ec2 --dry-run --env-file .runtime/ci.env
-          # Verify demo.sh --dry-run across all Hybrid, On-Prem, Self-Health & Simulated DC scenarios
-          for sc in preflight status reset vpn-cut wan-slow db-down payment-fault catalog-slow payment-down cpu-high cpu-anomaly disk-full traffic-drop exporter-down vpn-and-cloud-down caddy-down engine-down engine-db-down dc-ups-single dc-blackout; do
+          # Verify demo.sh --dry-run across all Hybrid, On-Prem, Self-Health & GPU scenarios
+          for sc in preflight status reset vpn-cut wan-slow db-down payment-fault catalog-slow payment-down cpu-high cpu-anomaly disk-full traffic-drop exporter-down vpn-and-cloud-down caddy-down engine-down engine-db-down gpu-overheat gpu-ecc gpu-lost; do
             if [ "$sc" = "preflight" ] || [ "$sc" = "status" ] || [ "$sc" = "reset" ]; then
               bash demo.sh --dry-run --env-file .runtime/ci.env "$sc"
             else
@@ -190,21 +180,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Build Engine and dc-sim local images
+      - name: Build Engine local image
         run: |
           docker build -t moni-webhook:ci src/engine
-          docker build -t moni-dc-sim:ci src/dcsim
       - name: Scan Engine image with Trivy (advisory)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: moni-webhook:ci
-          format: table
-          exit-code: "0"
-          severity: HIGH,CRITICAL
-      - name: Scan dc-sim image with Trivy (advisory)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: moni-dc-sim:ci
           format: table
           exit-code: "0"
           severity: HIGH,CRITICAL

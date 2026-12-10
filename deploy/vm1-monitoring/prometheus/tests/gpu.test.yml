@@ -1,0 +1,118 @@
+rule_files:
+  - ../rules/gpu.yml
+evaluation_interval: 15s
+tests:
+  - name: GPU series disappear while the exporter is up fires GpuLost
+    interval: 15s
+    input_series:
+      - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
+        values: '1x40'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '60x8 stale'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GpuLost
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: GpuLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: down
+              type: service
+              job: gpu
+              instance: vm2:9400
+              host: workload-vm2
+              gpu: "0"
+              service: gpu-0
+            exp_annotations:
+              summary: "GPU 0 trên workload-vm2 biến mất khỏi exporter"
+              description: "GPU 0 có số liệu trong 10 phút qua nhưng nay không còn, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
+              action: "Xem XID gần nhất trên dashboard GPU, nvidia-smi và dmesg trên máy chủ GPU; GPU rớt bus cần reset hoặc khởi động lại máy."
+              dashboard: "/d/moni-gpu/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#gpulost"
+
+  - name: Exporter down is ExporterDown territory, not GpuLost
+    interval: 15s
+    input_series:
+      - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
+        values: '1x8 0x32'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '60x8 stale'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GpuLost
+        exp_alerts: []
+
+  - name: GPU with steady series does not fire GpuLost
+    interval: 15s
+    input_series:
+      - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
+        values: '1x40'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '60x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GpuLost
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: GpuOverheat
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: GpuEccDoubleBit
+        exp_alerts: []
+
+  - name: Double-bit ECC counter increase fires GpuEccDoubleBit at once
+    interval: 15s
+    input_series:
+      - series: 'DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '0x4 1x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GpuEccDoubleBit
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: anomaly
+              type: service
+              job: gpu
+              instance: vm2:9400
+              host: workload-vm2
+              gpu: "0"
+              service: gpu-0
+            exp_annotations:
+              summary: "GPU 0 trên workload-vm2 có lỗi ECC kép"
+              description: "Bộ đếm lỗi ECC kép (không sửa được) của GPU 0 tăng trong 10 phút qua. Dữ liệu tính toán trên GPU này có thể sai."
+              action: "Ngừng giao việc mới cho GPU 0, xem XID (48) trên dashboard GPU và lên kế hoạch cách ly hoặc thay GPU."
+              dashboard: "/d/moni-gpu/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#gpueccdoublebit"
+
+  - name: Temperature above 85 for 2 minutes fires GpuOverheat; 84 does not
+    interval: 15s
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '90x20'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="1",service="gpu-1"}'
+        values: '84x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GpuOverheat
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GpuOverheat
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              job: gpu
+              instance: vm2:9400
+              host: workload-vm2
+              gpu: "0"
+              service: gpu-0
+            exp_annotations:
+              summary: "GPU 0 trên workload-vm2 quá nhiệt (90 °C)"
+              description: "Nhiệt độ GPU 0 trên 85 °C liên tục 2 phút, gần ngưỡng giảm xung (SM clock giảm)."
+              action: "Kiểm tra quạt và luồng gió của máy chủ GPU, nhiệt độ phòng máy và tải đang chạy; xem SM clock trên dashboard GPU."
+              dashboard: "/d/moni-gpu/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#gpuoverheat"

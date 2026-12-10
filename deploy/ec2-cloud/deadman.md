@@ -61,6 +61,12 @@ Kiểm tra nhanh: `curl -s https://deadman.example.com/healthz` trả về `{"si
 
 Để trống `DEADMAN_URL` thì receiver `deadman` không có đích, `Watchdog` bị bỏ qua lặng lẽ và `alertmanager_notifications_failed_total` vẫn bằng 0.
 
+## Ai canh deadman?
+
+- deadman gửi `HEAD` tới check `hb-b` trên healthchecks.io mỗi phút. deadman chết hoặc EC2 tắt thì healthchecks.io báo vào nhóm heartbeat (đã kiểm khi tắt EC2).
+- VM1 **không** scrape deadman: job `deadman` và rule `ExternalDeadmanDown` đã bỏ vì Prometheus không có target nào cho chúng nên rule không bao giờ bắn.
+- **Hạn chế:** nếu bỏ healthchecks.io thì không còn gì canh deadman; khi đó cần khôi phục scrape `/healthz` qua Tailscale.
+
 ## Thử nghiệm
 
 Trên `VM1` chạy `docker compose stop alertmanager`. Khoảng 3 phút sau, Telegram nhận *"Lõi giám sát im lặng"*. Chạy `docker compose start alertmanager`: trong vòng 1 phút có tin *"đã có nhịp trở lại"*.

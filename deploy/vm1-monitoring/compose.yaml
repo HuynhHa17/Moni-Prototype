@@ -1,10 +1,18 @@
 name: moni-monitoring
 
+# F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
+# container; Loki keeps 14 days, so local json-file logs only need to be short.
+# Log options apply only to new containers: deploy with up -d --force-recreate.
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
 services:
   prometheus:
     image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
     restart: unless-stopped
     mem_limit: 1536m
+    logging: *default-logging
     cpus: "1.5"
     ports:
       - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:${PROMETHEUS_PORT:-9090}:9090"
@@ -28,6 +36,7 @@ services:
     image: prom/blackbox-exporter:v0.26.0@sha256:92e05d5fe0df01d3980518dc42f07b778a8997048b57392ebc7f7391ebd7bb06
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     cap_add:
       - NET_RAW
@@ -40,6 +49,7 @@ services:
     image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     pid: host
     command:
@@ -52,6 +62,7 @@ services:
     image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     restart: unless-stopped
     mem_limit: 256m
+    logging: *default-logging
     cpus: "0.5"
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-moni_history}"
@@ -74,6 +85,7 @@ services:
     image: grafana/grafana:12.3.0@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8
     restart: unless-stopped
     mem_limit: 512m
+    logging: *default-logging
     cpus: "0.75"
     depends_on:
       prometheus:
@@ -98,6 +110,7 @@ services:
     image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     ports:
       - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
@@ -131,6 +144,7 @@ services:
     image: moni-webhook:local
     restart: unless-stopped
     mem_limit: 256m
+    logging: *default-logging
     cpus: "0.5"
     depends_on:
       postgres:
@@ -163,6 +177,7 @@ services:
     image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     restart: unless-stopped
     mem_limit: 512m
+    logging: *default-logging
     cpus: "0.5"
     command: ["-config.file=/etc/loki/loki.yaml"]
     ports:
@@ -178,6 +193,7 @@ services:
     image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     command: ["run", "--server.http.listen-addr=:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
     environment:
@@ -191,12 +207,13 @@ services:
       - /etc/machine-id:/etc/machine-id:ro
       - alloy-data:/var/lib/alloy/data
 
-  # User-perspective background traffic generator on VM1: calls Nginx on VM2
+  # User-perspective background traffic generator on VM1: calls Caddy on EC2
   # and Caddy HTTPS on EC2 so SLO & anomaly rules have continuous live baselines.
   traffic-gen:
     image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
     restart: unless-stopped
     mem_limit: 48m
+    logging: *default-logging
     cpus: "0.15"
     read_only: true
     security_opt: ["no-new-privileges:true"]
@@ -211,32 +228,26 @@ services:
     volumes:
       - ../../src/agents/traffic_gen.py:/app/traffic_gen.py:ro
 
-  # DC-01/CLN-06 simulated exporters (defined in deploy/dc-sim/compose.yaml).
-  snmp-exporter:
-    extends:
-      file: ../dc-sim/compose.yaml
-      service: snmp-exporter
-    profiles: ["sim"]
-
-  redfish-exporter:
-    extends:
-      file: ../dc-sim/compose.yaml
-      service: redfish-exporter
-    profiles: ["sim"]
-
-  # Optional AWS CloudWatch Control Plane exporter (CLD, --profile cloudwatch).
+  # AWS CloudWatch exporter (A-CW): EC2 status check and CPU credit from the AWS API.
+  # Keys come from a read-only credentials file, never from environment (docker inspect).
+  # create_host_path: false -> compose refuses to start when the file is missing (fail-closed).
   cloudwatch-exporter:
     image: prom/cloudwatch-exporter:v0.16.0@sha256:71c2e988af061257ecec8dadf7ff1c98831bc82842e97a893b3eb7ede383b59f
-    profiles: ["cloudwatch"]
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     environment:
-      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
-      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
-      AWS_REGION: "${AWS_REGION:-ap-southeast-2}"
+      AWS_SHARED_CREDENTIALS_FILE: /run/secrets/aws_credentials
+      AWS_REGION: ap-southeast-2
     volumes:
       - ../ec2-cloud/cloudwatch-exporter.yml:/config/config.yml:ro
+      - type: bind
+        source: ./prometheus/secrets/aws_credentials
+        target: /run/secrets/aws_credentials
+        read_only: true
+        bind:
+          create_host_path: false
     command:
       - /config/config.yml
 
