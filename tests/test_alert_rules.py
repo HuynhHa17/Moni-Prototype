@@ -145,7 +145,7 @@ class EngineStateLabelTests(unittest.TestCase):
     LOST_MEASUREMENT = {"ExporterDown", "ScrapePathLost", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing",
                         "SwitchUnreachable", "ExternalDeadmanDown"}
     BUFFERING = {"UpsOnBattery", "UpsBatteryLow"}
-    ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
+    ANOMALIES = {"HostHighCpu", "LogIngestionStopped", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
                  "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
                  "BackupStale", "CloudCpuStealHigh", "CloudCpuCreditsLow",

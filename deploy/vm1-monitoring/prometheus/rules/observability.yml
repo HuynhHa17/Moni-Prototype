@@ -216,3 +216,22 @@ groups:
           action: "Kiểm tra dịch vụ moni-deadman và Caddy/Tailscale trên máy EC2; xác nhận VM1 vẫn còn định tuyến ra Internet/Tailscale."
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#externaldeadmandown"
+
+      # LOG-05: Loki received no log line from any host for 10 minutes (Loki down,
+      # scrape lost, or every Alloy stopped pushing). "or vector(0)" also fires when
+      # the counter is missing altogether (Loki stopped or never received a line).
+      - alert: LogIngestionStopped
+        expr: (sum(rate(loki_distributor_lines_received_total[10m])) or vector(0)) == 0
+        for: 10m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: collection
+          host: monitoring-vm1
+          service: loki
+        annotations:
+          summary: "Loki không nhận được dòng log nào trong 10 phút"
+          description: "Tổng tốc độ loki_distributor_lines_received_total bằng 0 (hoặc không có số liệu) liên tục ít nhất 10 phút. Log tập trung đang mất, link Log trên thẻ sự cố sẽ không có dữ liệu mới; đây không phải bằng chứng dịch vụ đang lỗi."
+          action: "Trên VM1 chạy docker compose ps loki alloy và docker compose logs --tail 50 loki; trên VM2/EC2 xem docker compose logs --tail 50 alloy và kiểm tra cổng 3100 của VM1 qua Tailscale."
+          dashboard: "/d/moni-logs/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#logingestionstopped"

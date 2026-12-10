@@ -59,6 +59,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
 | CloudCpuCreditsLow | `noise` | warning | `aws_ec2_cpucredit_balance_minimum < 20` (`path="public_api"`) | 5m | dimension_InstanceId, node=`cloud-workload` |
 | ExternalDeadmanDown | `collection` | critical | `up{job="deadman"} == 0` | 2m | job, instance |
+| LogIngestionStopped | `collection` | warning | `(sum(rate(loki_distributor_lines_received_total[10m])) or vector(0)) == 0` | 10m | host, service |
 | Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
@@ -371,6 +372,20 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** `VM1` đã sập — `VM1` vẫn đang chạy nhưng kênh báo động
   ngoài miền lỗi hiện mất khả năng canh chừng nếu `VM1` sập sau đó.
 - **Hết cảnh báo:** khi `VM1` scrape được `/healthz` của `deadman` trở lại.
+
+## LogIngestionStopped
+
+- **Quan sát:** Loki trên `VM1` không nhận được dòng log nào từ cả 3 máy trong
+  10 phút (`loki_distributor_lines_received_total` không tăng), hoặc Prometheus
+  không còn thấy số liệu này (Loki đã dừng).
+- **Kiểm tra đầu tiên:** trên `VM1` chạy `docker compose ps loki alloy` và
+  `docker compose logs --tail 50 loki`; trên VM2/EC2 xem
+  `docker compose logs --tail 50 alloy` và thử `curl -s http://<MONITORING_TS_IP>:3100/ready`
+  qua Tailscale.
+- **Không kết luận:** dịch vụ đang lỗi. Cảnh báo này chỉ nói log tập trung đang
+  mất, nên link **Log** trên thẻ sự cố sẽ không có dữ liệu mới; metric và cảnh
+  báo khác vẫn chạy bình thường.
+- **Hết cảnh báo:** khi Loki nhận lại dòng log (Alloy đẩy tiếp sau khi Loki lên).
 
 ## VpnTunnelDown
 
