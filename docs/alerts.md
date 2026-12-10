@@ -3,6 +3,12 @@
 Mỗi cảnh báo có `summary`, `description`, `action`, `dashboard` và `runbook`.
 Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-01.
 
+Mỗi mục bên dưới có dòng **Cơ sở tham số** cho biết ngưỡng và `for` lấy từ đâu:
+
+- **C** (chuẩn): theo tài liệu công khai, có ghi nguồn.
+- **S** (suy ra): tính từ cấu hình của chính hệ thống, có ghi phép tính.
+- **Đ** (đặt tạm): chưa có số liệu, chờ baseline/EVAL. Không đổi các giá trị này trước khi đo.
+
 Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc loại nào:
 
 | `moni_state` | Ý nghĩa | Engine xử lý | Cảnh báo |
@@ -108,19 +114,20 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   `up{job="icmp"} = 0` (`ProbeScrapeFailed`) hoặc target mất khỏi discovery
   (`TargetMissing`).
 - **Hết cảnh báo:** khi `probe_success{job="icmp"} = 1` với `up{job="icmp"} = 1`.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ServiceHttpDown
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
-  - Trực tiếp `items-api` cổng `:9898/livez` (tiến trình còn sống không) và `:9898/readyz` (kết nối PostgreSQL sẵn sàng không).
-  - Qua `moni-nginx` cổng `:8080/health` và `:8080/app/api/items`.
-  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2` (`/livez`, `/readyz` cho `cloud-items-api`).
-- **Tương quan trên DAG (`moni-nginx → items-api → workload-db`):**
-  - `/livez` đạt (`200`) nhưng `/readyz` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `items-api` và `moni-nginx` thuộc `IMPACTED`.
-  - Cả `/livez` lẫn `/readyz` lỗi khi `pg_up = 1` → gốc là **`items-api`**, `moni-nginx` thuộc `IMPACTED`.
-  - `/livez` và `/readyz` trên `:9898` vẫn `200` nhưng probe `:8080` lỗi → gốc là **`moni-nginx`**.
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`, mỗi vai trò hai probe: `/catalog/livez`, `/catalog/readyz`, `/order/livez`, `/order/readyz`, `/payment/livez`, `/payment/readyz`.
+  - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
+- **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
+  - `/livez` đạt (`200`) nhưng `/readyz` của `catalog-api` và `order-api` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `catalog-api` và `order-api` thuộc `IMPACTED`; `payment-mock` không bị ảnh hưởng.
+  - Probe của `payment-mock` lỗi khi `pg_up = 1` → gốc là **`payment-mock`**, `order-api` thuộc `IMPACTED`.
+  - Mọi probe của `EC2` cùng lỗi → xem `HostDown` của `cloud-workload` hoặc Caddy trên `EC2`.
 - **Kiểm tra đầu tiên:** trên host đích chạy `docker compose ps`, xem log container tương ứng và `curl` tới URL trong nhãn `instance` từ `VM1`.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ContainerDown
 
@@ -147,6 +154,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   thực tế trên từng phiên bản cAdvisor trước khi chốt vận hành. Với `for: 1m`,
   thời gian firing tối thiểu xấp xỉ freshness + 1 phút, chưa kể chu kỳ scrape,
   evaluation và Alertmanager.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ContainerHighMemory
 
@@ -169,6 +177,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Ngưỡng:** 70% trong 2 phút là provisional M2; so với baseline lab và hiệu
   chỉnh qua BSL-01. Không làm cạn RAM host hoặc tăng tải tới hard limit trong
   bài thử.
+- **Cơ sở tham số:** > 70 % `mem_limit`, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: RSS từng container so với limit).
 
 ## HostHighCpu
 
@@ -180,6 +189,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** dịch vụ lỗi hoặc chậm nếu probe HTTP vẫn đạt.
 - **Hết cảnh báo:** khi trung bình 2 phút xuống dưới **75%** (không phải 85%),
   hoặc khi mất `up = 1`.
+- **Cơ sở tham số:** > 85 % (hạ còn 75 % mới hết), `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: p99/max CPU từng máy).
 
 ## FilesystemAlmostFull
 
@@ -190,6 +200,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   trước khi xóa dữ liệu.
 - **Không kết luận:** ứng dụng đã lỗi ghi nếu ứng dụng không dùng mount đó.
 - **Hết cảnh báo:** khi mức dùng xuống dưới 90% với `up = 1`.
+- **Cơ sở tham số:** > 90 %, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (90 % là quy ước phổ biến, chưa có số liệu; baseline: tốc độ tăng đĩa → thời gian từ 90 % tới đầy).
 
 ## ExporterDown
 
@@ -202,6 +213,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** host đã tắt (cần HostDown, HST-01) hoặc dịch vụ vẫn ổn.
 - **Hết cảnh báo:** khi scrape thành công trở lại. Các cảnh báo CPU/disk của
   target đó không đánh giá trong lúc mất scrape.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ProbeScrapeFailed
 
@@ -213,6 +225,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** dịch vụ HTTP lỗi hoặc vẫn đạt.
 - **Hết cảnh báo:** khi Prometheus nhận lại kết quả probe; xem probe mới để
   biết HTTP đạt hay lỗi.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## TargetMissing
 
@@ -224,6 +237,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** host hay dịch vụ ổn vì các cảnh báo khác đã hết firing;
   chúng hết vì không còn dữ liệu.
 - **Hết cảnh báo:** khi series `up` của target xuất hiện lại.
+- **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## HostHighMemory
 
@@ -231,6 +245,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** chạy `free -h`, `ps -eo pid,comm,%mem --sort=-%mem | head` hoặc `docker stats --no-stream` trên host đích.
 - **Không kết luận:** dịch vụ đã chết OOM nếu container và probe HTTP vẫn bình thường.
 - **Hết cảnh báo:** khi mức sử dụng RAM xuống dưới 90% với `up = 1`.
+- **Cơ sở tham số:** > 90 %, `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: phân bố RAM từng máy, nhất là EC2 1 GiB).
 
 ## FilesystemInodesAlmostFull
 
@@ -238,6 +253,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** chạy `df -i <mountpoint>` và tìm thư mục chứa nhiều file nhỏ (log/cache/tmp) để xử lý an toàn.
 - **Không kết luận:** dung lượng byte cũng đã đầy; hai chỉ số độc lập nhau.
 - **Hết cảnh báo:** khi tỷ lệ sử dụng inode xuống dưới 90% với `up = 1`.
+- **Cơ sở tham số:** > 90 %, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (như FilesystemAlmostFull).
 
 ## PrometheusConfigReloadFailed
 
@@ -245,6 +261,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** chạy `promtool check config` và `promtool check rules`, kiểm tra log container `prometheus` trên VM1.
 - **Không kết luận:** Prometheus đã dừng; Prometheus vẫn chạy với bản cấu hình hợp lệ trước đó.
 - **Hết cảnh báo:** sau khi sửa lỗi cú pháp và reload cấu hình thành công.
+- **Cơ sở tham số:** `== 0` — **S**: metric nhị phân, 0 = lần nạp cấu hình gần nhất thất bại. `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## PrometheusRuleEvaluationFailures
 
@@ -252,6 +269,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** mở trang Rules của Prometheus và xem log container `prometheus` để tìm biểu thức PromQL lỗi (thường do xung đột nhãn `many-to-many`).
 - **Không kết luận:** toàn bộ cảnh báo bị mất; chỉ rule lỗi không đánh giá được.
 - **Hết cảnh báo:** khi không còn lượt đánh giá lỗi trong cửa sổ 5 phút.
+- **Cơ sở tham số:** `increase[5m] > 0` — **S**: bất kỳ lỗi tính rule nào cũng là lỗi (ngưỡng 0). `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## AlertmanagerNotificationFailed
 
@@ -259,6 +277,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** kiểm tra log `alertmanager`, trạng thái `webhook` (`/health`), sức khỏe PostgreSQL hoặc kết nối mạng/token Telegram.
 - **Không kết luận:** sự cố đã được xử lý; người trực hoặc kho lịch sử có thể đang bị thiếu bản ghi.
 - **Hết cảnh báo:** khi không còn lượt gửi thất bại trong cửa sổ 5 phút.
+- **Cơ sở tham số:** `increase[5m] > 0` — **S**: bất kỳ lần gửi lỗi nào cũng là lỗi (ngưỡng 0). `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## PrometheusTSDBNearCap
 
@@ -266,20 +285,23 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** mở trang TSDB Status của Prometheus kiểm tra số series và cardinality của các nhãn; kiểm tra dung lượng đĩa còn lại trên VM1.
 - **Không kết luận:** Prometheus đã ngừng ghi; TSDB sẽ tự cắt dữ liệu cũ sớm hơn 60 ngày khi chạm trần.
 - **Hết cảnh báo:** khi dung lượng TSDB giảm xuống dưới 85% mức trần.
+- **Cơ sở tham số:** `> 0.85` của 5 GiB — **S**: mẫu số lấy từ `--storage.tsdb.retention.size=5GB` trong compose VM1; 85 % chừa 0,75 GiB trước khi Prometheus tự xoá dữ liệu cũ. Tỉ lệ 85 % và `for: 5m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## ServiceSloFastBurn
 
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `items-api` vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="items-api"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
-- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `items-api` và `nginx` (`sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml logs --tail=100 items-api nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
-- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="items-api"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
+- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ một vai trò `shop-api` (`catalog-api`, `order-api`, `payment-mock`) vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="shop-api"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
+- **Kiểm tra đầu tiên:** bấm link **Log** trên thẻ (hoặc dashboard `08 · Log`), hay trên `EC2` chạy `sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml logs --tail=100 <service>`, đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
+- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="shop-api"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
 - **Hết cảnh báo:** ngay khi tỷ lệ lỗi 5xx trong cửa sổ ngắn `5m` giảm xuống `<= 1.44%` với `up = 1` (không phải chờ hết cửa sổ `1h`).
+- **Cơ sở tham số:** lỗi > 1,44 %, `for: 2m` — **C một phần**: 1,44 % = 14,4 × ngân sách lỗi 0,1 % (SLO 99,9 %), hệ số 14,4 theo *Google SRE Workbook*, chương "Alerting on SLOs" (multiwindow, multi-burn-rate). Cặp cửa sổ 1h + 5m cũng theo đúng bảng trong sách. Mục tiêu SLO 99,9 % (giả định cho shop lab) và `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## ServiceSloSlowBurn
 
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `items-api` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
-- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `items-api` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
+- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ một vai trò `shop-api` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
+- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log của vai trò bị cảnh báo (link **Log** trên thẻ), kiểm tra độ trễ upstream (`order-api` gọi `catalog-api`, `payment-mock`) và mức bão hòa tài nguyên.
 - **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
 - **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
+- **Cơ sở tham số:** lỗi > 0,6 %, `for: 15m` — **C một phần**: 0,6 % = 6 × ngân sách lỗi 0,1 %, hệ số 6 theo *Google SRE Workbook*, chương "Alerting on SLOs", cùng cặp cửa sổ 6h + 30m như sách. Mục tiêu SLO 99,9 % (giả định cho shop lab) và `for: 15m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## CpuUsageAnomaly
 
@@ -293,24 +315,27 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   (`moni_state: anomaly`), không lan truyền theo sơ đồ.
 - **Giới hạn:** cần ít nhất 3 giờ dữ liệu nền; tải đổi lâu dài sẽ trở thành
   nền mới sau vài giờ (khi đó để `HostHighCpu` lo phần ngưỡng tuyệt đối).
+- **Cơ sở tham số:** z > 3, chênh > 0,15, TB 5m so với 6h, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
 
 ## HttpTrafficAnomaly
 
 - **Quan sát:** số request/giây của dịch vụ lệch hơn 3 độ lệch chuẩn so với
   nền 6 giờ và chênh hơn 50%, liên tục 10 phút. Giá trị âm là sụt lưu lượng,
   dương là tăng vọt.
-- **Kiểm tra đầu tiên:** nếu sụt, kiểm tra nguồn gửi tải và đường vào nginx;
-  nếu tăng, xem log truy cập nginx tìm client hoặc đường dẫn mới.
+- **Kiểm tra đầu tiên:** nếu sụt, kiểm tra `traffic-gen` trên `VM1` và Caddy trên `EC2`;
+  nếu tăng, xem log Caddy (journald trên `EC2`) tìm client hoặc đường dẫn mới.
 - **Không kết luận:** dịch vụ sập; khi sập thật đã có `ServiceHttpDown`.
 - **Giới hạn:** bỏ qua dịch vụ có nền dưới 0.2 req/s.
+- **Cơ sở tham số:** |z| > 3, chênh > 50 % trung bình 6h, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
 
 ## HttpLatencyAnomaly
 
 - **Quan sát:** độ trễ p95 lệch hơn 3 độ lệch chuẩn so với nền 6 giờ, gấp ít
   nhất 1,5 lần và chậm hơn ít nhất 50 ms, liên tục 10 phút.
-- **Kiểm tra đầu tiên:** CPU/RAM container items-api và host cùng thời điểm, log
-  items-api tìm request chậm.
+- **Kiểm tra đầu tiên:** CPU/RAM container của vai trò bị cảnh báo và host `EC2` cùng thời
+  điểm, log của vai trò đó tìm request chậm; với `catalog-api`/`order-api` xem thêm độ trễ PostgreSQL trên `VM2`.
 - **Không kết luận:** dịch vụ lỗi; probe HTTP và tỷ lệ 5xx mới cho biết điều đó.
+- **Cơ sở tham số:** z > 3, > 1,5 × trung bình 6h và +0,05 s, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
 
 ## Watchdog
 
@@ -322,6 +347,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   `EngineLagging`.
 - **Không kết luận:** hệ thống khỏe chỉ vì Watchdog đang firing.
 - **Hết cảnh báo:** không bao giờ; nếu nó tắt thì Prometheus hoặc rule đã hỏng.
+- **Cơ sở tham số:** `vector(1)`, không có `for` — **S**: dead man's switch phải luôn bắn; deadman trên EC2 báo khi tín hiệu này ngừng.
 
 ## EngineDown
 
@@ -335,6 +361,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   thì cảnh báo không được tương quan và không có thẻ mới. Khi Engine khởi động
   lại, Reconciler tự gọi `GET /api/v2/alerts` để bù cảnh báo bỏ lỡ.
 - **Hết cảnh báo:** khi scrape webhook thành công trở lại.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## EngineLagging
 
@@ -345,6 +372,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** Engine đã chết (đó là EngineDown) hay Alertmanager hỏng
   hẳn; cần xem cả hai phía.
 - **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
+- **Cơ sở tham số:** `> 300 s`, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: độ trễ xử lý tối đa thực tế của Engine).
 
 ## EngineFailOpenRelay
 
@@ -362,6 +390,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   không có gốc chung và không có vùng ảnh hưởng).
 - **Hết cảnh báo:** khi `up{job="webhook"} == 1` và `moni_engine_ready == 1`
   trở lại, hoặc khi alert gốc hết firing.
+- **Cơ sở tham số:** `for: 1m` — **S**: bằng `for` của `EngineDown`, để chuyển tiếp chỉ bắt đầu khi Engine đã được xác nhận không sẵn sàng.
 
 ## ExternalDeadmanDown
 
@@ -372,6 +401,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** `VM1` đã sập — `VM1` vẫn đang chạy nhưng kênh báo động
   ngoài miền lỗi hiện mất khả năng canh chừng nếu `VM1` sập sau đó.
 - **Hết cảnh báo:** khi `VM1` scrape được `/healthz` của `deadman` trở lại.
+- **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## LogIngestionStopped
 
@@ -386,6 +416,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   mất, nên link **Log** trên thẻ sự cố sẽ không có dữ liệu mới; metric và cảnh
   báo khác vẫn chạy bình thường.
 - **Hết cảnh báo:** khi Loki nhận lại dòng log (Alloy đẩy tiếp sau khi Loki lên).
+- **Cơ sở tham số:** cửa sổ `[10m]`, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: khoảng im lặng log tự nhiên dài nhất).
 
 ## VpnTunnelDown
 
@@ -399,6 +430,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   máy Cloud; trạng thái instance trên bảng điều khiển của nhà cung cấp Cloud.
 - **Không kết luận:** máy ảo Cloud đã sập; từ VM1 không còn đường nào để biết.
 - **Hết cảnh báo:** khi ít nhất một target qua Tailscale phản hồi trở lại.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## MainsPowerLost
 
@@ -419,6 +451,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** điện lưới, aptomat tổng, máy phát; theo dõi thời gian
   pin trên thẻ để tắt có kiểm soát.
 - **Hết cảnh báo:** khi ít nhất một UPS của site về lại điện lưới.
+- **Cơ sở tham số:** tất cả UPS cùng site chạy pin/không có đầu ra, `for: 0s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng).
 
 ## UpsOutputLost
 
@@ -430,6 +463,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** trên lab, `src/dcsim/simctl status` ở VM2; với UPS
   thật, màn hình/nhật ký UPS và aptomat đầu vào.
 - **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
+- **Cơ sở tham số:** `ups_output_source == 2` (UPS-MIB: none), `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## UpsOnBattery
 
@@ -457,6 +491,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   WHERE ep.alertname IN ('UpsOnBattery', 'UpsBatteryLow', 'UpsOutputLost')
   ORDER BY ev.id;
   ```
+- **Cơ sở tham số:** `ups_output_source == 5` (UPS-MIB: battery), `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## UpsBatteryLow
 
@@ -467,6 +502,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   nhánh nguồn còn lại.
 - **Hết cảnh báo:** khi pin hồi phục/điện lưới trở lại, hoặc UPS ngắt nguồn ra
   (UpsOutputLost thay thế).
+- **Cơ sở tham số:** `ups_battery_status == 3` (UPS-MIB: batteryLow), `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## PduNoOutput
 
@@ -476,6 +512,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   Engine gom về một sự cố gốc ở UPS; PDU chỉ là nạn nhân (`IMPACTED`).
 - **Kiểm tra đầu tiên:** `PowerState` và `Mains/AC1` của PDU, rồi UPS cấp cho nó.
 - **Hết cảnh báo:** khi PDU bật và đầu vào có điện.
+- **Cơ sở tham số:** PDU tắt hoặc điện áp vào bằng 0, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## ServerPowerOff
 
@@ -485,6 +522,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   đều đang sập, sự cố gốc nằm ở phía nguồn và máy chủ là `IMPACTED`.
 - **Kiểm tra đầu tiên:** PDU A/B và UPS phía trên trước khi bật lại máy chủ.
 - **Hết cảnh báo:** khi BMC báo `PowerState On`.
+- **Cơ sở tham số:** `power_on == 0`, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## ServerPsuRedundancyLost
 
@@ -494,6 +532,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   đang mở (ví dụ UPS B hỏng) vì máy chủ nằm trong nhánh của gốc.
 - **Kiểm tra đầu tiên:** nhánh PDU/UPS cấp cho PSU ghi trong nhãn `psu`.
 - **Hết cảnh báo:** khi PSU có điện trở lại hoặc máy chủ tắt hẳn (ServerPowerOff).
+- **Cơ sở tham số:** một PSU mất điện vào khi máy vẫn chạy, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## DcTelemetryMissing
 
@@ -506,6 +545,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1164 và TCP
   8001-8003 từ VM1.
 - **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.
+- **Cơ sở tham số:** thiết bị mong đợi không có số liệu, `for: 2m` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## RackTempHigh
 
@@ -515,6 +555,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   lan truyền.
 - **Kiểm tra đầu tiên:** điều hòa, quạt, cửa tủ; nhiệt độ GPU của `dc01-srv01`.
 - **Hết cảnh báo:** khi nhiệt độ về dưới 32 °C (lab: `simctl temp 24`).
+- **Cơ sở tham số:** > 32 °C, `for: 1m` — **C**: giới hạn trên mức *cho phép* lớp A1 của ASHRAE TC 9.9 (khuyến nghị 18–27 °C). DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng. `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## RackHumidityOutOfRange
 
@@ -522,6 +563,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   liên tục 1 phút.
 - **Kiểm tra đầu tiên:** máy tạo/hút ẩm, điều hòa phòng máy.
 - **Hết cảnh báo:** khi độ ẩm về trong khoảng 20–80% (lab: `simctl humidity 45`).
+- **Cơ sở tham số:** < 20 % hoặc > 80 %, `for: 1m` — **C**: khoảng độ ẩm *cho phép* lớp A1 của ASHRAE TC 9.9. DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng. `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## GpuOverheat
 
@@ -531,6 +573,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   nằm trong nhánh của gốc (ví dụ đang mất điện một nhánh).
 - **Kiểm tra đầu tiên:** quạt máy chủ, RackTempHigh, tải GPU.
 - **Hết cảnh báo:** khi nhiệt độ GPU về dưới 85 °C (lab: `simctl gpu-cool`).
+- **Cơ sở tham số:** > 85 °C, `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (dựa trên khoảng nhiệt nhà sản xuất GPU thường công bố, chưa ghi nguồn cụ thể; DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng).
 
 ## GpuEccErrors
 
@@ -539,6 +582,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** nhật ký driver GPU; rút GPU khỏi lịch chạy job.
 - **Không kết luận:** máy chủ sập — máy chủ vẫn chạy, chỉ GPU không còn tin cậy.
 - **Hết cảnh báo:** khi bộ đếm về 0 (GPU được thay; lab: `simctl gpu-cool`).
+- **Cơ sở tham số:** `> 0` lỗi ECC không sửa được, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## SwitchPortDown
 
@@ -548,6 +592,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Engine:** `anomaly` trên node `sw-01`. Máy chủ còn NIC thứ hai nên chưa mất mạng.
 - **Kiểm tra đầu tiên:** cáp, module quang, card mạng phía máy chủ.
 - **Hết cảnh báo:** khi cổng có link trở lại (lab: `simctl port-up <cổng>`).
+- **Cơ sở tham số:** IF-MIB: oper ≠ up khi admin = up, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## SwitchUnreachable
 
@@ -559,6 +604,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   90 giây, để switch luôn tới Engine trước.
 - **Kiểm tra đầu tiên:** nguồn, đèn và cổng console của switch.
 - **Hết cảnh báo:** khi switch trả lời SNMP trở lại (lab: `simctl switch-up`).
+- **Cơ sở tham số:** switch mong đợi không có số liệu IF-MIB, `for: 30s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 30s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## ServerNetworkLinkDown
 
@@ -569,13 +615,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   định thì sự cố gốc là `sw-01`.
 - **Kiểm tra đầu tiên:** SwitchUnreachable / SwitchPortDown, cáp của cả hai NIC.
 - **Hết cảnh báo:** khi ít nhất một NIC có link trở lại.
+- **Cơ sở tham số:** mọi NIC mất link khi máy vẫn chạy, `for: 90s` — **S**: trạng thái nhị phân/mã trạng thái của thiết bị (DC mô phỏng: chỉ kiểm logic, không kiểm ngưỡng). `for: 90s` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## WorkloadDatabaseDown
 
-- **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`. Cùng lúc đó `:9898/readyz` của `items-api` trả `503 {"db":"down"}` trong khi `:9898/livez` vẫn trả `200`.
-- **Engine:** trên chuỗi phụ thuộc `moni-nginx → items-api → workload-db`, Engine quy thuộc sự cố gốc về **`workload-db`**, đánh dấu `items-api` và `moni-nginx` là `IMPACTED`.
+- **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`. Cùng lúc đó `/catalog/readyz` và `/order/readyz` trả `503` trong khi `/livez` vẫn trả `200`; `payment-mock` không dùng DB nên vẫn bình thường.
+- **Engine:** theo DAG (`catalog-api` và `order-api` phụ thuộc `workload-db`), Engine quy sự cố gốc về **`workload-db`**, đánh dấu `catalog-api`, `order-api` (và `pg-backup`) là `IMPACTED`.
 - **Kiểm tra đầu tiên:** `docker compose -f deploy/vm2-workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f deploy/vm2-workload/compose.yaml logs postgres`.
-- **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`); `items-api` tự động kết nối lại ở request kế tiếp mà không cần restart container (`/readyz` về `200` trong ≤ 15 giây).
+- **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`); `catalog-api` và `order-api` tự động kết nối lại ở request kế tiếp mà không cần restart container (`/readyz` về `200` trong ≤ 15 giây).
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## BackupStale
 
@@ -583,24 +631,28 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** xem nhật ký `docker compose -f deploy/vm2-workload/compose.yaml logs pg-backup`, kiểm tra dung lượng đĩa và danh sách 7 file `.dump` trong volume `workload-pg-backups` cùng file metric `/textfile/pg_backup.prom`.
 - **Không kết luận:** cơ sở dữ liệu chính đang sập — dịch vụ vẫn chạy, nhưng giới hạn mất dữ liệu tối đa (RPO 24h) không còn được đảm bảo nếu xảy ra sự cố đĩa.
 - **Hết cảnh báo:** khi `pg-backup` hoàn tất một bản `pg_dump -Fc` mới và vượt qua bước kiểm tra `pg_restore --list` (`moni_pg_backup_last_status = 1`).
+- **Cơ sở tham số:** > 26 h hoặc lần cuối lỗi — **S**: 26 h = chu kỳ `BACKUP_INTERVAL_SECONDS` 24 h + 2 h ân hạn. `for: 5m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## CloudCpuStealHigh
 
 - **Quan sát:** tỷ lệ `CPU steal` của máy Cloud (`mode="steal"`, `path="tailscale"`) vượt `10%` liên tục 3 phút (`moni_state: anomaly`).
 - **Kiểm tra đầu tiên:** `CPUCreditBalance` trên AWS CloudWatch và mức tải nền trên EC2.
 - **Hết cảnh báo:** khi `CPU steal` giảm xuống dưới `10%`.
+- **Cơ sở tham số:** steal > 10 %, `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: steal của EC2 t4g).
 
 ## CloudVmStatusCheckFailed
 
 - **Quan sát:** `aws_ec2_status_check_failed_maximum > 0` từ CloudWatch Exporter (`path="public_api"`) liên tục 1 phút.
 - **Kiểm tra đầu tiên:** trạng thái Instance/System Status Checks trong AWS EC2 Console (`ap-southeast-2`).
 - **Hết cảnh báo:** khi AWS báo status check đạt (`0`).
+- **Cơ sở tham số:** `> 0`, `for: 1m` — **C**: định nghĩa metric `StatusCheckFailed` của AWS EC2 (1 = kiểm tra trạng thái thất bại). `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## CloudCpuCreditsLow
 
 - **Quan sát:** `aws_ec2_cpucredit_balance_minimum < 20` liên tục 5 phút (`moni_state: anomaly`, `type: noise`).
 - **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t4g.micro` (`arm64`) hoặc cân nhắc nâng loại instance.
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
+- **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại).
 
 ## ScrapePathLost
 
@@ -608,3 +660,4 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Phân loại & Engine (`type: collection`, `moni_state: unknown`):** xác nhận dịch vụ trên Cloud vẫn sống và phục vụ người dùng bình thường — chỉ kênh thu thập metric qua VPN Tailscale (cổng `:9791–9793`) bị đứt hoặc chặn. Các luật SLO (`ServiceSloFastBurn`, `ServiceSloSlowBurn`) và bất thường (`HttpLatencyAnomaly`, `HttpTrafficAnomaly`) tự động giữ im lặng, tuyệt đối không báo lỗi giả. Nếu `VpnTunnelDown` bật đồng thời, Engine gộp `ScrapePathLost` của `payment-mock` vào sự cố gốc `vpn-tunnel`.
 - **Kiểm tra đầu tiên:** kiểm tra đường hầm Tailscale giữa `VM1` và `EC2` (`tailscale status`), tường lửa/bind cổng `:9791–9793` trên `EC2` và file `.runtime/prometheus/targets/shop-api.json` trên `VM1`.
 - **Hết cảnh báo:** khi Prometheus thu thập lại được `/metrics` (`up == 1`).
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
