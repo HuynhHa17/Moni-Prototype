@@ -97,7 +97,8 @@ def telegram(text):
     try:
         urllib.request.urlopen(f"https://api.telegram.org/bot{BOT}/sendMessage", body, timeout=10)
     except OSError as exc:
-        print(f"telegram failed: {exc}", flush=True)
+        # The bot token is part of the URL: log only the error type and HTTP code (LOG-06).
+        print(f"telegram failed: {type(exc).__name__} {getattr(exc, 'code', '')}".rstrip(), flush=True)
 
 
 def check(now, prober=probe_vm2):
