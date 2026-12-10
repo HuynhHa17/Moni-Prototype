@@ -152,7 +152,7 @@ if p.is_file():
         k, _, v = line.partition("=")
         k = k.strip()
         v = v.strip().strip("'\"")
-        if k.endswith("_BIND_IP") and v in ("0.0.0.0", "::", "*"):
+        if (k.endswith("_BIND_IP") or k.endswith("_TS_IP")) and v in ("0.0.0.0", "::", "*"):
             bad.append(f"{k}={v}")
 print(", ".join(bad))
 PY
@@ -220,27 +220,29 @@ reject_any_wildcard_bind_ip "$ENV_FILE"
 case "$ROLE" in
   vm2)
     PG_PASS="$(read_env_var WORKLOAD_PG_PASSWORD "$ENV_FILE")"
-    PG_APP_PASS="$(read_env_var WORKLOAD_PG_APP_PASSWORD "$ENV_FILE")"
+    PG_CAT_PASS="$(read_env_var WORKLOAD_PG_CATALOG_PASSWORD "$ENV_FILE")"
+    PG_ORD_PASS="$(read_env_var WORKLOAD_PG_ORDER_PASSWORD "$ENV_FILE")"
     PG_EXP_PASS="$(read_env_var WORKLOAD_PG_EXPORTER_PASSWORD "$ENV_FILE")"
     PG_BK_PASS="$(read_env_var WORKLOAD_PG_BACKUP_PASSWORD "$ENV_FILE")"
+    VM2_TS_IP="$(read_env_var WORKLOAD_TS_IP "$ENV_FILE")"
+    EC2_TS_IP="$(read_env_var CLOUD_TAILSCALE_IP "$ENV_FILE")"
     BIND_IP="$(read_env_var WORKLOAD_APP_BIND_IP "$ENV_FILE")"
-    ADMIN_IP="$(read_env_var WORKLOAD_ADMIN_BIND_IP "$ENV_FILE")"
-    FAULT_EN="$(read_env_var WORKLOAD_FAULT_ENABLED "$ENV_FILE")"
-    FAULT_TOK="$(read_env_var WORKLOAD_FAULT_TOKEN "$ENV_FILE")"
 
     require_non_placeholder "WORKLOAD_PG_PASSWORD" "$PG_PASS"
-    require_non_placeholder "WORKLOAD_PG_APP_PASSWORD" "$PG_APP_PASS"
+    require_non_placeholder "WORKLOAD_PG_CATALOG_PASSWORD" "$PG_CAT_PASS"
+    require_non_placeholder "WORKLOAD_PG_ORDER_PASSWORD" "$PG_ORD_PASS"
     require_non_placeholder "WORKLOAD_PG_EXPORTER_PASSWORD" "$PG_EXP_PASS"
     require_non_placeholder "WORKLOAD_PG_BACKUP_PASSWORD" "$PG_BK_PASS"
+    require_non_placeholder "CLOUD_TAILSCALE_IP" "$EC2_TS_IP"
+    check_local_bind_ip "WORKLOAD_TS_IP" "$VM2_TS_IP" 0
     check_local_bind_ip "WORKLOAD_APP_BIND_IP" "$BIND_IP" 0
-    check_local_bind_ip "WORKLOAD_ADMIN_BIND_IP" "${ADMIN_IP:-127.0.0.1}" 1
-    if [[ "${FAULT_EN:-0}" == "1" && -z "$FAULT_TOK" ]]; then
-      fail "${ENV_FILE}: WORKLOAD_FAULT_ENABLED=1 requires a non-empty WORKLOAD_FAULT_TOKEN."
-    fi
     ;;
 
   ec2)
     TS_IP="$(read_env_var CLOUD_TAILSCALE_IP "$ENV_FILE")"
+    VM2_TS_IP="$(read_env_var WORKLOAD_TS_IP "$ENV_FILE")"
+    PG_CAT_PASS="$(read_env_var WORKLOAD_PG_CATALOG_PASSWORD "$ENV_FILE")"
+    PG_ORD_PASS="$(read_env_var WORKLOAD_PG_ORDER_PASSWORD "$ENV_FILE")"
     ADMIN_IP="$(read_env_var CLOUD_ADMIN_BIND_IP "$ENV_FILE")"
     FAULT_EN="$(read_env_var CLOUD_FAULT_ENABLED "$ENV_FILE")"
     FAULT_TOK="$(read_env_var CLOUD_FAULT_TOKEN "$ENV_FILE")"
@@ -249,9 +251,28 @@ case "$ROLE" in
     if [[ ! "$TS_IP" =~ ^100\. ]]; then
       fail "${ENV_FILE}: CLOUD_TAILSCALE_IP='${TS_IP}' must be a Tailscale CGNAT address (100.x.y.z)."
     fi
+    require_non_placeholder "WORKLOAD_TS_IP" "$VM2_TS_IP"
+    require_non_placeholder "WORKLOAD_PG_CATALOG_PASSWORD" "$PG_CAT_PASS"
+    require_non_placeholder "WORKLOAD_PG_ORDER_PASSWORD" "$PG_ORD_PASS"
     check_local_bind_ip "CLOUD_ADMIN_BIND_IP" "${ADMIN_IP:-127.0.0.1}" 1
     if [[ "${FAULT_EN:-0}" == "1" && -z "$FAULT_TOK" ]]; then
       fail "${ENV_FILE}: CLOUD_FAULT_ENABLED=1 requires a non-empty CLOUD_FAULT_TOKEN."
+    fi
+
+    # INF-02: Materialize 0600 DB password files read by catalog-api and order-api (UID 10001).
+    EC2_SEC_DIR="deploy/ec2-cloud/secrets"
+    CAT_SEC_FILE="${EC2_SEC_DIR}/catalog_db_password"
+    ORD_SEC_FILE="${EC2_SEC_DIR}/order_db_password"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+      mkdir -p "$EC2_SEC_DIR"
+      install -m 600 /dev/null "$CAT_SEC_FILE"
+      printf '%s\n' "$PG_CAT_PASS" > "$CAT_SEC_FILE"
+      install -m 600 /dev/null "$ORD_SEC_FILE"
+      printf '%s\n' "$PG_ORD_PASS" > "$ORD_SEC_FILE"
+      sudo_prefix chown 10001:10001 "$CAT_SEC_FILE" "$ORD_SEC_FILE" 2>/dev/null || true
+      sudo_prefix chmod 600 "$CAT_SEC_FILE" "$ORD_SEC_FILE" 2>/dev/null || true
+    else
+      echo "[DRY-RUN] write ${CAT_SEC_FILE} and ${ORD_SEC_FILE} (chmod 600, chown 10001:10001)"
     fi
     ;;
 
@@ -263,6 +284,7 @@ case "$ROLE" in
     GF_PG_PASS="$(read_env_var GRAFANA_PG_PASSWORD "$ENV_FILE")"
     TG_TOKEN="$(read_env_var TELEGRAM_BOT_TOKEN "$ENV_FILE")"
     DEADMAN_URL_VAL="$(read_env_var DEADMAN_URL "$ENV_FILE")"
+    EC2_PUB_PW="$(read_env_var EC2_NODE_PUBLIC_PASSWORD "$ENV_FILE")"
 
     require_non_placeholder "WORKLOAD_IP" "$WORKLOAD_IP_VAL"
     check_local_bind_ip "MONITORING_BIND_IP" "$MON_BIND_IP" 0
@@ -313,6 +335,19 @@ case "$ROLE" in
       sudo_prefix chown 65534 "$DM_FILE" 2>/dev/null || true
     fi
 
+    # MON-01: Sync basic_auth password file for Prometheus job ec2-node-public (/metrics/node).
+    PROM_SEC_DIR="deploy/vm1-monitoring/prometheus/secrets"
+    PROM_PUB_FILE="${PROM_SEC_DIR}/ec2_node_basic_auth_password"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+      mkdir -p "$PROM_SEC_DIR"
+      install -m 600 /dev/null "$PROM_PUB_FILE"
+      printf '%s\n' "${EC2_PUB_PW:-placeholder-basic-auth}" > "$PROM_PUB_FILE"
+      sudo_prefix chown 65534 "$PROM_PUB_FILE" 2>/dev/null || true
+      sudo_prefix chmod 600 "$PROM_PUB_FILE" 2>/dev/null || true
+    else
+      echo "[DRY-RUN] write ${PROM_PUB_FILE} (chmod 600, chown 65534)"
+    fi
+
     echo "Compiling targets and topology DAG from ${INVENTORY_FILE}..."
     run_cmd python3 src/tools/render_targets.py --inventory-file "$INVENTORY_FILE"
     ;;
@@ -351,6 +386,11 @@ case "$ROLE" in
     run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "${PROFILE_ARGS[@]}" up -d --remove-orphans
     ;;
   ec2)
+    if [[ "$DRY_RUN" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+      if systemctl is-active --quiet prometheus-node-exporter 2>/dev/null; then
+        sudo_prefix systemctl disable --now prometheus-node-exporter || true
+      fi
+    fi
     run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" pull
     run_sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --remove-orphans
     if [[ -f /etc/caddy/Caddyfile ]] && command -v caddy >/dev/null 2>&1; then

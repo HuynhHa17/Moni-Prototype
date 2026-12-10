@@ -2,17 +2,23 @@ groups:
   - name: monitoring_coverage
     rules:
       - alert: ExporterDown
-        expr: up{job=~"node|cadvisor|items-api|blackbox-exporter"} == 0
+        expr: |
+          (up{job=~"node|ec2-node-public|cadvisor|shop-api|items-api|blackbox-exporter"} == 0)
+          unless on(host, service)
+          (
+            max by (host, service) (
+              (probe_success{job="http", path="public"} == 1)
+              and on(job, instance, host)
+              (up{job="http", path="public"} == 1)
+            ) == 1
+          )
         for: 1m
         keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown
-          # The DAG node that lost its measurement (inventory topology ids), so the
-          # Engine marks only that exporter UNKNOWN, not the whole host. Targets
-          # scraped over path=tailscale omit the workload-vm2 exporter alias so
-          # they resolve by host (e.g. cloud-workload) and correlate via vpn-tunnel.
-          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if eq $labels.job "items-api" }}{{ if $labels.service }}{{ $labels.service }}{{ else }}items-api{{ end }}{{ end }}'
+          type: collection
+          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if or (eq $labels.job "shop-api") (eq $labels.job "items-api") }}{{ $labels.service }}{{ end }}'
         annotations:
           summary: "Prometheus không thu thập được {{ $labels.job }} tại {{ $labels.instance }}"
           description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
@@ -20,13 +26,47 @@ groups:
           dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#exporterdown"
 
-      - alert: ProbeScrapeFailed
-        expr: up{job=~"http|icmp"} == 0
+      - alert: ScrapePathLost
+        expr: |
+          (
+            (up{job=~"shop-api|items-api"} == 0)
+            or
+            (
+              moni:target_expected{job=~"shop-api|items-api"}
+              unless on(job, host, service)
+              (up{job=~"shop-api|items-api"} == 1)
+            )
+          )
+          and on(host, service)
+          (
+            max by (host, service) (
+              (probe_success{job="http", path="public"} == 1)
+              and on(job, instance, host)
+              (up{job="http", path="public"} == 1)
+            ) == 1
+          )
         for: 1m
         keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown
+          type: collection
+          node: '{{ $labels.service }}'
+        annotations:
+          summary: "Mất kênh thu thập metric của {{ $labels.service }} trên {{ $labels.host }} nhưng dịch vụ vẫn sống qua Internet"
+          description: "Prometheus không thu thập được /metrics của {{ $labels.service }} liên tục ít nhất 1 phút, nhưng probe HTTPS công khai (path=public) tới /readyz vẫn trả 200. Đây là lỗi kênh thu thập/VPN, không phải sập dịch vụ; các luật SLO và anomaly tự động giữ im lặng."
+          action: "Kiểm tra đường hầm Tailscale giữa VM1 và {{ $labels.host }} (cổng metric :9791-9793) và file target shop-api.json trên VM1."
+          dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#scrapepathlost"
+
+      - alert: ProbeScrapeFailed
+        expr: up{job=~"http|icmp|vpn-tunnel"} == 0
+        for: 1m
+        keep_firing_for: 1m
+        labels:
+          severity: warning
+          moni_state: unknown
+          type: collection
         annotations:
           summary: "Không lấy được kết quả kiểm tra {{ $labels.job }} {{ $labels.instance }} trên {{ $labels.host }}"
           description: "Prometheus không scrape được Blackbox cho probe {{ $labels.job }} này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
@@ -40,6 +80,7 @@ groups:
         labels:
           severity: warning
           moni_state: unknown
+          type: collection
         annotations:
           summary: "Target {{ $labels.job }} ({{ $labels.target_id }}) của {{ $labels.host }} không còn trong Prometheus"
           description: "Inventory kỳ vọng có target này nhưng Prometheus không còn series up (mất khỏi service discovery hoặc bị relabel loại). Không có dữ liệu để đánh giá; các cảnh báo khác của target có thể đã hết firing vì thiếu dữ liệu."
@@ -55,6 +96,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: collection
         annotations:
           summary: "Prometheus tải lại cấu hình thất bại trên {{ $labels.instance }}"
           description: "prometheus_config_last_reload_successful = 0 liên tục ít nhất 1 phút. Cấu hình hoặc file rule mới có lỗi cú pháp và chưa được áp dụng."
@@ -68,6 +110,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: collection
         annotations:
           summary: "Prometheus gặp lỗi khi đánh giá rule trên {{ $labels.instance }}"
           description: "Có {{ $value | printf \"%.0f\" }} lượt đánh giá rule thất bại trong 5 phút gần nhất. Một số cảnh báo hoặc recording rule có thể không được cập nhật."
@@ -81,6 +124,7 @@ groups:
         labels:
           severity: critical
           moni_state: anomaly
+          type: collection
         annotations:
           summary: "Alertmanager gửi thông báo thất bại tới {{ $labels.integration }}"
           description: "Có {{ $value | printf \"%.0f\" }} lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh {{ $labels.integration }}. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
@@ -94,6 +138,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: collection
         annotations:
           summary: "Dung lượng TSDB của Prometheus đã vượt 85% trần 5GB"
           description: "TSDB đang chiếm {{ $value | humanizePercentage }} giới hạn 5GB (--storage.tsdb.retention.size). Prometheus có thể phải cắt bớt dữ liệu sớm hơn 60 ngày."
@@ -101,15 +146,13 @@ groups:
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheustsdbnearcap"
 
-  # Self-monitoring of the Correlation Engine (spec v12, sections 2 and 3.2).
-  # Alertmanager routes these three straight to Telegram (telegram-direct),
-  # so they still reach on-call when the Engine itself is broken.
   - name: engine_self_health
     rules:
       - alert: Watchdog
         expr: vector(1)
         labels:
           severity: none
+          type: noise
         annotations:
           summary: "Watchdog: nhịp tim của chuỗi Prometheus → Alertmanager → Engine và deadman"
           description: "Cảnh báo này luôn firing có chủ đích. Alertmanager gửi nó mỗi phút tới deadman trên EC2 (nếu đặt DEADMAN_URL) và tới Engine; Engine cập nhật engine_last_processed_timestamp_seconds. Mất nhịp này mới là sự cố."
@@ -122,6 +165,7 @@ groups:
         for: 1m
         labels:
           severity: critical
+          type: collection
         annotations:
           summary: "Correlation Engine (webhook) không được Prometheus thu thập"
           description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
@@ -134,6 +178,7 @@ groups:
         for: 2m
         labels:
           severity: critical
+          type: collection
         annotations:
           summary: "Correlation Engine còn sống nhưng không xử lý Watchdog quá 5 phút"
           description: "Tiến trình webhook vẫn trả /metrics nhưng đã {{ $value | printf \"%.0f\" }} giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
@@ -141,9 +186,6 @@ groups:
           dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginelagging"
 
-      # CLN-02 + FIX: Fail-Open bằng Prometheus thay cho failopen.py + WAL.
-      # Kích hoạt cả khi Engine ngừng scrape (up != 1) LẪN khi tiến trình còn
-      # sống nhưng mất kết nối PostgreSQL (moni_engine_ready == 0).
       - alert: EngineFailOpenRelay
         expr: |
           max without (alertstate) (
@@ -167,6 +209,7 @@ groups:
         labels:
           severity: critical
           moni_state: unknown
+          type: collection
         annotations:
           summary: "Không liên lạc được trạm canh ngoài miền lỗi deadman trên EC2 ({{ $labels.instance }})"
           description: "Prometheus trên VM1 không scrape được /healthz của tiến trình deadman ngoài miền lỗi liên tục 2 phút. Kênh báo động dự phòng khi VM1 sập hiện đang mất tác dụng."

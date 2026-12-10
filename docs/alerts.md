@@ -12,52 +12,57 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 | `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | UpsOnBattery, UpsBatteryLow |
 | `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | ServerPsuRedundancyLost, RackTempHigh, RackHumidityOutOfRange, Gpu*, SwitchPortDown, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
-Rule nào không có nhãn sẽ bị Engine coi là `down`; `tests/test_alert_rules.py`
-bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
+Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng thời nhãn `type` (`service` | `collection` | `noise`, MON-02) phân loại rõ lỗi dịch vụ, lỗi kênh thu thập và cảnh báo nhiễu/tài nguyên sớm. `tests/test_alert_rules.py` kiểm tra bắt buộc cả hai nhãn trên toàn bộ tập luật.
 
-| Cảnh báo | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
-|---|---|---|---|---|
-| ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
-| HostDown | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
-| ServiceSloFastBurn | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="items-api"} == 1` | 2m | host, service, instance |
-| ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="items-api"} == 1` | 15m | host, service, instance |
-| ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
-| ContainerHighMemory | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
-| HostHighCpu | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
-| HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
-| FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
-| FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
-| MainsPowerLost | critical | mọi UPS cùng `site` có `ups_output_source` 5 (battery) hoặc 2 (none), và ít nhất 1 UPS đang chạy pin hoặc pin cạn | 0s | site (nếu có), node=`mains` |
-| UpsOutputLost | critical | `ups_output_source{job="snmp"} == 2` (none) | 30s | host (= node UPS), instance |
-| UpsOnBattery | warning | `ups_output_source{job="snmp"} == 5` (battery) | 30s | host, instance |
-| UpsBatteryLow | critical | `ups_battery_status{job="snmp"} == 3` (low) | 30s | host, instance |
-| PduNoOutput | critical | `redfish_pdu_power_on == 0` hoặc điện áp đầu vào PDU = 0 V | 30s | host (= node PDU), instance, pdu |
-| ServerPowerOff | critical | `redfish_system_power_on == 0` | 30s | host (= node máy chủ), instance, system |
-| ServerPsuRedundancyLost | warning | `redfish_psu_input_ok == 0` khi máy chủ vẫn bật | 30s | host, instance, chassis, psu |
-| DcTelemetryMissing | warning | thiết bị `snmp` (UPS, cảm biến) / `redfish` trong inventory không có số liệu | 2m | job, host, target_id |
-| RackTempHigh | warning | `rack_temperature_celsius > 32` (ENTITY-SENSOR-MIB) | 1m | host, sensor |
-| RackHumidityOutOfRange | warning | `rack_humidity_percent` < 20 hoặc > 80 | 1m | host, sensor |
-| GpuOverheat | warning | `redfish_gpu_temperature_celsius > 85` | 1m | host, gpu |
-| GpuEccErrors | critical | `redfish_gpu_ecc_uncorrectable_total > 0` | 30s | host, gpu |
-| SwitchPortDown | warning | `if_oper_status != 1` khi `if_admin_status == 1` (IF-MIB) | 30s | host, ifIndex, ifDescr |
-| SwitchUnreachable | warning | switch trong inventory không trả bảng cổng IF-MIB | 30s | job, host, target_id |
-| ServerNetworkLinkDown | critical | mọi NIC của máy chủ `LinkDown` khi máy chủ vẫn bật | 90s | host |
-| ExporterDown | warning | `up{job=~"node\|cadvisor\|items-api\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
-| ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
-| TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
-| PrometheusConfigReloadFailed | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
-| PrometheusRuleEvaluationFailures | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
-| AlertmanagerNotificationFailed | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
-| PrometheusTSDBNearCap | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
-| CpuUsageAnomaly | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
-| HttpTrafficAnomaly | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="items-api"} == 1` | 10m | host, service, instance |
-| HttpLatencyAnomaly | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="items-api"} == 1` | 10m | host, service, instance |
-| WorkloadDatabaseDown | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
-| BackupStale | warning | `(time() - moni_pg_backup_last_success_timestamp_seconds > 26h) or (moni_pg_backup_last_status == 0)`, `up{job="node"} == 1` | 5m | host, instance |
-| Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
-| EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
-| EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
-| EngineFailOpenRelay | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) `unless on () (up{job="webhook"} == 1)` | 1m | relayed_alert + nhãn của alert gốc |
+| Cảnh báo | Loại (`type`) | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
+|---|---|---|---|---|---|
+| ServiceHttpDown | `service` | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
+| HostDown | `service` | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
+| ServiceSloFastBurn | `service` | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 2m | host, service, role, instance |
+| ServiceSloSlowBurn | `service` | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 15m | host, service, role, instance |
+| ContainerDown | `service` | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
+| ContainerHighMemory | `noise` | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
+| HostHighCpu | `noise` | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
+| HostHighMemory | `noise` | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
+| FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
+| FilesystemInodesAlmostFull | `noise` | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
+| MainsPowerLost | `service` | critical | mọi UPS cùng `site` có `ups_output_source` 5 (battery) hoặc 2 (none), và ít nhất 1 UPS đang chạy pin hoặc pin cạn | 0s | site (nếu có), node=`mains` |
+| UpsOutputLost | `service` | critical | `ups_output_source{job="snmp"} == 2` (none) | 30s | host (= node UPS), instance |
+| UpsOnBattery | `service` | warning | `ups_output_source{job="snmp"} == 5` (battery) | 30s | host, instance |
+| UpsBatteryLow | `service` | critical | `ups_battery_status{job="snmp"} == 3` (low) | 30s | host, instance |
+| PduNoOutput | `service` | critical | `redfish_pdu_power_on == 0` hoặc điện áp đầu vào PDU = 0 V | 30s | host (= node PDU), instance, pdu |
+| ServerPowerOff | `service` | critical | `redfish_system_power_on == 0` | 30s | host (= node máy chủ), instance, system |
+| ServerPsuRedundancyLost | `service` | warning | `redfish_psu_input_ok == 0` khi máy chủ vẫn bật | 30s | host, instance, chassis, psu |
+| DcTelemetryMissing | `collection` | warning | thiết bị `snmp` (UPS, cảm biến) / `redfish` trong inventory không có số liệu | 2m | job, host, target_id |
+| RackTempHigh | `noise` | warning | `rack_temperature_celsius > 32` (ENTITY-SENSOR-MIB) | 1m | host, sensor |
+| RackHumidityOutOfRange | `noise` | warning | `rack_humidity_percent` < 20 hoặc > 80 | 1m | host, sensor |
+| GpuOverheat | `noise` | warning | `redfish_gpu_temperature_celsius > 85` | 1m | host, gpu |
+| GpuEccErrors | `service` | critical | `redfish_gpu_ecc_uncorrectable_total > 0` | 30s | host, gpu |
+| SwitchPortDown | `noise` | warning | `if_oper_status != 1` khi `if_admin_status == 1` (IF-MIB) | 30s | host, ifIndex, ifDescr |
+| SwitchUnreachable | `collection` | warning | switch trong inventory không trả bảng cổng IF-MIB | 30s | job, host, target_id |
+| ServerNetworkLinkDown | `service` | critical | mọi NIC của máy chủ `LinkDown` khi máy chủ vẫn bật | 90s | host |
+| ExporterDown | `collection` | warning | `up{job=~"node\|ec2-node-public\|cadvisor\|shop-api\|items-api\|blackbox-exporter"} == 0` (trừ khi probe public `== 1`) | 1m | job, instance, host |
+| ScrapePathLost | `collection` | warning | mất scrape `shop-api` (`up == 0` hoặc series vắng) nhưng probe `path="public"` tới `/readyz` vẫn `== 1` | 1m | host, service, node |
+| ProbeScrapeFailed | `collection` | warning | `up{job=~"http\|icmp\|vpn-tunnel"} == 0` | 1m | job, host, instance |
+| TargetMissing | `collection` | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
+| PrometheusConfigReloadFailed | `collection` | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
+| PrometheusRuleEvaluationFailures | `collection` | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
+| AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
+| PrometheusTSDBNearCap | `collection` | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
+| CpuUsageAnomaly | `noise` | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
+| HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 10m | host, service, role, instance |
+| HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job=~"shop-api\|items-api"} == 1` | 10m | host, service, role, instance |
+| WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
+| BackupStale | `service` | warning | `(time() - moni_pg_backup_last_success_timestamp_seconds > 26h) or (moni_pg_backup_last_status == 0)`, `up{job="node"} == 1` | 5m | host, instance |
+| VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
+| CloudCpuStealHigh | `noise` | warning | `CPU steal` trên Cloud (`path="tailscale"`) > 10% | 3m | host, environment |
+| CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
+| CloudCpuCreditsLow | `noise` | warning | `aws_ec2_cpucredit_balance_minimum < 20` (`path="public_api"`) | 5m | dimension_InstanceId, node=`cloud-workload` |
+| ExternalDeadmanDown | `collection` | critical | `up{job="deadman"} == 0` | 2m | job, instance |
+| Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
+| EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
+| EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
+| EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`, `ExternalDeadmanDown`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
@@ -578,6 +583,13 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## CloudCpuCreditsLow
 
-- **Quan sát:** `aws_ec2_cpucredit_balance_minimum < 20` liên tục 5 phút (`moni_state: anomaly`).
+- **Quan sát:** `aws_ec2_cpucredit_balance_minimum < 20` liên tục 5 phút (`moni_state: anomaly`, `type: noise`).
 - **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t4g.micro` (`arm64`) hoặc cân nhắc nâng loại instance.
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
+
+## ScrapePathLost
+
+- **Quan sát:** Prometheus trên `VM1` không thu thập được `/metrics` của dịch vụ ứng dụng (`up{job=~"shop-api|items-api"} == 0` hoặc series mất khỏi discovery so với `moni:target_expected`) liên tục ít nhất 1 phút, **trong khi** probe HTTPS công khai (`job="http"`, `path="public"`) tới `/{role}/readyz` vẫn trả `HTTP 200` (`probe_success == 1`).
+- **Phân loại & Engine (`type: collection`, `moni_state: unknown`):** xác nhận dịch vụ trên Cloud vẫn sống và phục vụ người dùng bình thường — chỉ kênh thu thập metric qua VPN Tailscale (cổng `:9791–9793`) bị đứt hoặc chặn. Các luật SLO (`ServiceSloFastBurn`, `ServiceSloSlowBurn`) và bất thường (`HttpLatencyAnomaly`, `HttpTrafficAnomaly`) tự động giữ im lặng, tuyệt đối không báo lỗi giả. Nếu `VpnTunnelDown` bật đồng thời, Engine gộp `ScrapePathLost` của `payment-mock` vào sự cố gốc `vpn-tunnel`.
+- **Kiểm tra đầu tiên:** kiểm tra đường hầm Tailscale giữa `VM1` và `EC2` (`tailscale status`), tường lửa/bind cổng `:9791–9793` trên `EC2` và file `.runtime/prometheus/targets/shop-api.json` trên `VM1`.
+- **Hết cảnh báo:** khi Prometheus thu thập lại được `/metrics` (`up == 1`).

@@ -1714,6 +1714,95 @@ class ReadinessAndLockTests(unittest.TestCase):
         self.assertEqual(rig.engine.notifier.sent, 1)
 
 
+def shop_hybrid_topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres"]},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "payment-mock", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "catalog-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db"]},
+        {"id": "order-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db", "catalog-api", "payment-mock"]},
+    ]})
+
+
+class AnomalyParentChildChainTests(unittest.TestCase):
+    """ENG-01: parent-child anomaly correlation within ANOMALY_CHAIN_WINDOW (180 s)."""
+
+    def test_catalog_slow_then_order_slow_after_60s_folds_into_one_catalog_card(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(alert("HttpLatencyAnomaly", "fp-cat-lat", at(0),
+                       service="catalog-api", severity="warning", moni_state="anomaly"))
+        rig.clock.advance(60)
+        rig.send(alert("HttpLatencyAnomaly", "fp-ord-lat", at(60),
+                       service="order-api", severity="warning", moni_state="anomaly"))
+
+        open_incs = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:catalog-api"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        rig.clock.advance(5)
+        rig.engine.tick()
+        latest_card = rig.tg.calls[-1][2]
+        self.assertIn("HttpLatencyAnomaly@catalog-api", latest_card)
+        self.assertIn("HttpLatencyAnomaly@order-api", latest_card)
+
+    def test_payment_5xx_then_order_slo_burn_folds_into_one_payment_card(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(alert("ServiceSloFastBurn", "fp-pay-slo", at(0),
+                       service="payment-mock", severity="critical", moni_state="anomaly"))
+        rig.clock.advance(45)
+        rig.send(alert("ServiceSloFastBurn", "fp-ord-slo", at(45),
+                       service="order-api", severity="critical", moni_state="anomaly"))
+
+        open_incs = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:payment-mock"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_order_slow_before_catalog_slow_does_not_reverse_merge(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(alert("HttpLatencyAnomaly", "fp-ord-first", at(0),
+                       service="order-api", severity="warning", moni_state="anomaly"))
+        rig.clock.advance(60)
+        rig.send(alert("HttpLatencyAnomaly", "fp-cat-later", at(60),
+                       service="catalog-api", severity="warning", moni_state="anomaly"))
+
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
+        self.assertEqual(open_roots, ["anomaly:catalog-api", "anomaly:order-api"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_two_anomalies_10_minutes_apart_open_two_separate_cards(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        rig.send(alert("HttpLatencyAnomaly", "fp-cat-t0", at(0),
+                       service="catalog-api", severity="warning", moni_state="anomaly"))
+        rig.clock.advance(600)
+        rig.send(alert("HttpLatencyAnomaly", "fp-ord-t600", at(600),
+                       service="order-api", severity="warning", moni_state="anomaly"))
+
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
+        self.assertEqual(open_roots, ["anomaly:catalog-api", "anomaly:order-api"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_parent_anomaly_resolving_first_splits_child_into_its_own_card_next_round(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        cat_a = alert("HttpLatencyAnomaly", "fp-cat-split", at(0),
+                      service="catalog-api", severity="warning", moni_state="anomaly")
+        ord_a = alert("HttpLatencyAnomaly", "fp-ord-split", at(60),
+                      service="order-api", severity="warning", moni_state="anomaly")
+        rig.send(cat_a)
+        rig.clock.advance(60)
+        rig.send(ord_a)
+        self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
+                         ["anomaly:catalog-api"])
+
+        # Parent catalog-api anomaly resolves at t=240 while order-api anomaly keeps firing
+        rig.clock.advance(180)
+        rig.send(resolved(cat_a, at(240)))
+
+        open_incs = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:order-api"])
+        self.assertEqual(len(rig.tg.of("send")), 2, "child splits out onto its own card without being lost")
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()

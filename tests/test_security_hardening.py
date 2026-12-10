@@ -69,11 +69,23 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertNotIn("${POSTGRES_USER}", gf_ds)
 
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
-        self.assertIn("postgresql://app_rw:${WORKLOAD_PG_APP_PASSWORD", vm2_compose)
+        self.assertIn("${WORKLOAD_TS_IP:?WORKLOAD_TS_IP", vm2_compose)
         self.assertIn("postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD", vm2_compose)
         self.assertIn('POSTGRES_USER: "backup"', vm2_compose)
         self.assertTrue((ROOT / "deploy/vm1-monitoring/postgres/init/01-roles.sql").is_file())
         self.assertTrue((ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql").is_file())
+        self.assertTrue((ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").is_file())
+
+        ec2_compose = (ROOT / "deploy/ec2-cloud/compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("postgresql://catalog_app@${WORKLOAD_TS_IP", ec2_compose)
+        self.assertIn("postgresql://order_app@${WORKLOAD_TS_IP", ec2_compose)
+        self.assertIn('POSTGRES_PASSWORD_FILE: "/run/secrets/catalog_db_password"', ec2_compose)
+        self.assertIn('POSTGRES_PASSWORD_FILE: "/run/secrets/order_db_password"', ec2_compose)
+
+        hba_wrap = (ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").read_text(encoding="utf-8")
+        self.assertIn("catalog_app,order_app", hba_wrap)
+        self.assertIn("scram-sha-256", hba_wrap)
+        self.assertNotIn("0.0.0.0/0", hba_wrap)
 
     def test_sec03_compose_secrets_fail_closed_without_change_me_fallbacks(self):
         for cf in sorted((ROOT / "deploy").rglob("compose.yaml")):
@@ -88,16 +100,19 @@ class SecurityHardeningTests(unittest.TestCase):
 
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
         for var in (
+            "WORKLOAD_TS_IP",
+            "CLOUD_TAILSCALE_IP",
             "WORKLOAD_PG_PASSWORD",
-            "WORKLOAD_PG_APP_PASSWORD",
+            "WORKLOAD_PG_CATALOG_PASSWORD",
+            "WORKLOAD_PG_ORDER_PASSWORD",
             "WORKLOAD_PG_EXPORTER_PASSWORD",
             "WORKLOAD_PG_BACKUP_PASSWORD",
         ):
             self.assertIn(f"${{{var}:?", vm2_compose)
 
-    def test_sec04_caddyfile_restricts_deadman_ping_method_and_4kb_body(self):
+    def test_sec04_caddyfile_restricts_deadman_ping_method_and_16kb_body(self):
         caddy = (ROOT / "deploy/ec2-cloud/Caddyfile").read_text(encoding="utf-8")
-        self.assertIn("max_size 4KB", caddy)
+        self.assertIn("max_size 16KB", caddy)
         self.assertIn("method POST", caddy)
         self.assertIn("timeouts", caddy)
 

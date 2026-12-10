@@ -80,9 +80,9 @@ class DeadmanTests(unittest.TestCase):
             self.assertEqual(resp.status, 413)
             conn.close()
 
-            # 4. Valid authenticated ping <= 4 KiB -> 200 and updates last timestamp
+            # 4. Valid authenticated ping (e.g. ~8 KiB Watchdog payload <= 16 KiB) -> 200 and updates last timestamp
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("POST", "/ping", body=b'{"status":"firing"}', headers={"Authorization": "Bearer x"})
+            conn.request("POST", "/ping", body=b'{"status":"firing","pad":"' + b"x" * 8000 + b'"}', headers={"Authorization": "Bearer x"})
             resp = conn.getresponse()
             self.assertEqual(resp.status, 200)
             conn.close()
@@ -90,6 +90,46 @@ class DeadmanTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_mon03_external_heartbeat_sends_zero_body_head_from_0600_credential_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare_file = pathlib.Path(tmp) / "hb_bare"
+            bare_file.write_text("https://hc-ping.com/00000000-0000-0000-0000-000000000000\n", encoding="utf-8")
+            curl_file = pathlib.Path(tmp) / "hb_curl"
+            curl_file.write_text('# comment\nurl = "https://hc-ping.com/11111111-1111-1111-1111-111111111111"\n', encoding="utf-8")
+
+            self.assertEqual(
+                self.dm.load_secret_url(str(bare_file)),
+                "https://hc-ping.com/00000000-0000-0000-0000-000000000000",
+            )
+            self.assertEqual(
+                self.dm.load_secret_url(str(curl_file)),
+                "https://hc-ping.com/11111111-1111-1111-1111-111111111111",
+            )
+
+            captured = []
+
+            class FakeResp:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def fake_opener(req, timeout=10):
+                captured.append((req.get_method(), req.full_url, req.data, dict(req.header_items())))
+                return FakeResp()
+
+            ok = self.dm.ping_external_heartbeat(self.dm.load_secret_url(str(curl_file)), opener=fake_opener)
+            self.assertTrue(ok)
+            self.assertEqual(len(captured), 1)
+            method, url, data, headers = captured[0]
+            self.assertEqual(method, "HEAD")
+            self.assertIsNone(data, "Heartbeat MUST NOT send any POST body or internal labels")
+            self.assertEqual(url, "https://hc-ping.com/11111111-1111-1111-1111-111111111111")
+            self.assertEqual(headers.get("User-agent"), "hb-b/1.0")
 
 
 if __name__ == "__main__":

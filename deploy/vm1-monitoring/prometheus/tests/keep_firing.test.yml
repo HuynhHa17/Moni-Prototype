@@ -18,7 +18,7 @@ tests:
       - expr: 'ALERTS_FOR_STATE{alertname="ContainerDown"}'
         eval_time: 2m
         exp_samples:
-          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down"}'
+          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down",type="service"}'
             value: 0
       - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
         eval_time: 2m30s
@@ -68,7 +68,7 @@ tests:
       - expr: 'ALERTS_FOR_STATE{alertname="ContainerDown"}'
         eval_time: 6m45s
         exp_samples:
-          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down"}'
+          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down",type="service"}'
             value: 0
 
   - name: ContainerDown resolves keep_firing_for after the condition ends

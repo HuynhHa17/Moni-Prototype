@@ -1,0 +1,3 @@
+# Copy to /etc/moni-hb/hb-a.curl on VM1 (or /etc/moni-deadman/hb-b.curl on EC2),
+# chmod 0600, owned by root:root. Never commit real ping UUIDs to Git.
+url = "https://hc-ping.com/00000000-0000-0000-0000-000000000000"

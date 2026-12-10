@@ -4,20 +4,9 @@ groups:
   # Correlation Engine roots each alert at the device and walks the DAG.
   - name: dc_power
     rules:
-      # Battery reserve of each UPS in seconds (UPS-MIB gives minutes). CLN-04:
-      # buffering alerts copy it into their ttl_seconds annotation for the Engine.
       - record: ups_battery_runtime_seconds
         expr: label_replace(ups_estimated_minutes_remaining{job="snmp"} * 60, "ups", "$1", "host", "(.+)")
 
-      # DC-04: mains lost = every UPS of a site on battery or without output,
-      # and at least one of them actually on battery or with a depleted battery
-      # (two UPS that simply failed are two UPS faults, not a blackout).
-      # The condition stays true when the batteries run out (5 -> 2), so the
-      # incident rooted at mains is never interrupted (ENG-09).
-      # for: 0s and placed first on purpose: it must reach the Engine no later
-      # than UpsOnBattery (for: 30s) of the UPS scraped first, so the blackout
-      # opens one incident at mains instead of one per UPS. The UPS readings
-      # are already 30 s scrapes, so this adds no real flapping.
       - alert: MainsPowerLost
         expr: |
           (
@@ -30,6 +19,7 @@ groups:
         labels:
           severity: critical
           moni_state: down
+          type: service
           node: mains
         annotations:
           summary: "Mất điện lưới: mọi UPS{{ if $labels.site }} của site {{ $labels.site }}{{ end }} đang chạy pin hoặc đã ngắt nguồn ra"
@@ -44,6 +34,7 @@ groups:
         labels:
           severity: critical
           moni_state: down
+          type: service
         annotations:
           summary: "UPS {{ $labels.host }} không còn cấp điện ra (upsOutputSource = none)"
           description: "UPS báo không có nguồn ra liên tục ít nhất 30 giây: UPS hỏng hoặc pin đã cạn. Mọi PDU và máy chủ phía sau chỉ còn chạy nếu có nhánh nguồn khác."
@@ -57,13 +48,13 @@ groups:
         labels:
           severity: warning
           moni_state: buffering
+          type: service
         annotations:
           summary: "UPS {{ $labels.host }} mất điện lưới, đang chạy pin"
           description: "upsOutputSource = battery liên tục ít nhất 30 giây. Thiết bị phía sau vẫn có điện; số giây pin còn lại nằm trong annotation ttl_seconds để Engine báo TTL cho nhóm AT_RISK."
           action: "Xác nhận mất điện lưới ở nhánh này; chuẩn bị chuyển tải hoặc tắt có kiểm soát trước khi hết thời gian pin."
           dashboard: "/d/moni-overview/"
           runbook: "docs/alerts.md#upsonbattery"
-          # CLN-04: seconds of battery left; empty when unknown (Engine shows TTL = ?).
           ttl_seconds: '{{ with query (printf "ups_battery_runtime_seconds{ups=%q}" $labels.host) }}{{ . | first | value | printf "%.0f" }}{{ end }}'
 
       - alert: UpsBatteryLow
@@ -72,6 +63,7 @@ groups:
         labels:
           severity: critical
           moni_state: buffering
+          type: service
         annotations:
           summary: "Pin UPS {{ $labels.host }} sắp cạn (upsBatteryStatus = low)"
           description: "UPS báo pin yếu liên tục ít nhất 30 giây; thời gian còn lại dưới ngưỡng của thiết bị. Khi pin cạn UPS sẽ ngắt nguồn ra và cảnh báo UpsOutputLost thay thế."
@@ -89,6 +81,7 @@ groups:
         labels:
           severity: critical
           moni_state: down
+          type: service
         annotations:
           summary: "PDU {{ $labels.host }} không cấp điện cho rack"
           description: "PDU bị tắt (PowerState Off) hoặc đầu vào mất điện (0 V) liên tục ít nhất 30 giây. Nếu UPS cùng nhánh cũng báo lỗi thì UPS mới là nguyên nhân gốc."
@@ -102,6 +95,7 @@ groups:
         labels:
           severity: critical
           moni_state: down
+          type: service
         annotations:
           summary: "Máy chủ {{ $labels.host }} đã mất nguồn (BMC báo PowerState Off)"
           description: "BMC báo hệ thống tắt liên tục ít nhất 30 giây, thường do cả hai nguồn PSU mất điện. Workload chạy trên máy chủ này không còn phục vụ."
@@ -118,6 +112,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: service
         annotations:
           summary: "Máy chủ {{ $labels.host }} mất nguồn dự phòng ({{ $labels.psu }} không có điện)"
           description: "Máy chủ vẫn chạy nhưng một PSU mất điện đầu vào liên tục ít nhất 30 giây; chỉ còn một nhánh nguồn, sự cố tiếp theo sẽ làm máy chủ tắt."
@@ -136,6 +131,7 @@ groups:
         labels:
           severity: warning
           moni_state: unknown
+          type: collection
         annotations:
           summary: "Không đọc được số liệu SNMP/Redfish của {{ $labels.host }}"
           description: "Thiết bị có trong inventory nhưng không có số liệu ít nhất 2 phút. Trạng thái của thiết bị là chưa xác định; không phải bằng chứng thiết bị đã mất điện."
@@ -158,6 +154,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Nhiệt độ tủ {{ $labels.host }} cao: {{ $value }} °C"
           description: "Cảm biến tủ rack báo trên 32 °C (giới hạn cho phép ASHRAE A1) liên tục ít nhất 1 phút. Thiết bị vẫn chạy nhưng dễ tự hạ xung hoặc tự tắt nếu tiếp tục nóng."
@@ -171,6 +168,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Độ ẩm tủ {{ $labels.host }} ngoài ngưỡng: {{ $value }}%"
           description: "Độ ẩm tương đối ngoài khoảng 20–80% liên tục ít nhất 1 phút: quá khô dễ phóng tĩnh điện, quá ẩm dễ đọng nước."
@@ -184,6 +182,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "GPU {{ $labels.gpu }} của {{ $labels.host }} quá nóng: {{ $value }} °C"
           description: "BMC báo nhiệt độ GPU trên 85 °C liên tục ít nhất 1 phút; GPU sẽ tự giảm xung làm job chậm lại."
@@ -197,6 +196,7 @@ groups:
         labels:
           severity: critical
           moni_state: anomaly
+          type: service
         annotations:
           summary: "GPU {{ $labels.gpu }} của {{ $labels.host }} có lỗi ECC không sửa được"
           description: "BMC đếm được lỗi bộ nhớ ECC không sửa được trên GPU. Job đang chạy trên GPU này có thể đã cho kết quả sai hoặc bị dừng."
@@ -210,6 +210,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Cổng {{ $labels.ifDescr }} của switch {{ $labels.host }} mất kết nối"
           description: "Cổng đang bật (admin up) nhưng mất link liên tục ít nhất 30 giây: cáp, module quang hoặc card mạng phía bên kia có vấn đề."
@@ -217,14 +218,13 @@ groups:
           dashboard: "/d/moni-overview/"
           runbook: "docs/alerts.md#switchportdown"
 
-      # for 30s, faster than ServerNetworkLinkDown (90s): when the switch dies the
-      # Engine must see the switch first, so the server lands under node sw-01.
       - alert: SwitchUnreachable
         expr: moni:target_expected{job="snmp", snmp_module="if_mib"} unless on(host) if_oper_status{job="snmp"}
         for: 30s
         labels:
           severity: warning
           moni_state: unknown
+          type: collection
         annotations:
           summary: "Switch {{ $labels.host }} không trả lời SNMP"
           description: "Không đọc được bảng cổng của switch ít nhất 30 giây: switch mất điện, treo hoặc đường quản trị bị đứt. Trạng thái switch là chưa xác định."
@@ -241,6 +241,7 @@ groups:
         labels:
           severity: critical
           moni_state: down
+          type: service
         annotations:
           summary: "Máy chủ {{ $labels.host }} mất hết kết nối mạng"
           description: "Máy chủ vẫn bật nhưng mọi card mạng báo LinkDown liên tục ít nhất 90 giây; dịch vụ trên máy chủ không còn truy cập được."

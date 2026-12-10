@@ -1,6 +1,10 @@
-# Public HTTPS Reverse Proxy on EC2 (t4g.micro arm64): exposes only the application
-# port (:9898) of the local items-api container and POST /ping for deadman (:9097).
-# Never proxies metrics (:9797) or admin fault injection (:9999).
+# Public HTTPS Reverse Proxy on EC2 (t4g.micro arm64) — INF-02, MON-01, SEC-04:
+# - Routes Shoe Shop APIs (/api/products*, /api/stock* -> catalog-api :9891;
+#   /api/orders* -> order-api :9892; /api/pay* -> payment-mock :9893).
+# - Exposes per-role health probes (/{role}/readyz, /{role}/livez) for public Blackbox checks.
+# - Exposes /metrics/node protected by bcrypt Basic Auth -> local node-exporter :9100 (MON-01).
+# - Exposes POST /ping (max_size 16KB) -> deadman :9097 (SEC-04).
+# - Never proxies service metrics (:9791-9793) or admin fault injection (:9991-9993).
 {
 	servers {
 		timeouts {
@@ -19,7 +23,7 @@ cloud.example.com {
 	}
 	handle @deadman_post {
 		request_body {
-			max_size 4KB
+			max_size 16KB
 		}
 		reverse_proxy 127.0.0.1:9097
 	}
@@ -32,13 +36,62 @@ cloud.example.com {
 		respond "Method Not Allowed" 405
 	}
 
-	@app path /livez /readyz /api/* /app/*
-	handle @app {
-		uri strip_prefix /app
-		reverse_proxy 127.0.0.1:9898
+	# MON-01: non-VPN public HTTPS node-exporter path guarded by bcrypt basic_auth
+	@node_metrics {
+		method GET HEAD
+		path /metrics/node
+	}
+	handle @node_metrics {
+		basic_auth {
+			{$CADDY_METRICS_USER:moni_prom} {$CADDY_METRICS_BCRYPT_HASH}
+		}
+		rewrite * /metrics
+		reverse_proxy 127.0.0.1:9100
+	}
+
+	# INF-02: per-role Blackbox probes (path=public)
+	handle /catalog/readyz {
+		rewrite * /readyz
+		reverse_proxy 127.0.0.1:9891
+	}
+	handle /catalog/livez {
+		rewrite * /livez
+		reverse_proxy 127.0.0.1:9891
+	}
+	handle /order/readyz {
+		rewrite * /readyz
+		reverse_proxy 127.0.0.1:9892
+	}
+	handle /order/livez {
+		rewrite * /livez
+		reverse_proxy 127.0.0.1:9892
+	}
+	handle /payment/readyz {
+		rewrite * /readyz
+		reverse_proxy 127.0.0.1:9893
+	}
+	handle /payment/livez {
+		rewrite * /livez
+		reverse_proxy 127.0.0.1:9893
+	}
+
+	# INF-02: Shoe Shop public API routes
+	@catalog_api path /api/products /api/products/* /api/stock/*
+	handle @catalog_api {
+		reverse_proxy 127.0.0.1:9891
+	}
+
+	@order_api path /api/orders /api/orders/*
+	handle @order_api {
+		reverse_proxy 127.0.0.1:9892
+	}
+
+	@payment_api path /api/pay /api/pay/*
+	handle @payment_api {
+		reverse_proxy 127.0.0.1:9893
 	}
 
 	handle {
-		respond "Cloud Edge Service (EC2)" 200
+		respond "Hybrid Shoe Shop Cloud Edge (EC2 t4g.micro)" 200
 	}
 }

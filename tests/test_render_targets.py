@@ -337,22 +337,63 @@ class TopologyRenderingTests(unittest.TestCase):
     def test_example_inventory_compiles_the_reference_topology(self):
         dag, targets = self.compile("inventory.example.yml")
         self.assertIn("postgres.json", targets)
-        self.assertIn("items-api.json", targets)
+        self.assertIn("shop-api.json", targets)
+        self.assertIn("vpn-tunnel.json", targets)
+        self.assertIn("ec2-node-public.json", targets)
         nodes = nodes_by_id(dag)
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
-        self.assertEqual([p["id"] for p in nodes["cloud-items-api"]["depends_on"]], ["cloud-workload"])
-        self.assertEqual(nodes["cloud-items-api"]["observed_via"], ["vpn-tunnel"])
-        # Reversed causal chain: workload-vm2 -> workload-db -> items-api -> moni-nginx
+        # INF-03 Hybrid Shoe Shop dependencies:
+        self.assertEqual([p["id"] for p in nodes["payment-mock"]["depends_on"]], ["cloud-workload"])
+        self.assertEqual(nodes["payment-mock"]["observed_via"], ["vpn-tunnel"])
+        self.assertEqual(
+            [p["id"] for p in nodes["catalog-api"]["depends_on"]],
+            ["cloud-workload", "vpn-tunnel", "workload-db"],
+        )
+        self.assertEqual(
+            [p["id"] for p in nodes["order-api"]["depends_on"]],
+            ["catalog-api", "cloud-workload", "payment-mock", "vpn-tunnel", "workload-db"],
+        )
+        # On-Prem Data Tier dependencies:
         self.assertEqual([p["id"] for p in nodes["workload-db"]["depends_on"]], ["workload-vm2"])
         self.assertEqual(nodes["workload-db"]["aliases"], ["postgres", "postgres-exporter"])
-        self.assertEqual([p["id"] for p in nodes["items-api"]["depends_on"]], ["workload-db", "workload-vm2"])
-        self.assertEqual([p["id"] for p in nodes["moni-nginx"]["depends_on"]], ["items-api", "workload-vm2"])
-        self.assertEqual(nodes["moni-nginx"]["aliases"], ["nginx"])
+        self.assertEqual([p["id"] for p in nodes["pg-backup"]["depends_on"]], ["workload-db", "workload-vm2"])
         for exporter in ("node-exporter", "cadvisor"):
             self.assertEqual([p["id"] for p in nodes[exporter]["depends_on"]], ["workload-vm2"])
-        self.assertLess(dag["order"].index("workload-db"), dag["order"].index("items-api"))
-        self.assertLess(dag["order"].index("items-api"), dag["order"].index("moni-nginx"))
+        self.assertLess(dag["order"].index("workload-db"), dag["order"].index("catalog-api"))
+        self.assertLess(dag["order"].index("catalog-api"), dag["order"].index("order-api"))
+        self.assertLess(dag["order"].index("payment-mock"), dag["order"].index("order-api"))
+
+    def test_every_cloud_service_node_in_dag_has_public_blackbox_probe(self):
+        """INF-03 contract: every cloud service node in DAG must have >= 1 path=public probe."""
+        for inv_name in ("inventory.example.yml", "inventory.sim.example.yml"):
+            with self.subTest(inventory=inv_name), tempfile.TemporaryDirectory() as raw:
+                inv_path = self.example_inventory(Path(raw), inv_name)
+                inv = render.read_inventory(inv_path)
+                targets = render.build_targets_from_inventory(inv)
+                dag = render.build_dag_from_inventory(inv)
+                nodes = nodes_by_id(dag)
+                cloud_services = [
+                    nid for nid, node in nodes.items()
+                    if node.get("kind") == "service"
+                    and any(dep["id"] == "cloud-workload" for dep in node.get("depends_on", []))
+                ]
+                self.assertEqual(sorted(cloud_services), ["catalog-api", "order-api", "payment-mock"])
+                public_probes_by_svc: dict[str, list[dict]] = {}
+                for probe in targets["http.json"]:
+                    labels = probe["labels"]
+                    if labels.get("path") == "public":
+                        public_probes_by_svc.setdefault(labels["service"], []).append(probe)
+                for svc in cloud_services:
+                    self.assertGreaterEqual(
+                        len(public_probes_by_svc.get(svc, [])),
+                        1,
+                        f"{inv_name}: cloud service {svc!r} lacks a path=public Blackbox probe",
+                    )
+                    self.assertTrue(
+                        any(p["targets"][0].endswith("/readyz") for p in public_probes_by_svc[svc]),
+                        f"{inv_name}: cloud service {svc!r} lacks a /readyz public probe",
+                    )
 
     def test_http_probe_supports_explicit_url_and_path_label_override(self):
         inventory = {

@@ -1,26 +1,37 @@
-"""Dead man's switch for the monitoring core (CLN-03, SEC-04).
+"""Dead man's switch for the monitoring core (CLN-03, SEC-04, MON-03).
 
 Runs on EC2, outside VM1's failure domain. Alertmanager on VM1 POSTs its
 always-firing Watchdog to /ping every minute; when no ping arrives for
 DEADMAN_SILENCE seconds (180 by default) one Telegram message says the core
-went silent, and one more when pings come back. Standard library only.
+went silent, and one more when pings come back. Optionally sends a zero-body
+HEAD heartbeat every 60 s to an external check (`hb-b` URL read from a 0600
+credential file). Standard library only.
 """
 
 import hmac
 import http.server
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
 import urllib.request
 
-MAX_BODY_BYTES = 4096
+def _read_secret_file(file_path: str) -> str:
+    with open(file_path, encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+MAX_BODY_BYTES = 16384
 SILENCE = float(os.environ.get("DEADMAN_SILENCE", "180"))
-TOKEN = open(os.environ["DEADMAN_TOKEN_FILE"], encoding="utf-8").read().strip()
-BOT = open(os.environ["TELEGRAM_BOT_TOKEN_FILE"], encoding="utf-8").read().strip()
+TOKEN = _read_secret_file(os.environ["DEADMAN_TOKEN_FILE"])
+BOT = _read_secret_file(os.environ["TELEGRAM_BOT_TOKEN_FILE"])
 CHAT = os.environ["TELEGRAM_CHAT_ID"]
 PROBE_URL = os.environ.get("DEADMAN_PROBE_URL", "").strip()
+HC_URL_FILE = os.environ.get("DEADMAN_HC_URL_FILE", "").strip()
+HC_INTERVAL = float(os.environ.get("DEADMAN_HC_INTERVAL", "60"))
+
 DOWN_TEXT = "🔴 Lõi giám sát im lặng: không nhận được Watchdog từ VM1 quá {:.0f} giây."
 DOWN_VM1_ONLY_TEXT = "🔴 Chỉ riêng VM1 giám sát im lặng quá {:.0f} giây (VM2 vẫn phản hồi qua Tailscale)."
 DOWN_LAB_TEXT = "🔴 Cả phòng lab On-Prem im lặng quá {:.0f} giây (VM1 mất nhịp và VM2 không phản hồi)."
@@ -28,6 +39,38 @@ UP_TEXT = "🟢 Lõi giám sát đã có nhịp trở lại."
 
 state = {"last": time.time(), "silent": False}
 lock = threading.Lock()
+
+_CURL_URL_RE = re.compile(r'^\s*url\s*=\s*"?([^"\s]+)"?\s*$', re.IGNORECASE)
+
+
+def load_secret_url(file_path: str) -> str:
+    """Read ping URL from a 0600 file (supports bare URL or `url = "..."` curl -K format)."""
+    if not file_path or not os.path.isfile(file_path):
+        return ""
+    with open(file_path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _CURL_URL_RE.match(line)
+        if m:
+            return m.group(1).strip()
+        return line
+    return ""
+
+
+def ping_external_heartbeat(url: str, opener=urllib.request.urlopen) -> bool:
+    """MON-03: send zero-body HEAD request to external check (`hb-b`) with no internal labels."""
+    if not url:
+        return False
+    req = urllib.request.Request(url, data=None, method="HEAD", headers={"User-Agent": "hb-b/1.0"})
+    try:
+        with opener(req, timeout=10) as resp:
+            return 200 <= int(resp.status) < 400
+    except OSError as exc:
+        print(f"external heartbeat failed: {type(exc).__name__}", flush=True)
+        return False
 
 
 def probe_vm2(url: str = PROBE_URL) -> bool | None:
@@ -132,7 +175,17 @@ def watch():
         time.sleep(10)
 
 
+def heartbeat_loop():
+    while True:
+        url = load_secret_url(HC_URL_FILE)
+        if url:
+            ping_external_heartbeat(url)
+        time.sleep(max(15.0, HC_INTERVAL))
+
+
 if __name__ == "__main__":
     threading.Thread(target=watch, daemon=True).start()
+    if HC_URL_FILE:
+        threading.Thread(target=heartbeat_loop, daemon=True).start()
     addr = (os.environ.get("DEADMAN_LISTEN", "127.0.0.1"), int(os.environ.get("DEADMAN_PORT", "9097")))
     http.server.ThreadingHTTPServer(addr, Handler).serve_forever()

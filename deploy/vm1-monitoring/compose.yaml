@@ -22,6 +22,7 @@ services:
         bind:
           create_host_path: false
       - ./prometheus/rules:/etc/prometheus/rules:ro
+      - ./prometheus/secrets:/etc/prometheus/secrets:ro
       - prometheus-data:/prometheus
 
   blackbox:
@@ -167,7 +168,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       PYTHONUNBUFFERED: "1"
-      TRAFFIC_TARGETS: "${TRAFFIC_TARGETS:-http://${WORKLOAD_IP:-CHANGE_ME}:${WORKLOAD_HTTP_PORT:-8080}/app}"
+      TRAFFIC_TARGETS: "${TRAFFIC_TARGETS:-https://cloud.example.com}"
       TRAFFIC_RPS: "${TRAFFIC_RPS:-1.2}"
       TRAFFIC_PATTERN: "${TRAFFIC_PATTERN:-diurnal}"
       TRAFFIC_TZ_OFFSET_HOURS: "${TRAFFIC_TZ_OFFSET_HOURS:-7.0}"

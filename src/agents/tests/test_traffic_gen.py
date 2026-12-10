@@ -41,17 +41,19 @@ class TrafficGenTests(unittest.TestCase):
             seen.append((req.get_method(), req.full_url))
             return FakeResp(201 if req.get_method() == "POST" else 200)
 
-        self.assertEqual(traffic_gen.send_once("http://192.0.2.21:8080/app", rng=lambda: 0.9, urlopen=fake_open), 200)
-        self.assertEqual(traffic_gen.send_once("http://192.0.2.21:8080/app", rng=lambda: 0.05, urlopen=fake_open), 201)
-        self.assertEqual(seen[0], ("GET", "http://192.0.2.21:8080/app/api/items?limit=20"))
-        self.assertEqual(seen[1], ("POST", "http://192.0.2.21:8080/app/api/items"))
+        self.assertEqual(traffic_gen.send_once("https://live.cloud.internal", rng=lambda: 0.40, urlopen=fake_open), 200)
+        self.assertEqual(traffic_gen.send_once("https://live.cloud.internal", rng=lambda: 0.95, urlopen=fake_open), 200)
+        self.assertEqual(traffic_gen.send_once("https://live.cloud.internal", rng=lambda: 0.05, urlopen=fake_open), 201)
+        self.assertEqual(seen[0], ("GET", "https://live.cloud.internal/api/products?limit=20"))
+        self.assertEqual(seen[1], ("GET", "https://live.cloud.internal/api/orders?limit=10"))
+        self.assertEqual(seen[2], ("POST", "https://live.cloud.internal/api/orders"))
 
         def fail_502(req, timeout=5.0):
             raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b"err"))
 
-        self.assertEqual(traffic_gen.send_once("http://192.0.2.21:8080/app", urlopen=fail_502), 502)
+        self.assertEqual(traffic_gen.send_once("https://live.cloud.internal", urlopen=fail_502), 502)
         self.assertEqual(
-            traffic_gen.send_once("http://192.0.2.21:8080/app", urlopen=lambda *_a, **_k: (_ for _ in ()).throw(OSError("down"))),
+            traffic_gen.send_once("https://live.cloud.internal", urlopen=lambda *_a, **_k: (_ for _ in ()).throw(OSError("down"))),
             0,
         )
 

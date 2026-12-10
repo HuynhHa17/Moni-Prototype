@@ -1,14 +1,11 @@
-"""Lightweight user-perspective HTTP traffic generator running on VM1.
+"""Lightweight user-perspective HTTP traffic generator running on VM1 (OPS-01).
 
-Sends realistic background GET/POST requests to configured user entrypoints
-(Nginx on VM2 and Caddy HTTPS on EC2) so SLO burn-rate and anomaly baselines
-reflect real client traffic:
-- `diurnal` pattern (default): smooth 24-hour day/night cycle (off-peak night,
-  morning & afternoon peaks, midday dip), organic Poisson inter-arrival jitter,
-  and brief (~75 s) hourly micro-bursts ("đột biến ngắn") that exercise charts
-  and anti-flap guards without firing 10-minute sustained `HttpTrafficAnomaly`
-  false alarms during 24–72 h baseline windows.
-- `constant` pattern: steady `1 / TRAFFIC_RPS` pacing.
+Sends realistic diurnal GET/POST requests to the Hybrid Shoe Shop public HTTPS
+entrypoint on EC2 Caddy (`TRAFFIC_TARGETS`, e.g. `https://cloud.example.com`):
+- Reads (`1 - TRAFFIC_WRITE_RATIO`): `GET /api/products?limit=20`,
+  `GET /api/products/{1..50}`, and `GET /api/orders?limit=10`.
+- Writes (`TRAFFIC_WRITE_RATIO`): `POST /api/orders` (`order-api` -> `catalog-api`
+  stock reserve -> `payment-mock` -> PostgreSQL on VM2 over Tailscale).
 """
 
 from __future__ import annotations
@@ -26,6 +23,7 @@ import urllib.request
 
 PLACEHOLDERS = ("CHANGE_ME", "example.com")
 VALID_PATTERNS = ("diurnal", "constant")
+SHOE_COUNT = 50
 
 
 def parse_targets(raw: str) -> list[str]:
@@ -45,18 +43,13 @@ def parse_targets(raw: str) -> list[str]:
 def diurnal_multiplier(epoch_s: float, tz_offset_hours: float = 7.0) -> float:
     """Smooth 24h day/night traffic multiplier (mean ~1.0, night ~0.65x, peak ~1.38x)."""
     local_hour = ((epoch_s / 3600.0) + tz_offset_hours) % 24.0
-    # Primary 24h wave: trough around 02:30 local, broad daytime plateau
     primary = -0.34 * math.cos(2.0 * math.pi * (local_hour - 2.5) / 24.0)
-    # Secondary bimodal harmonic: morning (~09:30) and afternoon (~15:30) peaks with slight lunch dip
     bimodal = -0.06 * math.cos(4.0 * math.pi * (local_hour - 12.5) / 24.0)
     return max(0.45, round(1.0 + primary + bimodal, 4))
 
 
 def micro_burst_multiplier(epoch_s: float, duration_s: float = 75.0) -> float:
-    """Deterministic ~75s micro-burst once per hour (1.85x) at a hash-picked offset.
-
-    Avoids hour boundaries by placing the burst inside [300s, 3300s] of each hour.
-    """
+    """Deterministic ~75s micro-burst once per hour (1.85x) at a hash-picked offset."""
     hour_bucket = int(epoch_s // 3600)
     sec_in_hour = epoch_s - (hour_bucket * 3600)
     digest = hashlib.sha256(f"moni-burst-{hour_bucket}".encode("ascii")).digest()
@@ -88,7 +81,6 @@ def next_interval(
     mean_s = 1.0 / max(0.1, rate_rps)
     if pattern == "constant":
         return mean_s
-    # Poisson inter-arrival time clamped to avoid extreme stalls or tight spin loops.
     sample = expovariate(max(0.1, rate_rps))
     return max(0.05, min(mean_s * 4.0, sample))
 
@@ -96,25 +88,36 @@ def next_interval(
 def send_once(
     base_url: str,
     *,
-    write_ratio: float = 0.2,
+    write_ratio: float = 0.25,
     timeout: float = 5.0,
     rng=random.random,
     urlopen=urllib.request.urlopen,
 ) -> int:
-    is_write = rng() < write_ratio
-    url = f"{base_url}/api/items"
-    if is_write:
-        body = json.dumps({"title": f"synthetic-{int(time.time() * 1000) % 1_000_000}"}).encode("utf-8")
+    draw = rng()
+    if draw < write_ratio:
+        # Full hybrid transaction: order-api -> catalog-api -> payment-mock -> VM2 Postgres
+        product_id = (int(time.time() * 1000) % SHOE_COUNT) + 1
+        body = json.dumps({"product_id": product_id, "qty": 1}).encode("utf-8")
         req = urllib.request.Request(
-            url,
+            f"{base_url}/api/orders",
             data=body,
-            headers={"Content-Type": "application/json", "User-Agent": "moni-traffic-gen/1.1"},
+            headers={"Content-Type": "application/json", "User-Agent": "moni-traffic-gen/2.0"},
             method="POST",
         )
     else:
+        # Mix catalog browsing (/api/products, /api/products/{id}) and order listing (/api/orders)
+        read_span = max(1e-6, 1.0 - write_ratio)
+        rel = (draw - write_ratio) / read_span
+        if rel < 0.55:
+            path = "/api/products?limit=20"
+        elif rel < 0.85:
+            product_id = (int(time.time() * 1000) % SHOE_COUNT) + 1
+            path = f"/api/products/{product_id}"
+        else:
+            path = "/api/orders?limit=10"
         req = urllib.request.Request(
-            f"{url}?limit=20",
-            headers={"User-Agent": "moni-traffic-gen/1.1"},
+            f"{base_url}{path}",
+            headers={"User-Agent": "moni-traffic-gen/2.0"},
             method="GET",
         )
     try:
@@ -134,7 +137,7 @@ def send_once(
 def main() -> int:
     raw_targets = os.environ.get("TRAFFIC_TARGETS", "")
     base_rps = max(0.1, min(20.0, float(os.environ.get("TRAFFIC_RPS", "1.2"))))
-    write_ratio = max(0.0, min(1.0, float(os.environ.get("TRAFFIC_WRITE_RATIO", "0.2"))))
+    write_ratio = max(0.0, min(1.0, float(os.environ.get("TRAFFIC_WRITE_RATIO", "0.25"))))
     pattern = os.environ.get("TRAFFIC_PATTERN", "diurnal").strip().lower()
     if pattern not in VALID_PATTERNS:
         pattern = "diurnal"

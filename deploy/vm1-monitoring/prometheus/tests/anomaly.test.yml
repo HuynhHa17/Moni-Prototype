@@ -13,7 +13,7 @@ tests:
       - expr: ALERTS{alertname="CpuUsageAnomaly",alertstate="firing"}
         eval_time: 392m
         exp_samples:
-          - labels: 'ALERTS{alertname="CpuUsageAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+          - labels: 'ALERTS{alertname="CpuUsageAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab",type="noise"}'
             value: 1
 
   - name: CPU jump is still pending before 10 minutes
@@ -75,7 +75,7 @@ tests:
       - expr: ALERTS{alertname="HttpTrafficAnomaly",alertstate="firing"}
         eval_time: 392m
         exp_samples:
-          - labels: 'ALERTS{alertname="HttpTrafficAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="items-api",instance="alpha:9797",host="alpha",service="items-api",environment="lab"}'
+          - labels: 'ALERTS{alertname="HttpTrafficAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="items-api",instance="alpha:9797",host="alpha",service="items-api",environment="lab",type="noise"}'
             value: 1
       # Baseline now holds 12 minutes of the drop: mean ~1.95, stddev ~0.27.
       - expr: round(anomaly:http_requests:zscore, 0.1) < 0
@@ -115,5 +115,5 @@ tests:
       - expr: ALERTS{alertname="HttpLatencyAnomaly",alertstate="firing"}
         eval_time: 395m
         exp_samples:
-          - labels: 'ALERTS{alertname="HttpLatencyAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="items-api",instance="alpha:9797",host="alpha",service="items-api",environment="lab"}'
+          - labels: 'ALERTS{alertname="HttpLatencyAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="items-api",instance="alpha:9797",host="alpha",service="items-api",environment="lab",type="noise"}'
             value: 1

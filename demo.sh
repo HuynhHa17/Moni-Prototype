@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified fault-injection, preflight, status, and reset CLI for Moni-Prototype.
+# Unified fault-injection, preflight, status, and reset CLI for Moni-Prototype (OPS-01, SEC-08).
 # Used both interactively during demos/smoke-tests and programmatically by src/tools/eval_benchmark.py.
 
 set -euo pipefail
@@ -11,11 +11,26 @@ DRY_RUN=0
 VM2_SSH="${VM2_SSH:-}"
 EC2_SSH="${EC2_SSH:-}"
 PROM_URL="${PROM_URL:-http://127.0.0.1:9090}"
-ADMIN_URL="${ADMIN_URL:-http://127.0.0.1:9999}"
+CATALOG_ADMIN_URL="${CATALOG_ADMIN_URL:-http://127.0.0.1:9991}"
+ORDER_ADMIN_URL="${ORDER_ADMIN_URL:-http://127.0.0.1:9992}"
+PAYMENT_ADMIN_URL="${PAYMENT_ADMIN_URL:-http://127.0.0.1:9993}"
+ADMIN_URL=""
 ENV_FILE=".env"
 
 LATENCY_PID_FILE="${ROOT_DIR}/.runtime/demo-latency-high.pid"
 TRAFFIC_PID_FILE="${ROOT_DIR}/.runtime/demo-traffic-drop.pid"
+WAN_SLOW_ARMED=0
+
+cleanup_on_signal() {
+  if [[ "$WAN_SLOW_ARMED" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
+    if [[ -n "$VM2_SSH" ]]; then
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" "sudo tc qdisc del dev tailscale0 root 2>/dev/null || true" || true
+    else
+      sudo tc qdisc del dev tailscale0 root 2>/dev/null || true
+    fi
+  fi
+}
+trap cleanup_on_signal INT TERM
 
 usage() {
   cat <<'EOF'
@@ -30,23 +45,23 @@ Options:
   --vm2-ssh <user@host>  Execute VM2 actions over SSH (omit when running directly on VM2)
   --ec2-ssh <user@host>  Execute EC2 actions over SSH (omit when running directly on EC2)
   --prom-url <url>       Prometheus base URL on VM1 (default: http://127.0.0.1:9090)
-  --admin-url <url>      items-api fault admin URL (default: http://127.0.0.1:9999)
+  --admin-url <url>      Override target service fault admin URL
   --env-file <path>      Environment file (default: .env)
   -h, --help             Show this help message
 
-Scenarios (aliases in parentheses):
+Hybrid Shoe Shop & Lab Scenarios (aliases in parentheses):
+  vpn-cut             (vpn_tunnel_cut)           Cut Tailscale on EC2 (1 card: root=vpn-tunnel, IMPACTED=catalog-api,order-api; payment-mock UP)
+  wan-slow            (wan_slow)                 Add 300ms netem delay ONLY on tailscale0 of VM2 (1 card: root=anomaly:catalog-api)
+  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api,pg-backup)
+  payment-fault       (payment_fault|slo-5xx)    Inject 40% 5xx on payment-mock :9993 (1 card via ENG-01: root=anomaly:payment-mock)
+  catalog-slow        (catalog_slow|latency-high) Inject 650ms latency on catalog-api :9991, refreshed every 10m (1 card via ENG-01: root=anomaly:catalog-api)
+  payment-down        (payment_outage)           Stop payment-mock container on EC2 (1 card: root=payment-mock, IMPACTED=order-api; catalog-api UP)
   cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2 for 6 minutes (~4.5-5m to fire)
   cpu-anomaly         (cpu_usage_anomaly)        Moderate CPU ~55-60% (< 85% static) for 20 minutes (~14-15m to fire)
   disk-full           (disk_almost_full)         Fill isolated 256 MiB loopback /mnt/moni-disktest to 95%
-  nginx-down          (nginx_outage)             Stop Nginx reverse proxy container on VM2
-  app-down            (items_api_outage)         Stop items-api container on VM2
-  db-down             (db_outage)                Stop PostgreSQL container on VM2 (/livez=200, /readyz=503)
-  exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
-  slo-5xx             (slo_5xx_burn)             Inject 25% HTTP 500 error rate (ttl_s=600) via /admin/fault
-  latency-high        (http_latency_anomaly)     Inject 650ms latency (ttl_s=900, refreshed every 10m in background)
   traffic-drop        (http_traffic_anomaly)     Stop traffic-gen on VM1 for ~20 minutes (~14-15m to fire)
-  vpn-cut             (vpn_tunnel_cut)           Bring Tailscale tunnel down on VM1 (public HTTPS stays 200)
-  vpn-and-cloud-down  (vpn_cut_with_cloud_down)  Stop Cloud items-api on EC2 + cut Tailscale on VM1
+  exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
+  vpn-and-cloud-down  (vpn_cut_with_cloud_down)  Stop EC2 services + cut Tailscale (2 cards: vpn-tunnel & cloud-workload)
   caddy-down                                     Stop public Caddy reverse proxy on EC2
   engine-down                                    Stop Engine webhook on VM1 (triggers EngineFailOpenRelay)
   engine-db-down                                 Stop Engine PostgreSQL on VM1 (moni_engine_ready=0 -> Fail-Open)
@@ -106,11 +121,11 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-FAULT_TOKEN_FILE="${WORKLOAD_FAULT_TOKEN_FILE:-}"
+FAULT_TOKEN_FILE="${CLOUD_FAULT_TOKEN_FILE:-${WORKLOAD_FAULT_TOKEN_FILE:-}}"
 if [[ -n "$FAULT_TOKEN_FILE" && -f "$FAULT_TOKEN_FILE" ]]; then
   FAULT_TOKEN="$(tr -d '\r\n' < "$FAULT_TOKEN_FILE")"
 else
-  FAULT_TOKEN="${WORKLOAD_FAULT_TOKEN:-${FAULT_TOKEN:-}}"
+  FAULT_TOKEN="${CLOUD_FAULT_TOKEN:-${WORKLOAD_FAULT_TOKEN:-${FAULT_TOKEN:-}}}"
 fi
 
 print_eta() {
@@ -174,30 +189,27 @@ run_ec2() {
 }
 
 post_fault() {
-  local payload="$1"
+  local target_url="$1"
+  local payload="$2"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][HTTP POST %s/admin/fault (header via 0600 file)] %s\n' "${ADMIN_URL%/}" "$payload"
+    printf '[DRY-RUN][HTTP POST %s/admin/fault (header via 0600 file)] %s\n' "${target_url%/}" "$payload"
     return 0
-  fi
-  if [[ -z "$FAULT_TOKEN" && -z "$VM2_SSH" ]]; then
-    echo "[ERROR] WORKLOAD_FAULT_TOKEN (or WORKLOAD_FAULT_TOKEN_FILE) is required for /admin/fault injection." >&2
-    exit 1
   fi
   # SEC-08: pass Authorization header via mode-0600 temp file (`curl -H @file`)
   # so the fault token never appears in `ps` / `/proc/<pid>/cmdline`.
-  if [[ -n "$VM2_SSH" && "$ADMIN_URL" == "http://127.0.0.1:9999" ]]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" \
-      "cd ~/Moni-Prototype && source .env && umask 077 && hdr=\$(mktemp) && trap 'rm -f \"\$hdr\"' EXIT && printf 'Authorization: Bearer %s\n' \"\${WORKLOAD_FAULT_TOKEN}\" > \"\$hdr\" && curl -fsS -X POST '${ADMIN_URL%/}/admin/fault' -H @\"\$hdr\" -H 'Content-Type: application/json' -d '$payload' && echo"
+  if [[ -n "$EC2_SSH" && "$target_url" == http://127.0.0.1:* ]]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$EC2_SSH" \
+      "cd ~/Moni-Prototype && source .env && umask 077 && hdr=\$(mktemp) && trap 'rm -f \"\$hdr\"' EXIT && printf 'Authorization: Bearer %s\n' \"\${CLOUD_FAULT_TOKEN}\" > \"\$hdr\" && curl -fsS -X POST '${target_url%/}/admin/fault' -H @\"\$hdr\" -H 'Content-Type: application/json' -d '$payload' && echo"
   else
     if [[ -z "$FAULT_TOKEN" ]]; then
-      echo "[ERROR] WORKLOAD_FAULT_TOKEN (or WORKLOAD_FAULT_TOKEN_FILE) is required for /admin/fault injection." >&2
+      echo "[ERROR] CLOUD_FAULT_TOKEN (or --fault-token-file) is required for /admin/fault injection." >&2
       exit 1
     fi
     local hdr_file
     hdr_file="$(umask 077 && mktemp)"
     printf 'Authorization: Bearer %s\n' "$FAULT_TOKEN" > "$hdr_file"
     local rc=0
-    curl -fsS -X POST "${ADMIN_URL%/}/admin/fault" \
+    curl -fsS -X POST "${target_url%/}/admin/fault" \
       -H @"$hdr_file" \
       -H "Content-Type: application/json" \
       -d "$payload" && echo || rc=$?
@@ -207,27 +219,29 @@ post_fault() {
 }
 
 clear_fault() {
+  local target_url="$1"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][HTTP DELETE %s/admin/fault (header via 0600 file)]\n' "${ADMIN_URL%/}"
+    printf '[DRY-RUN][HTTP DELETE %s/admin/fault (header via 0600 file)]\n' "${target_url%/}"
     return 0
   fi
-  if [[ -n "$VM2_SSH" && "$ADMIN_URL" == "http://127.0.0.1:9999" ]]; then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" \
-      "cd ~/Moni-Prototype && source .env && if [ -n \"\${WORKLOAD_FAULT_TOKEN:-}\" ]; then umask 077 && hdr=\$(mktemp) && trap 'rm -f \"\$hdr\"' EXIT && printf 'Authorization: Bearer %s\n' \"\${WORKLOAD_FAULT_TOKEN}\" > \"\$hdr\" && curl -fsS -X DELETE '${ADMIN_URL%/}/admin/fault' -H @\"\$hdr\" >/dev/null || true; fi"
+  if [[ -n "$EC2_SSH" && "$target_url" == http://127.0.0.1:* ]]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$EC2_SSH" \
+      "cd ~/Moni-Prototype && source .env && if [ -n \"\${CLOUD_FAULT_TOKEN:-}\" ]; then umask 077 && hdr=\$(mktemp) && trap 'rm -f \"\$hdr\"' EXIT && printf 'Authorization: Bearer %s\n' \"\${CLOUD_FAULT_TOKEN}\" > \"\$hdr\" && curl -fsS -X DELETE '${target_url%/}/admin/fault' -H @\"\$hdr\" >/dev/null || true; fi"
   elif [[ -n "$FAULT_TOKEN" ]]; then
     local hdr_file
     hdr_file="$(umask 077 && mktemp)"
     printf 'Authorization: Bearer %s\n' "$FAULT_TOKEN" > "$hdr_file"
-    curl -fsS -X DELETE "${ADMIN_URL%/}/admin/fault" \
+    curl -fsS -X DELETE "${target_url%/}/admin/fault" \
       -H @"$hdr_file" >/dev/null || true
     rm -f "$hdr_file"
   fi
 }
 
 start_latency_refresh_loop() {
+  local target_url="$1"
   local payload='{"latency_ms": 650, "ttl_s": 900}'
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][LOCAL] Start background refresh loop (every 600s -> POST %s/admin/fault ttl_s=900, pidfile=%s)\n' "${ADMIN_URL%/}" "$LATENCY_PID_FILE"
+    printf '[DRY-RUN][LOCAL] Start background refresh loop (every 600s -> POST %s/admin/fault ttl_s=900, pidfile=%s)\n' "${target_url%/}" "$LATENCY_PID_FILE"
     return 0
   fi
   mkdir -p "$(dirname "$LATENCY_PID_FILE")"
@@ -239,12 +253,12 @@ start_latency_refresh_loop() {
       sleep_pid="$!"
       wait "$sleep_pid" || exit 0
       sleep_pid=""
-      post_fault "$payload" >/dev/null 2>&1 || true
+      post_fault "$target_url" "$payload" >/dev/null 2>&1 || true
     done
   ) >/dev/null 2>&1 </dev/null &
   local bg_pid="$!"
   echo "$bg_pid" > "$LATENCY_PID_FILE"
-  printf '[INFO] latency-high refresh loop running in background (PID %s, refreshes ttl_s=900 every 10m).\n' "$bg_pid"
+  printf '[INFO] catalog-slow refresh loop running in background (PID %s, refreshes ttl_s=900 every 10m).\n' "$bg_pid"
 }
 
 start_traffic_auto_resume_timer() {
@@ -314,7 +328,7 @@ for a in alerts:
     if name == "Watchdog":
         continue
     shown += 1
-    print(f" - [{a.get('state')}] {name} host={a['labels'].get('host','-')} service={a['labels'].get('service','-')}")
+    print(f" - [{a.get('state')}] {name} host={a['labels'].get('host','-')} service={a['labels'].get('service','-')} type={a['labels'].get('type','-')}")
 if shown == 0:
     print(" (none)")
 PY
@@ -325,16 +339,19 @@ PY
 }
 
 do_reset() {
-  echo "Resetting all fault injections and restoring normal lab state..."
-  stop_pidfile "$LATENCY_PID_FILE" "latency-high refresh loop"
+  echo "Resetting all fault injections and restoring normal Hybrid Shoe Shop lab state..."
+  stop_pidfile "$LATENCY_PID_FILE" "catalog-slow refresh loop"
   stop_pidfile "$TRAFFIC_PID_FILE" "traffic-drop auto-resume timer"
-  clear_fault || true
+  clear_fault "${ADMIN_URL:-$CATALOG_ADMIN_URL}" || true
+  clear_fault "${ADMIN_URL:-$ORDER_ADMIN_URL}" || true
+  clear_fault "${ADMIN_URL:-$PAYMENT_ADMIN_URL}" || true
+  run_vm2 "pkill -f moni_wan_slow_guard 2>/dev/null || true; sudo tc qdisc del dev tailscale0 root 2>/dev/null || true"
   run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
   run_vm2 "cd ~/Moni-Prototype && if [ -d /mnt/moni-disktest ]; then sudo bash deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
-  run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres items-api nginx cadvisor node-exporter postgres-exporter pg-backup >/dev/null 2>&1 || true"
+  run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter pg-backup >/dev/null 2>&1 || true"
   run_vm2 "cd ~/Moni-Prototype && if [ -f deploy/dc-sim/state/state.json ]; then python3 src/dcsim/simctl normal || true; fi"
   if [[ -n "$EC2_SSH" ]]; then
-    run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start items-api >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
+    run_ec2 "pkill -f moni_vpn_cut_guard 2>/dev/null || true; sudo tailscale up >/dev/null 2>&1 || true; cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start node-exporter catalog-api order-api payment-mock >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
   fi
   run_local "if command -v tailscale >/dev/null 2>&1; then sudo tailscale up >/dev/null 2>&1 || true; fi"
   run_local "if [ -f deploy/vm1-monitoring/compose.yaml ]; then sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres webhook alertmanager prometheus traffic-gen >/dev/null 2>&1 || true; fi"
@@ -362,6 +379,68 @@ if [[ "$ACTION" != "start" && "$ACTION" != "stop" ]]; then
 fi
 
 case "$CMD" in
+  vpn-cut|vpn_tunnel_cut)
+    if [[ "$ACTION" == "start" ]]; then
+      hold_s="${VPN_CUT_SECONDS:-180}"
+      run_ec2 "nohup bash -c 'exec -a moni_vpn_cut_guard bash -c \"trap \\\"sudo tailscale up >/dev/null 2>&1 || true\\\" EXIT INT TERM; sudo tailscale down; sleep ${hold_s}; sudo tailscale up\"' >/dev/null 2>&1 </dev/null &"
+      print_eta "VpnTunnelDown (1 thẻ duy nhất — gốc: vpn-tunnel, IMPACTED: catalog-api, order-api; payment-mock & ec2-node-public vẫn UP; tự nối lại sau ${hold_s}s tránh khoá SSH) dự kiến bật sau 60–75 giây."
+    else
+      run_ec2 "pkill -f moni_vpn_cut_guard 2>/dev/null || true; sudo tailscale up"
+    fi
+    ;;
+
+  wan-slow|wan_slow|wan_latency_anomaly)
+    if [[ "$ACTION" == "start" ]]; then
+      WAN_SLOW_ARMED=1
+      run_vm2 "sudo tc qdisc del dev tailscale0 root 2>/dev/null || true && sudo tc qdisc add dev tailscale0 root netem delay 300ms && nohup bash -c 'exec -a moni_wan_slow_guard bash -c \"trap \\\"sudo tc qdisc del dev tailscale0 root 2>/dev/null || true\\\" EXIT INT TERM; sleep 1200\"' >/dev/null 2>&1 </dev/null &"
+      print_eta "HttpLatencyAnomaly do WAN chậm 300ms trên tailscale0 (1 thẻ duy nhất — gốc: anomaly:catalog-api gom order-api qua ENG-01; trap tự xoá qdisc sau 20 phút) dự kiến bật sau 14–15 phút."
+    else
+      run_vm2 "pkill -f moni_wan_slow_guard 2>/dev/null || true; sudo tc qdisc del dev tailscale0 root 2>/dev/null || true"
+      WAN_SLOW_ARMED=0
+    fi
+    ;;
+
+  db-down|db_outage)
+    if [[ "$ACTION" == "start" ]]; then
+      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop postgres"
+      print_eta "WorkloadDatabaseDown & ServiceHttpDown (1 thẻ duy nhất — gốc: workload-db, IMPACTED: catalog-api, order-api, pg-backup) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
+    else
+      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres"
+    fi
+    ;;
+
+  payment-fault|payment_fault|slo-5xx|slo_5xx_burn)
+    target_admin="${ADMIN_URL:-$PAYMENT_ADMIN_URL}"
+    if [[ "$ACTION" == "start" ]]; then
+      post_fault "$target_admin" '{"error_rate": 0.40, "ttl_s": 600}'
+      print_eta "ServiceSloFastBurn trên payment-mock kéo order-api (1 thẻ duy nhất qua ENG-01 — gốc: anomaly:payment-mock; catalog-api vẫn khoẻ) dự kiến bật sau khoảng 2.5–5.5 phút."
+    else
+      clear_fault "$target_admin"
+    fi
+    ;;
+
+  catalog-slow|catalog_slow|latency-high|http_latency_anomaly)
+    target_admin="${ADMIN_URL:-$CATALOG_ADMIN_URL}"
+    if [[ "$ACTION" == "start" ]]; then
+      stop_pidfile "$LATENCY_PID_FILE" "catalog-slow refresh loop"
+      post_fault "$target_admin" '{"latency_ms": 650, "ttl_s": 900}'
+      start_latency_refresh_loop "$target_admin"
+      print_eta "HttpLatencyAnomaly trên catalog-api kéo order-api (1 thẻ duy nhất qua ENG-01 — gốc: anomaly:catalog-api; tự gửi lại ttl_s=900 mỗi 10 phút) dự kiến bật sau khoảng 14–15 phút."
+    else
+      stop_pidfile "$LATENCY_PID_FILE" "catalog-slow refresh loop"
+      clear_fault "$target_admin"
+    fi
+    ;;
+
+  payment-down|payment_outage|app-down|items_api_outage)
+    if [[ "$ACTION" == "start" ]]; then
+      run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop payment-mock"
+      print_eta "ServiceHttpDown (1 thẻ duy nhất — gốc: payment-mock, IMPACTED: order-api; catalog-api vẫn phục vụ bình thường) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
+    else
+      run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start payment-mock"
+    fi
+    ;;
+
   cpu-high|host_high_cpu)
     if [[ "$ACTION" == "start" ]]; then
       run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -d 360 >/dev/null 2>&1 &"
@@ -389,63 +468,6 @@ case "$CMD" in
     fi
     ;;
 
-  nginx-down|nginx_outage)
-    if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx"
-      print_eta "ServiceHttpDown & ContainerDown (gốc: moni-nginx) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
-    else
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx"
-    fi
-    ;;
-
-  app-down|items_api_outage)
-    if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop items-api"
-      print_eta "ServiceHttpDown & ContainerDown (gốc: items-api, ảnh hưởng: moni-nginx) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
-    else
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start items-api"
-    fi
-    ;;
-
-  db-down|db_outage)
-    if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop postgres"
-      print_eta "WorkloadDatabaseDown & ServiceHttpDown (gốc: workload-db, ảnh hưởng: items-api, moni-nginx) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
-    else
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres"
-    fi
-    ;;
-
-  exporter-down)
-    if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop cadvisor"
-      print_eta "ExporterDown (trạng thái UNKNOWN, không báo DOWN giả) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
-    else
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start cadvisor"
-    fi
-    ;;
-
-  slo-5xx|slo_5xx_burn)
-    if [[ "$ACTION" == "start" ]]; then
-      post_fault '{"error_rate": 0.25, "ttl_s": 600}'
-      print_eta "ServiceSloFastBurn dự kiến bật sau khoảng 2.5–5.5 phút (cửa sổ rate5m & rate1h vượt 1.44% + for: 2m; lỗi giữ ttl_s=600)."
-    else
-      clear_fault
-    fi
-    ;;
-
-  latency-high|http_latency_anomaly)
-    if [[ "$ACTION" == "start" ]]; then
-      stop_pidfile "$LATENCY_PID_FILE" "latency-high refresh loop"
-      post_fault '{"latency_ms": 650, "ttl_s": 900}'
-      start_latency_refresh_loop
-      print_eta "HttpLatencyAnomaly dự kiến bật sau khoảng 14–15 phút (rate5m + avg5m + for: 10m; tự gửi lại ttl_s=900 mỗi 10 phút tới khi gọi 'latency-high stop'; cần >= 3 giờ dữ liệu nền)."
-    else
-      stop_pidfile "$LATENCY_PID_FILE" "latency-high refresh loop"
-      clear_fault
-    fi
-    ;;
-
   traffic-drop|http_traffic_anomaly)
     if [[ "$ACTION" == "start" ]]; then
       stop_pidfile "$TRAFFIC_PID_FILE" "traffic-drop auto-resume timer"
@@ -458,27 +480,27 @@ case "$CMD" in
     fi
     ;;
 
-  vpn-cut|vpn_tunnel_cut)
+  exporter-down)
     if [[ "$ACTION" == "start" ]]; then
-      run_local "sudo tailscale down"
-      print_eta "VpnTunnelDown (gốc: vpn-tunnel, nhánh Tailscale sang UNKNOWN) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
+      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop cadvisor"
+      print_eta "ExporterDown (trạng thái UNKNOWN, không báo DOWN giả) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
-      run_local "sudo tailscale up"
+      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start cadvisor"
     fi
     ;;
 
   vpn-and-cloud-down|vpn_cut_with_cloud_down)
     if [[ "$ACTION" == "start" ]]; then
-      run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop items-api"
+      run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop catalog-api order-api payment-mock"
       run_local "sudo tailscale down"
       print_eta "VpnTunnelDown + ServiceHttpDown public (2 gốc: vpn-tunnel & cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
     else
       run_local "sudo tailscale up"
-      run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start items-api"
+      run_ec2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start catalog-api order-api payment-mock"
     fi
     ;;
 
-  caddy-down)
+  caddy-down|nginx-down|nginx_outage)
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "sudo systemctl stop caddy"
       print_eta "ServiceHttpDown (path=public trên cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."

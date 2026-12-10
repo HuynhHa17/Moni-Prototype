@@ -52,6 +52,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "CPU trên {{ $labels.host }} vượt 85%"
           description: "CPU dùng {{ $value | printf \"%.0f\" }}% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
@@ -72,6 +73,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "RAM trên {{ $labels.host }} vượt 90%"
           description: "RAM khả dụng còn dưới 10% (đã dùng {{ $value | printf \"%.0f\" }}%) liên tục ít nhất 3 phút. Host có nguy cơ kích hoạt OOM killer nếu bộ nhớ tiếp tục tăng."
@@ -92,6 +94,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Filesystem {{ $labels.mountpoint }} trên {{ $labels.host }} dùng trên 90%"
           description: "{{ $labels.mountpoint }} ({{ $labels.device }}, {{ $labels.fstype }}) đã dùng {{ $value | printf \"%.0f\" }}% theo dung lượng ứng dụng còn ghi được, liên tục ít nhất 2 phút. Chỉ ứng dụng ghi vào mount này mới có thể bị ảnh hưởng."
@@ -112,6 +115,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Inode trên {{ $labels.mountpoint }} ({{ $labels.host }}) dùng trên 90%"
           description: "{{ $labels.mountpoint }} ({{ $labels.device }}, {{ $labels.fstype }}) đã dùng {{ $value | printf \"%.0f\" }}% số inode liên tục ít nhất 2 phút. Ứng dụng có thể báo hết đĩa dù dung lượng byte vẫn còn trống."
@@ -159,6 +163,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Container {{ $labels.name }} trên {{ $labels.host }} dùng nhiều RAM"
           description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} là {{ $value | printf \"%.1f\" }}% hard memory limit trong ít nhất 2 phút. Đây là ngưỡng cảnh báo dưới hard limit, không phải bằng chứng container đã OOM."

@@ -13,6 +13,10 @@ inventory.yml
 deploy/inventories/inventory.yml
 deploy/vm1-monitoring/alertmanager/telegram_bot_token
 deploy/vm1-monitoring/alertmanager/deadman_token
+deploy/vm1-monitoring/prometheus/secrets/*
+!deploy/vm1-monitoring/prometheus/secrets/.gitkeep
+deploy/ec2-cloud/secrets/*
+!deploy/ec2-cloud/secrets/.gitkeep
 
 # Runtime data
 *.db
