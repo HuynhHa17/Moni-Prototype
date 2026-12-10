@@ -296,6 +296,10 @@ def render_card(card: dict) -> str:
         head += " [FLAPPING]"
 
     lines = [head]
+    if str(card.get("root_cause", "")).startswith("alert:"):
+        # Root alert:<fp> = the alert maps to no DAG node: no blast radius can be trusted.
+        lines.append("• Không khớp topology: nhãn service/host của cảnh báo không có trong DAG "
+                     "(kiểm tra rule hoặc inventory)")
     radius = card.get("blast_radius") or {}
     ttls = card.get("ttl") or {}
     impacted = [label(n) for n in radius.get("impacted") or []]

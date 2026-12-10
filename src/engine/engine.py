@@ -246,6 +246,7 @@ class Engine:
 
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
+        self._unmapped_warned: set[str] = set()      # service labels already logged as not in the DAG
         self._clocks: dict[int, IncidentClock] = {}  # incident_id -> watermark clock
         self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
         self._dag_saved = False
@@ -311,6 +312,26 @@ class Engine:
     # -- alert -> DAG node -----------------------------------------------------------
 
     def node_of(self, labels: dict) -> str | None:
+        """DAG node an alert is about, or None.
+
+        An alert that names a ``service`` is about that service. When the name is
+        not in the DAG (stale alert, rule with a typo), it is NOT pinned on its
+        ``host``: that turned one service's failure into "the whole machine is
+        DOWN" with every sibling service IMPACTED. Such an alert gets its own
+        "topology mismatch" card (root ``alert:<fingerprint>``) instead.
+        """
+        node = self.dag.resolve(labels.get("node"))
+        if node is not None:
+            return node
+        service = labels.get("service")
+        if isinstance(service, str) and service.strip():
+            node = self.dag.resolve(service)
+            if node is None and service not in self._unmapped_warned:
+                self._unmapped_warned.add(service)
+                log.warning("service=%r (alertname=%s, host=%s) không có trong DAG %s: không quy về host, "
+                            "mở thẻ riêng 'không khớp topology'. Kiểm tra rule hoặc inventory.",
+                            service, labels.get("alertname"), labels.get("host"), self.dag.version)
+            return node
         for name in NODE_LABELS:
             node = self.dag.resolve(labels.get(name))
             if node is not None:
@@ -602,7 +623,9 @@ class Engine:
     def _anomaly_place(ep: dict) -> str:
         """Where an anomaly that maps to no DAG node happened, for its card."""
         labels = ep["labels"]
-        return labels.get("host") or labels.get("instance") or labels.get("alertname") or "unknown"
+        # An unmapped service is named as itself, never as its host (which may be a DAG node).
+        return (labels.get("service") or labels.get("host") or labels.get("instance")
+                or labels.get("alertname") or "unknown")
 
     def _anomaly_scope(self, root: str, affected: set) -> set:
         """Nodes whose anomalies belong with the incident of ``root``."""

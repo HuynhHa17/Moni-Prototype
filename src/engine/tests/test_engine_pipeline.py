@@ -533,10 +533,11 @@ class ServiceNodeTests(unittest.TestCase):
                          ["cadvisor", "items-api", "moni-nginx", "node-exporter", "workload-db"])
         self.assertEqual(len(rig.tg.of("send")), 1)
 
-    def test_service_label_wins_over_host_only_when_it_is_a_node(self):
+    def test_service_label_wins_over_host_and_unknown_service_does_not_fall_back(self):
         engine = Rig(self, dag=vm2_topology()).engine
         self.assertEqual(engine.node_of({"host": "workload-vm2", "service": "items-api"}), "items-api")
-        self.assertEqual(engine.node_of({"host": "workload-vm2", "service": "unknown-svc"}), "workload-vm2")
+        # A service name that is not in the DAG never falls back to the host (lab 10/12, cards #5/#6).
+        self.assertIsNone(engine.node_of({"host": "workload-vm2", "service": "unknown-svc"}))
         self.assertEqual(engine.node_of({"host": "workload-vm2",
                                          "container_label_com_docker_compose_service": "nginx"}), "moni-nginx")
         self.assertEqual(engine.node_of({"node": "cadvisor", "service": "items-api"}), "cadvisor")
@@ -1349,7 +1350,9 @@ class RestartSeverityTests(unittest.TestCase):
         self.assertIn("ServiceHttpDown@items-api", text)
 
     def test_new_dag_version_supersedes_instead_of_resolving(self):
-        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm"}]})
+        # Older DAG version that does not model services yet: moni-nginx is declared an alias of
+        # its VM (an unmapped service label no longer falls back to the host on its own).
+        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm", "aliases": ["moni-nginx"]}]})
         rig = Rig(self, dag=flat)
         rig.send(http_down("moni-nginx", "fp-nginx", at(0)))
         old = rig.incidents()[0]
@@ -1446,7 +1449,9 @@ class StateReconstructionAndInvarianceTests(unittest.TestCase):
         """16-step lab scenario: nginx outage + recovery stagger, Postgres outage (HTTP 500,
         Alertmanager resends) + recovery, a 3rd reopening, warning->critical escalation, and dag_version change."""
         vm2 = vm2_topology()
-        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm"}]})
+        # Older DAG version that does not model services yet: moni-nginx is declared an alias of
+        # its VM (an unmapped service label no longer falls back to the host on its own).
+        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm", "aliases": ["moni-nginx"]}]})
         clock = SimulatedClock(at(10))
         rig = Rig(self, dag=vm2, clock=clock)
 
@@ -1846,6 +1851,47 @@ class AnomalyParentChildChainTests(unittest.TestCase):
         open_incs = [i for i in rig.incidents() if i["status"] == "open"]
         self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:order-api"])
         self.assertEqual(len(rig.tg.of("send")), 2, "child splits out onto its own card without being lost")
+
+
+
+class UnmappedServiceLabelTests(unittest.TestCase):
+    """Lab 10/12, cards #5/#6: service="cloud-items-api" (not in the DAG) fell back to
+    host=cloud-workload, so one stale service alert became "cloud-workload DOWN" with
+    all 3 shop services IMPACTED."""
+
+    def test_down_alert_with_service_not_in_dag_gets_topology_mismatch_card_not_host_down(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        with self.assertLogs("webhook", level="WARNING") as logs:
+            rig.send(alert("ServiceDown", "fp-stale", at(0), severity="critical",
+                           host="cloud-workload", service="cloud-items-api", moni_state="down"))
+        self.assertTrue(any("cloud-items-api" in line and "DAG" in line for line in logs.output))
+
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["alert:fp-stale"])
+        self.assertEqual(incidents[0]["blast_radius"], {}, "no fake blast radius")
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("Không khớp topology", text)
+        for sibling in ("cloud-workload", "catalog-api", "order-api", "payment-mock"):
+            self.assertNotIn(sibling, text)
+
+        # An anomaly on the same unmapped service is placed at the service, not its host node.
+        rig.send(alert("HttpLatencyAnomaly", "fp-stale-lat", at(0), severity="warning",
+                       host="cloud-workload", service="cloud-items-api", moni_state="anomaly"))
+        roots = sorted(i["root_cause"] for i in rig.incidents())
+        self.assertEqual(roots, ["alert:fp-stale", "anomaly:cloud-items-api"])
+
+    def test_mapped_service_and_host_only_alerts_still_resolve_to_their_dag_nodes(self):
+        rig = Rig(self, dag=shop_hybrid_topology())
+        self.assertEqual(rig.engine.node_of({"service": "catalog-api", "host": "cloud-workload"}), "catalog-api")
+        self.assertEqual(rig.engine.node_of({"service": "postgres", "host": "workload-vm2"}), "workload-db")
+        self.assertEqual(rig.engine.node_of({"host": "cloud-workload"}), "cloud-workload")
+        self.assertEqual(rig.engine.node_of({"node": "vpn-tunnel", "service": "nope"}), "vpn-tunnel")
+        self.assertIsNone(rig.engine.node_of({"service": "cloud-items-api", "host": "cloud-workload"}))
+
+        rig.send(alert("ServiceDown", "fp-cat", at(0), severity="critical",
+                       host="cloud-workload", service="catalog-api", moni_state="down"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["catalog-api"])
+        self.assertNotIn("Không khớp topology", rig.tg.of("send")[0][2])
 
 
 if __name__ == "__main__":
