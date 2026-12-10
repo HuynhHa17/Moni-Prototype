@@ -433,7 +433,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(up{job=~\"node|items-api\",host=\"cloud-workload\"}) or on() vector(-1)",
+          "expr": "min(up{job=~\"node|shop-api|items-api\",host=\"cloud-workload\"}) or on() vector(-1)",
           "legendFormat": "scrape",
           "instant": true,
           "range": false
@@ -496,7 +496,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (version, backend) (app_build_info{job=\"items-api\",host=\"cloud-workload\"} and on(job, instance) (up{job=\"items-api\",host=\"cloud-workload\"} == 1))",
+          "expr": "max by (version, backend) (app_build_info{job=~\"shop-api|items-api\",host=\"cloud-workload\"} and on(job, instance) (up{job=~\"shop-api|items-api\",host=\"cloud-workload\"} == 1))",
           "legendFormat": "v{{version}} ({{backend}})",
           "instant": true,
           "range": false
@@ -636,7 +636,7 @@
     {
       "id": 101,
       "type": "row",
-      "title": "Dịch vụ Cloud cloud-items-api (Lưu lượng, SLO & Độ trễ)",
+      "title": "3 Dịch vụ Cloud Shoe Shop (catalog-api · order-api · payment-mock) (Lưu lượng, SLO & Độ trễ)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -686,21 +686,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(http_requests_total{job=\"items-api\",host=\"cloud-workload\",status=~\"2..\"}[$__rate_interval])) and on() (max(up{job=\"items-api\",host=\"cloud-workload\"}) == 1)",
+          "expr": "sum(rate(http_requests_total{job=~\"shop-api|items-api\",host=\"cloud-workload\",status=~\"2..\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"cloud-workload\"}) == 1)",
           "legendFormat": "2xx",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "sum(rate(http_requests_total{job=\"items-api\",host=\"cloud-workload\",status=~\"4..\"}[$__rate_interval])) and on() (max(up{job=\"items-api\",host=\"cloud-workload\"}) == 1)",
+          "expr": "sum(rate(http_requests_total{job=~\"shop-api|items-api\",host=\"cloud-workload\",status=~\"4..\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"cloud-workload\"}) == 1)",
           "legendFormat": "4xx",
           "instant": false,
           "range": true
         },
         {
           "refId": "C",
-          "expr": "sum(rate(http_requests_total{job=\"items-api\",host=\"cloud-workload\",status=~\"5..\"}[$__rate_interval])) and on() (max(up{job=\"items-api\",host=\"cloud-workload\"}) == 1)",
+          "expr": "sum(rate(http_requests_total{job=~\"shop-api|items-api\",host=\"cloud-workload\",status=~\"5..\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"cloud-workload\"}) == 1)",
           "legendFormat": "5xx",
           "instant": false,
           "range": true
@@ -768,14 +768,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"cloud-workload\"} and on(job, instance, host) (up{job=\"items-api\",host=\"cloud-workload\"} == 1))",
+          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"cloud-workload\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"cloud-workload\"} == 1))",
           "legendFormat": "Cửa sổ 5m",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "100 * max(slo:http_error_ratio:rate1h{host=\"cloud-workload\"} and on(job, instance, host) (up{job=\"items-api\",host=\"cloud-workload\"} == 1))",
+          "expr": "100 * max(slo:http_error_ratio:rate1h{host=\"cloud-workload\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"cloud-workload\"} == 1))",
           "legendFormat": "Cửa sổ 1h",
           "instant": false,
           "range": true
@@ -822,21 +822,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"cloud-workload\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"cloud-workload\"}) == 1)",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"cloud-workload\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"cloud-workload\"}) == 1)",
           "legendFormat": "p50",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"cloud-workload\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"cloud-workload\"}) == 1)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"cloud-workload\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"cloud-workload\"}) == 1)",
           "legendFormat": "p95",
           "instant": false,
           "range": true
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"items-api\",host=\"cloud-workload\"}[5m]))) and on() (max(up{job=\"items-api\",host=\"cloud-workload\"}) == 1)",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"cloud-workload\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"cloud-workload\"}) == 1)",
           "legendFormat": "p99",
           "instant": false,
           "range": true
@@ -921,7 +921,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(100 * (1 - avg by(host) (rate(node_cpu_seconds_total{job=\"node\",host=\"cloud-workload\",mode=\"idle\"}[2m])))) and on(host) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "expr": "(100 * (1 - avg by(host) (rate(node_cpu_seconds_total{job=~\"node|ec2-node-public\",host=\"cloud-workload\",mode=\"idle\"}[2m])))) and on(host) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1)",
           "legendFormat": "cpu",
           "instant": true,
           "range": false
@@ -994,7 +994,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(100 * avg by(host) (rate(node_cpu_seconds_total{job=\"node\",host=\"cloud-workload\",mode=\"steal\"}[5m]))) and on(host) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "expr": "(100 * avg by(host) (rate(node_cpu_seconds_total{job=~\"node|ec2-node-public\",host=\"cloud-workload\",mode=\"steal\"}[5m]))) and on(host) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1)",
           "legendFormat": "steal",
           "instant": true,
           "range": false
@@ -1066,7 +1066,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(100 * (1 - node_memory_MemAvailable_bytes{job=\"node\",host=\"cloud-workload\"} / node_memory_MemTotal_bytes{job=\"node\",host=\"cloud-workload\"}) and on(instance) (up{job=\"node\",host=\"cloud-workload\"} == 1))",
+          "expr": "max(100 * (1 - node_memory_MemAvailable_bytes{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} / node_memory_MemTotal_bytes{job=~\"node|ec2-node-public\",host=\"cloud-workload\"}) and on(instance) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1))",
           "legendFormat": "ram",
           "instant": true,
           "range": false
@@ -1138,7 +1138,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(100 * (1 - node_filesystem_avail_bytes{job=\"node\",host=\"cloud-workload\",fstype!~\"tmpfs|devtmpfs|overlay|squashfs|nsfs|ramfs|fuse.*\"} / (node_filesystem_size_bytes{job=\"node\",host=\"cloud-workload\",fstype!~\"tmpfs|devtmpfs|overlay|squashfs|nsfs|ramfs|fuse.*\"} > 0)) and on(instance) (up{job=\"node\",host=\"cloud-workload\"} == 1))",
+          "expr": "max(100 * (1 - node_filesystem_avail_bytes{job=~\"node|ec2-node-public\",host=\"cloud-workload\",fstype!~\"tmpfs|devtmpfs|overlay|squashfs|nsfs|ramfs|fuse.*\"} / (node_filesystem_size_bytes{job=~\"node|ec2-node-public\",host=\"cloud-workload\",fstype!~\"tmpfs|devtmpfs|overlay|squashfs|nsfs|ramfs|fuse.*\"} > 0)) and on(instance) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1))",
           "legendFormat": "disk",
           "instant": true,
           "range": false
@@ -1181,7 +1181,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max((time() - node_boot_time_seconds{job=\"node\",host=\"cloud-workload\"}) and on(instance) (up{job=\"node\",host=\"cloud-workload\"} == 1))",
+          "expr": "max((time() - node_boot_time_seconds{job=~\"node|ec2-node-public\",host=\"cloud-workload\"}) and on(instance) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1))",
           "legendFormat": "uptime",
           "instant": true,
           "range": false
@@ -1241,7 +1241,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(app_fault_active{job=\"items-api\",host=\"cloud-workload\"} and on(job, instance) (up{job=\"items-api\",host=\"cloud-workload\"} == 1)) or on() vector(-1)",
+          "expr": "max(app_fault_active{job=~\"shop-api|items-api\",host=\"cloud-workload\"} and on(job, instance) (up{job=~\"shop-api|items-api\",host=\"cloud-workload\"} == 1)) or on() vector(-1)",
           "legendFormat": "fault",
           "instant": true,
           "range": false
@@ -1305,14 +1305,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(100 * (1 - avg by(host) (rate(node_cpu_seconds_total{job=\"node\",host=\"cloud-workload\",mode=\"idle\"}[2m])))) and on(host) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "expr": "(100 * (1 - avg by(host) (rate(node_cpu_seconds_total{job=~\"node|ec2-node-public\",host=\"cloud-workload\",mode=\"idle\"}[2m])))) and on(host) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1)",
           "legendFormat": "CPU tổng (2m)",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "(100 * avg by(host) (rate(node_cpu_seconds_total{job=\"node\",host=\"cloud-workload\",mode=\"steal\"}[5m]))) and on(host) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "expr": "(100 * avg by(host) (rate(node_cpu_seconds_total{job=~\"node|ec2-node-public\",host=\"cloud-workload\",mode=\"steal\"}[5m]))) and on(host) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1)",
           "legendFormat": "CPU Steal (Hypervisor)",
           "instant": false,
           "range": true
@@ -1371,14 +1371,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(8 * rate(node_network_receive_bytes_total{job=\"node\",host=\"cloud-workload\",device!~\"lo|veth.*|docker.*|br-.*|virbr.*\"}[$__rate_interval])) and on(instance) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "expr": "(8 * rate(node_network_receive_bytes_total{job=~\"node|ec2-node-public\",host=\"cloud-workload\",device!~\"lo|veth.*|docker.*|br-.*|virbr.*\"}[$__rate_interval])) and on(instance) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1)",
           "legendFormat": "{{device}} nhận",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "(8 * rate(node_network_transmit_bytes_total{job=\"node\",host=\"cloud-workload\",device!~\"lo|veth.*|docker.*|br-.*|virbr.*\"}[$__rate_interval])) and on(instance) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "expr": "(8 * rate(node_network_transmit_bytes_total{job=~\"node|ec2-node-public\",host=\"cloud-workload\",device!~\"lo|veth.*|docker.*|br-.*|virbr.*\"}[$__rate_interval])) and on(instance) (up{job=~\"node|ec2-node-public\",host=\"cloud-workload\"} == 1)",
           "legendFormat": "{{device}} gửi",
           "instant": false,
           "range": true
@@ -1481,7 +1481,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{host=\"cloud-workload\"} or ALERTS{node=~\"vpn-tunnel|cloud-workload|cloud-items-api\"}",
+          "expr": "ALERTS{host=\"cloud-workload\"} or ALERTS{node=~\"vpn-tunnel|cloud-workload|catalog-api|order-api|payment-mock\"}",
           "format": "table",
           "instant": true,
           "range": false

@@ -14,13 +14,17 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[2]
 INVENTORY_KEYS = {
     "WORKLOAD_IP", "WORKLOAD_HOST", "WORKLOAD_HTTP_PORT", "ENVIRONMENT",
     "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
 }
-VALID_PROFILES = {"node", "http", "cadvisor", "items-api", "postgres", "icmp", "snmp", "redfish"}
+VALID_PROFILES = {
+    "node", "http", "cadvisor", "items-api", "shop-api",
+    "postgres", "icmp", "snmp", "redfish", "vpn-tcp", "node-public",
+}
 DAG_MODULE = ROOT / "src/engine/core/dag.py"
 
 
@@ -257,6 +261,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         raise ValueError("inventory.hosts must be a non-empty list")
 
     nodes, probes, containers, apps, pgs, icmps, snmps, redfishes = [], [], [], [], [], [], [], []
+    shop_apps, vpn_tunnels, public_nodes = [], [], []
     expected_containers = []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
@@ -400,6 +405,59 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "labels": register("items-api", f"items-api-{host}", {"service": app_svc}),
             })
 
+        if "shop-api" in profiles:
+            raw_services = entry.get("shop_services")
+            if not isinstance(raw_services, list) or not raw_services:
+                raise ValueError(f"hosts[{idx}].shop_services must be a non-empty list when profile shop-api is enabled")
+            used_shop_ports: set[str] = set()
+            for s_idx, svc_entry in enumerate(raw_services):
+                where = f"hosts[{idx}].shop_services[{s_idx}]"
+                if not isinstance(svc_entry, dict):
+                    raise ValueError(f"{where} must be a mapping")
+                svc_name = label(str(svc_entry.get("service", "")), f"{where}.service")
+                role_name = label(str(svc_entry.get("role", "")), f"{where}.role")
+                s_port = validate_port(svc_entry.get("port", ""), f"{where}.port")
+                if s_port in used_http_ports or s_port == cadvisor_port or s_port in used_shop_ports:
+                    raise ValueError(f"{where}.port {s_port} collides with another port on {host}")
+                used_shop_ports.add(s_port)
+                tid = str(svc_entry.get("target_id", f"shop-api-{host}-{svc_name}"))
+                shop_apps.append({
+                    "targets": [f"{authority}:{s_port}"],
+                    "labels": register("shop-api", tid, {"service": svc_name, "role": role_name}),
+                })
+
+        if "vpn-tcp" in profiles:
+            vpn_port = validate_port(entry.get("vpn_tcp_port", "9100"), f"hosts[{idx}].vpn_tcp_port")
+            vpn_node = label(str(entry.get("vpn_node", "vpn-tunnel")), f"hosts[{idx}].vpn_node")
+            vpn_module = label(str(entry.get("vpn_module", "tcp_connect")), f"hosts[{idx}].vpn_module")
+            vpn_tunnels.append({
+                "targets": [f"{authority}:{vpn_port}"],
+                "labels": register("vpn-tunnel", f"vpn-tunnel-{host}", {
+                    "node": vpn_node,
+                    "module": vpn_module,
+                    "path": "tailscale",
+                }),
+            })
+
+        if "node-public" in profiles:
+            raw_pub_url = str(entry.get("public_node_metrics_url", "")).strip()
+            if not raw_pub_url.startswith(("http://", "https://")) or any(ch.isspace() for ch in raw_pub_url):
+                raise ValueError(f"hosts[{idx}].public_node_metrics_url must be a valid http:// or https:// URL")
+            parsed_pub = urllib.parse.urlsplit(raw_pub_url)
+            if not parsed_pub.hostname:
+                raise ValueError(f"hosts[{idx}].public_node_metrics_url missing hostname")
+            pub_port = parsed_pub.port or (443 if parsed_pub.scheme == "https" else 80)
+            pub_host = f"[{parsed_pub.hostname}]" if ":" in parsed_pub.hostname else parsed_pub.hostname
+            pub_path = parsed_pub.path or "/metrics/node"
+            public_nodes.append({
+                "targets": [f"{pub_host}:{pub_port}"],
+                "labels": register("ec2-node-public", f"ec2-node-public-{host}", {
+                    "path": "public",
+                    "url_scheme": parsed_pub.scheme,
+                    "url_path": pub_path,
+                }),
+            })
+
         if "postgres" in profiles:
             pg_port = validate_port(entry.get("postgres_exporter_port", "9187"), f"hosts[{idx}].postgres_exporter_port")
             pgs.append({
@@ -430,9 +488,12 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
 
     job_map = [
         ("node", nodes),
+        ("ec2-node-public", public_nodes),
         ("http", probes),
+        ("vpn-tunnel", vpn_tunnels),
         ("cadvisor", containers),
         ("items-api", apps),
+        ("shop-api", shop_apps),
         ("postgres", pgs),
         ("icmp", icmps),
         ("snmp", snmps),
@@ -446,6 +507,12 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "icmp.json": icmps,
         "expected.rules.yml": inventory_rules(job_map, expected_containers),
     }
+    if shop_apps:
+        result["shop-api.json"] = shop_apps
+    if vpn_tunnels:
+        result["vpn-tunnel.json"] = vpn_tunnels
+    if public_nodes:
+        result["ec2-node-public.json"] = public_nodes
     if pgs:
         result["postgres.json"] = pgs
     if snmps:

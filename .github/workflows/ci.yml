@@ -78,18 +78,22 @@ jobs:
           python3 src/tools/render_targets.py \
             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.sim.example.yml) \
             --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
-      - name: Create placeholder secret files for Alertmanager & Engine
+      - name: Create placeholder secret files for Alertmanager, Engine, Prometheus & EC2
         run: |
-          # Real tokens live only on VM1 (gitignored); CI needs the mounted files to exist.
+          # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.
           printf '000000000:ci-placeholder-telegram-token\n' > deploy/vm1-monitoring/alertmanager/telegram_bot_token
           printf 'ci-placeholder-deadman-token\n' > deploy/vm1-monitoring/alertmanager/deadman_token
+          printf 'ci-placeholder-ec2-node-basic-auth\n' > deploy/vm1-monitoring/prometheus/secrets/ec2_node_basic_auth_password
+          printf 'ci-placeholder-catalog-db-pass\n' > deploy/ec2-cloud/secrets/catalog_db_password
+          printf 'ci-placeholder-order-db-pass\n' > deploy/ec2-cloud/secrets/order_db_password
       - name: Validate Docker Compose fail-closed secrets (SEC-03) and specs
         run: |
           # SEC-03: compose config MUST fail when required passwords in .env.example are unset
           ! docker compose --env-file .env.example -f deploy/vm1-monitoring/compose.yaml config -q
           ! docker compose --env-file .env.example -f deploy/vm2-workload/compose.yaml config -q
-          # Build valid synthetic CI .env with RFC-5737 test addresses & role passwords
+          # Build valid synthetic CI .env with RFC-5737 / Tailscale test addresses & role passwords
           sed -e 's/^WORKLOAD_IP=.*/WORKLOAD_IP=192.0.2.21/' \
+              -e 's/^WORKLOAD_TS_IP=.*/WORKLOAD_TS_IP=100.64.0.21/' \
               -e 's/^MONITORING_BIND_IP=.*/MONITORING_BIND_IP=192.0.2.10/' \
               -e 's/^WORKLOAD_APP_BIND_IP=.*/WORKLOAD_APP_BIND_IP=192.0.2.21/' \
               -e 's/^CLOUD_TAILSCALE_IP=.*/CLOUD_TAILSCALE_IP=100.64.0.10/' \
@@ -97,14 +101,16 @@ jobs:
               -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-pg-pass/' \
               -e 's/^GRAFANA_PG_PASSWORD=.*/GRAFANA_PG_PASSWORD=ci-gf-ro-pass/' \
               -e 's/^WORKLOAD_PG_PASSWORD=.*/WORKLOAD_PG_PASSWORD=ci-wkl-admin-pass/' \
-              -e 's/^WORKLOAD_PG_APP_PASSWORD=.*/WORKLOAD_PG_APP_PASSWORD=ci-wkl-app-pass/' \
+              -e 's/^WORKLOAD_PG_CATALOG_PASSWORD=.*/WORKLOAD_PG_CATALOG_PASSWORD=ci-wkl-cat-pass/' \
+              -e 's/^WORKLOAD_PG_ORDER_PASSWORD=.*/WORKLOAD_PG_ORDER_PASSWORD=ci-wkl-ord-pass/' \
               -e 's/^WORKLOAD_PG_EXPORTER_PASSWORD=.*/WORKLOAD_PG_EXPORTER_PASSWORD=ci-wkl-exp-pass/' \
               -e 's/^WORKLOAD_PG_BACKUP_PASSWORD=.*/WORKLOAD_PG_BACKUP_PASSWORD=ci-wkl-bk-pass/' \
+              -e 's/^EC2_NODE_PUBLIC_PASSWORD=.*/EC2_NODE_PUBLIC_PASSWORD=ci-ec2-pub-pass/' \
               .env.example > .runtime/ci.env
           # Deleting any single required password line must make compose config fail immediately
           sed '/^GF_SECURITY_ADMIN_PASSWORD=/d' .runtime/ci.env > .runtime/ci_missing_pw.env
           ! docker compose --env-file .runtime/ci_missing_pw.env -f deploy/vm1-monitoring/compose.yaml config -q
-          sed '/^WORKLOAD_PG_APP_PASSWORD=/d' .runtime/ci.env > .runtime/ci_missing_wkl_pw.env
+          sed '/^WORKLOAD_PG_CATALOG_PASSWORD=/d' .runtime/ci.env > .runtime/ci_missing_wkl_pw.env
           ! docker compose --env-file .runtime/ci_missing_wkl_pw.env -f deploy/vm2-workload/compose.yaml config -q
 
           docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config -q
@@ -133,8 +139,8 @@ jobs:
           bash bootstrap.sh --role vm1 --dry-run --env-file .runtime/ci.env --inventory .runtime/ci.inventory.yml
           bash bootstrap.sh --role vm2 --dry-run --env-file .runtime/ci.env
           bash bootstrap.sh --role ec2 --dry-run --env-file .runtime/ci.env
-          # Verify demo.sh --dry-run across all scenario groups
-          for sc in preflight status reset cpu-high cpu-anomaly disk-full nginx-down app-down db-down exporter-down slo-5xx latency-high traffic-drop vpn-cut vpn-and-cloud-down caddy-down engine-down engine-db-down dc-ups-single dc-blackout; do
+          # Verify demo.sh --dry-run across all Hybrid, On-Prem, Self-Health & Simulated DC scenarios
+          for sc in preflight status reset vpn-cut wan-slow db-down payment-fault catalog-slow payment-down cpu-high cpu-anomaly disk-full traffic-drop exporter-down vpn-and-cloud-down caddy-down engine-down engine-db-down dc-ups-single dc-blackout; do
             if [ "$sc" = "preflight" ] || [ "$sc" = "status" ] || [ "$sc" = "reset" ]; then
               bash demo.sh --dry-run --env-file .runtime/ci.env "$sc"
             else
@@ -147,6 +153,7 @@ jobs:
           docker run --rm --entrypoint promtool \
             -v "$PWD/deploy/vm1-monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
             -v "$PWD/deploy/vm1-monitoring/prometheus/rules:/etc/prometheus/rules:ro" \
+            -v "$PWD/deploy/vm1-monitoring/prometheus/secrets:/etc/prometheus/secrets:ro" \
             -v "$PWD/.runtime/prometheus/targets:/etc/prometheus/targets:ro" \
             prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
             check config /etc/prometheus/prometheus.yml

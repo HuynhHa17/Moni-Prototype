@@ -17,6 +17,7 @@ tests:
           - exp_labels:
               severity: critical
               moni_state: down
+              type: service
               job: postgres
               host: workload-vm2
               environment: lab
@@ -46,6 +47,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: service
               job: node
               instance: vm2:9100
               host: workload-vm2
@@ -76,6 +78,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: service
               job: node
               instance: vm2:9100
               host: workload-vm2

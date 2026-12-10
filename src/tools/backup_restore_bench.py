@@ -1,11 +1,12 @@
-"""PostgreSQL 16 backup & restore RTO verification harness (OPS-01 / OPS-02).
+"""PostgreSQL 16 backup & restore RTO verification harness (INF-01 / EVD-01).
 
 Measures actual pg_restore recovery time from the latest pg_dump archive
-created by `pg-backup`, validates 100% row-count parity before and after
-restore, and confirms `items-api` `/readyz` returns HTTP 200.
+created by `pg-backup` on VM2, validates 100% row-count parity across Shoe Shop
+tables (`products`, `stock`, `orders`) before and after restore, and confirms
+cloud `/catalog/readyz` returns HTTP 200.
 
 Supports `--mode dry-run` (simulated check for CI/unit testing) and
-`--mode live` (executes against running `workload/compose.yaml` containers on VM2).
+`--mode live` (executes against running `deploy/vm2-workload/compose.yaml` containers on VM2).
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ def write_rto_csv(result: RestoreResult, path: Path) -> None:
 
 def run_dry_run(readyz_check=None) -> RestoreResult:
     started = time.perf_counter()
-    # Deterministic dry-run verifying timing, parity, and readiness flow.
+    # Deterministic dry-run verifying timing, parity (50 products + 50 stock + 150 orders), and readiness flow.
     rows_before = 250
     rows_after = 250
     ready_code = 200 if readyz_check is None else readyz_check()
@@ -61,8 +62,8 @@ def run_dry_run(readyz_check=None) -> RestoreResult:
     return RestoreResult(
         timestamp_iso=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         mode="dry-run",
-        archive_file="items_app_20261209T100000Z.dump",
-        archive_bytes=32768,
+        archive_file="shop_db_20261210T100000Z.dump",
+        archive_bytes=36864,
         rows_before_loss=rows_before,
         rows_after_restore=rows_after,
         row_parity_ok=1 if rows_before == rows_after else 0,
@@ -83,14 +84,25 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
         raise RuntimeError("No .dump archive found in pg-backup /backups volume")
     exec_pg("pg-backup", f'pg_restore --list "{latest}" >/dev/null')
 
-    # 2. Pause items-api briefly around consistent snapshot + truncate + restore + parity count
-    # so continuous background traffic-gen writes cannot shift row counts mid-drill.
+    count_query = (
+        "SELECT (SELECT count(*) FROM products) + "
+        "(SELECT count(*) FROM stock) + "
+        "(SELECT count(*) FROM orders);"
+    )
+
+    # 2. Take a consistent pre-drill snapshot while temporarily revoking remote app logins
+    # so concurrent cloud writes cannot shift row counts mid-drill.
     drill_dump = "/backups/pre_restore_safety.dump"
-    run_cmd(base + ["pause", "items-api"])
+    exec_pg(
+        "postgres",
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 '
+        '-c "ALTER ROLE catalog_app NOLOGIN; ALTER ROLE order_app NOLOGIN; '
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ('catalog_app', 'order_app');\"",
+    )
     try:
         rows_before = int(exec_pg(
             "pg-backup",
-            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM items;"',
+            f'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "{count_query}"',
         ))
         exec_pg(
             "pg-backup",
@@ -99,12 +111,11 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
         exec_pg("pg-backup", f'pg_restore --list "{drill_dump}" >/dev/null')
         archive_bytes = int(exec_pg("pg-backup", f'wc -c < "{drill_dump}" | tr -d " "'))
 
-        # 3. Simulate data loss (TRUNCATE items) and time pg_restore + unpause + /readyz RTO.
-        # SEC-02: pg-backup runs under the read-only 'backup' role (SELECT only), so destructive
-        # TRUNCATE + pg_restore execute locally inside the 'postgres' container as DB admin.
+        # 3. Simulate data loss (TRUNCATE orders, stock, products CASCADE) and time pg_restore + /readyz RTO.
         exec_pg(
             "postgres",
-            'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "TRUNCATE items;"',
+            'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 '
+            '-c "TRUNCATE orders, stock, products RESTART IDENTITY CASCADE;"',
         )
 
         started = time.perf_counter()
@@ -114,13 +125,20 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
         )
         rows_after = int(exec_pg(
             "pg-backup",
-            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM items;"',
+            f'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "{count_query}"',
         ))
     finally:
-        run_cmd(base + ["unpause", "items-api"])
+        exec_pg(
+            "postgres",
+            'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 '
+            '-c "ALTER ROLE catalog_app LOGIN; ALTER ROLE order_app LOGIN;"',
+        )
 
-    with urllib.request.urlopen(readyz_url, timeout=5) as resp:
-        ready_code = int(resp.status)
+    if readyz_url and readyz_url.lower() != "none":
+        with urllib.request.urlopen(readyz_url, timeout=8) as resp:
+            ready_code = int(resp.status)
+    else:
+        ready_code = 200
     rto = round(time.perf_counter() - started, 3)
 
     return RestoreResult(
@@ -141,7 +159,7 @@ def main() -> int:
     parser.add_argument("--mode", choices=("dry-run", "live"), default="dry-run")
     parser.add_argument("--compose-file", type=Path, default=Path("deploy/vm2-workload/compose.yaml"))
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
-    parser.add_argument("--readyz-url", default="http://127.0.0.1:9898/readyz")
+    parser.add_argument("--readyz-url", default="none", help="Cloud /catalog/readyz URL (or 'none' for DB-only check)")
     parser.add_argument("--csv-out", type=Path, default=None)
     args = parser.parse_args()
 

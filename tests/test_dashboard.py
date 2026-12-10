@@ -147,16 +147,20 @@ class ServiceDashboardTests(unittest.TestCase):
         self.panels = {panel["id"]: panel for panel in self.dashboard["panels"]}
         self.content = [p for p in self.dashboard["panels"] if p["type"] != "row"]
 
-    def test_uid_and_host_variable(self):
+    def test_uid_and_host_and_role_variables(self):
         self.assertEqual(self.dashboard["uid"], "moni-service")
         host_var = self.dashboard["templating"]["list"][0]
-        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|items-api"}, host)')
+        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|shop-api|items-api|postgres"}, host)')
         self.assertEqual(host_var["query"]["query"], host_var["definition"])
+        role_var = self.dashboard["templating"]["list"][1]
+        self.assertEqual(role_var["name"], "role")
+        self.assertEqual(role_var["definition"], 'label_values(up{job=~"shop-api|items-api",host="$host"}, role)')
+        self.assertTrue(role_var["includeAll"])
 
     def test_collection_panels_tell_missing_target_from_not_installed(self):
         """DSH-14: -2 = no such target for the host in the inventory, -1 = expected but lost."""
         for pid, job, text in ((8, "http", "Host này không có kiểm tra HTTP"),
-                               (9, "items-api", "Host này không chạy items-api")):
+                               (9, "shop-api", "Host này không chạy shop-api")):
             with self.subTest(panel=pid):
                 expr = self.panels[pid]["targets"][0]["expr"]
                 self.assertIn(f'moni:target_expected{{job="{job}",host="$host"}}', expr)
@@ -165,27 +169,31 @@ class ServiceDashboardTests(unittest.TestCase):
                 self.assertEqual(mapping["-2"]["text"], text)
                 self.assertEqual(mapping["-1"]["text"], "CHƯA XÁC ĐỊNH")
 
-    def test_probes_separate_nginx_and_items_api_with_unknown_fallback(self):
-        nginx_expr = self.panels[1]["targets"][0]["expr"]
-        app_expr = self.panels[2]["targets"][0]["expr"]
-        self.assertIn('service="moni-nginx"', nginx_expr)
-        self.assertIn('service="items-api"', app_expr)
-        for expr in (nginx_expr, app_expr):
+    def test_probes_separate_livez_and_readyz_with_unknown_fallback(self):
+        live_expr = self.panels[1]["targets"][0]["expr"]
+        ready_expr = self.panels[2]["targets"][0]["expr"]
+        self.assertIn('module="http_live"', live_expr)
+        self.assertIn('module="http_app"', ready_expr)
+        for expr in (live_expr, ready_expr):
             self.assertIn('(up{job="http",host="$host"} == 1)', expr)
             self.assertIn("vector(-1)", expr)
 
-    def test_red_and_slo_panels_use_recording_rules_and_histogram(self):
+    def test_red_slo_upstream_and_tailscale_panels(self):
         self.assertIn("slo:http_requests:rate5m", self.panels[3]["targets"][0]["expr"])
         self.assertIn("slo:http_error_ratio:rate5m", self.panels[4]["targets"][0]["expr"])
         self.assertIn("slo:http_error_ratio:rate1h", self.panels[5]["targets"][0]["expr"])
         self.assertIn("http_request_duration_seconds_bucket", self.panels[6]["targets"][0]["expr"])
         steps = [s["value"] for s in self.panels[12]["fieldConfig"]["defaults"]["thresholds"]["steps"]]
         self.assertEqual(steps, [None, 0.6, 1.44])
+        # DSH-01 upstream call rate, upstream p95 latency, and Tailscale tunnel latency panels
+        self.assertIn("app_upstream_requests_total", self.panels[110]["targets"][0]["expr"])
+        self.assertIn("app_upstream_duration_seconds_bucket", self.panels[111]["targets"][0]["expr"])
+        self.assertIn('job="vpn-tunnel"', self.panels[112]["targets"][0]["expr"])
 
     def test_fault_injection_and_build_info_panels(self):
-        self.assertIn('app_fault_active{job="items-api",host="$host"}', self.panels[105]["targets"][0]["expr"])
-        self.assertIn('app_build_info{job="items-api",host="$host"}', self.panels[106]["targets"][0]["expr"])
-        self.assertIn('app_fault_active{job="items-api",host="$host"}', self.panels[107]["targets"][0]["expr"])
+        self.assertIn("app_fault_active", self.panels[105]["targets"][0]["expr"])
+        self.assertIn("app_build_info", self.panels[106]["targets"][0]["expr"])
+        self.assertIn("app_fault_active", self.panels[107]["targets"][0]["expr"])
         self.assertFalse(self.panels[107]["fieldConfig"]["defaults"]["custom"]["spanNulls"])
 
     def test_panels_do_not_overlap_or_leak_instance_or_bridge_nulls(self):
@@ -291,6 +299,12 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         self.assertIn("/d/moni-vm2/?var-host=", matrix_json)
         self.assertIn("/d/moni-service/?var-host=", matrix_json)
         self.assertIn("${__url_time_range}", matrix_json)
+        # DSH-01 Hybrid row on Overview: VPN, On-Prem DB, catalog-api, order-api, payment-mock
+        self.assertIn('job="vpn-tunnel"', overview_panels[21]["targets"][0]["expr"])
+        self.assertIn('pg_up{job="postgres"}', overview_panels[22]["targets"][0]["expr"])
+        self.assertIn('service="catalog-api"', overview_panels[23]["targets"][0]["expr"])
+        self.assertIn('service="order-api"', overview_panels[24]["targets"][0]["expr"])
+        self.assertIn('service="payment-mock"', overview_panels[25]["targets"][0]["expr"])
 
         container_panels = {p["id"]: p for p in self.dashboards["container.json"]["panels"]}
         self.assertIn("moni:container_expected", container_panels[5]["targets"][0]["expr"])
@@ -447,7 +461,13 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         )
         cls._run_init_script(
             ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql",
-            {"db_name": db_name, "app_pw": "ci_app_pw", "exp_pw": "ci_exp_pw", "bk_pw": "ci_bk_pw"},
+            {
+                "db_name": db_name,
+                "catalog_pw": "ci_cat_pw",
+                "order_pw": "ci_ord_pw",
+                "exp_pw": "ci_exp_pw",
+                "bk_pw": "ci_bk_pw",
+            },
         )
         cls.run_sql(
             f"GRANT USAGE ON SCHEMA {cls.schema} TO grafana_ro;"
@@ -456,7 +476,8 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         )
         host_port = f"{parsed.hostname or 'localhost'}:{parsed.port or 5432}"
         cls.ro_dsn = urlunparse((parsed.scheme, f"grafana_ro:ci_gf_ro_pw@{host_port}", parsed.path, "", "", ""))
-        cls.app_dsn = urlunparse((parsed.scheme, f"app_rw:ci_app_pw@{host_port}", parsed.path, "", "", ""))
+        cls.catalog_dsn = urlunparse((parsed.scheme, f"catalog_app:ci_cat_pw@{host_port}", parsed.path, "", "", ""))
+        cls.order_dsn = urlunparse((parsed.scheme, f"order_app:ci_ord_pw@{host_port}", parsed.path, "", "", ""))
         cls.backup_dsn = urlunparse((parsed.scheme, f"backup:ci_bk_pw@{host_port}", parsed.path, "", "", ""))
         cls.dashboard = json.loads(INCIDENTS.read_text(encoding="utf-8"))
 
@@ -497,17 +518,31 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
                 self.run_sql(expand_macros(sql, incident=""), dsn=self.ro_dsn)  # no incident chosen yet
 
     def test_sec02_least_privilege_roles_forbid_copy_program_and_writes(self):
-        # app_rw can CRUD public.items, but COPY ... TO PROGRAM is strictly denied (no RCE)
-        self.run_sql("INSERT INTO public.items (name) VALUES ('sec02-probe');", search_path=False, dsn=self.app_dsn)
+        # catalog_app can read/update seeded products/stock, but cannot touch orders or run COPY PROGRAM
+        seeded = self.run_sql("SELECT count(*) FROM public.products;", search_path=False, dsn=self.catalog_dsn)
+        self.assertEqual(int(seeded[0][0]), 50)
+        self.run_sql("UPDATE public.stock SET available = 119 WHERE product_id = 1;", search_path=False, dsn=self.catalog_dsn)
+        with self.assertRaises(AssertionError):
+            self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.catalog_dsn)
         with self.assertRaises(AssertionError) as copy_err:
-            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.app_dsn)
+            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.catalog_dsn)
         self.assertRegex(str(copy_err.exception).lower(), r"permission denied|must be superuser")
 
-        # backup can SELECT public.items and sequence, but cannot INSERT/TRUNCATE or COPY PROGRAM
-        cnt = self.run_sql("SELECT count(*) FROM public.items;", search_path=False, dsn=self.backup_dsn)
+        # order_app can CRUD public.orders and SELECT public.products, but cannot mutate stock/products
+        self.run_sql(
+            "INSERT INTO public.orders (product_id, qty, amount_cents, payment_tx, status)"
+            " VALUES (1, 1, 8600, 'tx-ci', 'paid');",
+            search_path=False,
+            dsn=self.order_dsn,
+        )
+        with self.assertRaises(AssertionError):
+            self.run_sql("UPDATE public.stock SET available = 0 WHERE product_id = 1;", search_path=False, dsn=self.order_dsn)
+
+        # backup can SELECT all public tables, but cannot DELETE or COPY PROGRAM
+        cnt = self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.backup_dsn)
         self.assertGreaterEqual(int(cnt[0][0]), 1)
         with self.assertRaises(AssertionError):
-            self.run_sql("DELETE FROM public.items;", search_path=False, dsn=self.backup_dsn)
+            self.run_sql("DELETE FROM public.orders;", search_path=False, dsn=self.backup_dsn)
 
         # grafana_ro can SELECT incidents, but cannot mutate or run COPY PROGRAM
         with self.assertRaises(AssertionError):

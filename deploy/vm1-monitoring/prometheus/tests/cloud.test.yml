@@ -23,12 +23,13 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: down
+              type: service
               node: vpn-tunnel
             exp_annotations:
               summary: "Mất hoàn toàn kết nối qua đường hầm Tailscale VPN tới các target từ xa"
-              description: "100% target mang nhãn path=tailscale đều không phản hồi liên tục ít nhất 1 phút. Engine coi các node quan sát qua đường hầm (observed_via: vpn-tunnel) là UNKNOWN, không phải DOWN, cho tới khi đường hầm thông lại."
-              action: "Kiểm tra tailscale status và tailscaled trên VM1 cùng máy Cloud; muốn biết máy Cloud còn sống hay không thì xem bảng điều khiển của nhà cung cấp Cloud."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              description: "Probe TCP trực tiếp tới đường hầm Tailscale (job=vpn-tunnel) hoặc 100% target mang nhãn path=tailscale không phản hồi liên tục ít nhất 1 phút. Các dịch vụ phụ thuộc DB qua VPN (catalog-api, order-api) bị ảnh hưởng, trong khi node quan sát qua đường hầm được đánh dấu UNKNOWN."
+              action: "Kiểm tra tailscale status và tailscaled trên VM1, VM2 cùng máy EC2; đối chiếu probe HTTPS công khai và /metrics/node trên dashboard Cloud."
+              dashboard: "/d/moni-cloud/"
               runbook: "docs/alerts.md#vpntunneldown"
       - eval_time: 2m
         alertname: ExporterDown
@@ -36,6 +37,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: unknown
+              type: collection
               job: node
               instance: cloud:9100
               host: cloud-workload
@@ -74,6 +76,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               host: cloud-workload
               environment: lab
             exp_annotations:
@@ -97,6 +100,7 @@ tests:
           - exp_labels:
               severity: critical
               moni_state: down
+              type: service
               path: public_api
               node: cloud-workload
               dimension_InstanceId: i-0123456789abcdef0
@@ -112,6 +116,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               path: public_api
               node: cloud-workload
               dimension_InstanceId: i-0123456789abcdef0
@@ -121,4 +126,30 @@ tests:
               action: "Kiểm tra tiến trình tiêu thụ CPU trên EC2 và giảm tải không cần thiết."
               dashboard: "/d/moni-vm2/?var-host=cloud-workload"
               runbook: "docs/alerts.md#cloudcpucreditslow"
+
+  - name: Direct TCP probe failure on job vpn-tunnel fires VpnTunnelDown (MON-01)
+    interval: 15s
+    input_series:
+      - series: 'up{job="vpn-tunnel",instance="100.64.0.10:9100",host="cloud-workload",node="vpn-tunnel",path="tailscale"}'
+        values: '1x12'
+      - series: 'probe_success{job="vpn-tunnel",instance="100.64.0.10:9100",host="cloud-workload",node="vpn-tunnel",path="tailscale"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: VpnTunnelDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: VpnTunnelDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: down
+              type: service
+              node: vpn-tunnel
+            exp_annotations:
+              summary: "Mất hoàn toàn kết nối qua đường hầm Tailscale VPN tới các target từ xa"
+              description: "Probe TCP trực tiếp tới đường hầm Tailscale (job=vpn-tunnel) hoặc 100% target mang nhãn path=tailscale không phản hồi liên tục ít nhất 1 phút. Các dịch vụ phụ thuộc DB qua VPN (catalog-api, order-api) bị ảnh hưởng, trong khi node quan sát qua đường hầm được đánh dấu UNKNOWN."
+              action: "Kiểm tra tailscale status và tailscaled trên VM1, VM2 cùng máy EC2; đối chiếu probe HTTPS công khai và /metrics/node trên dashboard Cloud."
+              dashboard: "/d/moni-cloud/"
+              runbook: "docs/alerts.md#vpntunneldown"
 

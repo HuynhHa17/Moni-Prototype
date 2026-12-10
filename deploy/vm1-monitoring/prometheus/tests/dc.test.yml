@@ -51,6 +51,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: buffering
+        type: service
         job: snmp
         instance: vm2:1161
         host: ups-a
@@ -67,6 +68,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: buffering
+        type: service
         job: snmp
         instance: vm2:1161
         host: ups-a
@@ -83,6 +85,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: down
+        type: service
         job: snmp
         instance: vm2:1162
         host: ups-b
@@ -98,6 +101,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: down
+        type: service
         job: redfish
         instance: vm2:8001
         host: pdu-a
@@ -111,6 +115,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: down
+        type: service
         job: redfish
         instance: vm2:8002
         host: pdu-b
@@ -127,6 +132,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: anomaly
+        type: service
         job: redfish
         instance: vm2:8003
         host: dc01-srv01
@@ -144,6 +150,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: down
+        type: service
         job: redfish
         instance: vm2:8004
         host: dc01-srv02
@@ -177,6 +184,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: unknown
+        type: collection
         job: snmp
         host: ups-b
         snmp_module: ups_mib
@@ -190,6 +198,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: unknown
+        type: collection
         job: redfish
         host: pdu-b
         target_id: redfish-pdu-b
@@ -234,6 +243,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: down
+        type: service
         node: mains
       exp_annotations:
         summary: 'Mất điện lưới: mọi UPS đang chạy pin hoặc đã ngắt nguồn ra'
@@ -283,6 +293,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: anomaly
+        type: noise
         job: snmp
         instance: vm2:1163
         host: rack-01-env
@@ -299,6 +310,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: anomaly
+        type: noise
         job: snmp
         instance: vm2:1163
         host: rack-01-env
@@ -315,6 +327,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: anomaly
+        type: noise
         job: redfish
         instance: vm2:8003
         host: dc01-srv01
@@ -332,6 +345,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: anomaly
+        type: service
         job: redfish
         instance: vm2:8003
         host: dc01-srv01
@@ -349,6 +363,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: anomaly
+        type: noise
         job: snmp
         instance: vm2:1164
         host: sw-01
@@ -378,6 +393,7 @@ tests:
     - exp_labels:
         severity: warning
         moni_state: unknown
+        type: collection
         job: snmp
         host: sw-01
         snmp_module: if_mib
@@ -397,6 +413,7 @@ tests:
     - exp_labels:
         severity: critical
         moni_state: down
+        type: service
         job: redfish
         instance: vm2:8003
         host: dc01-srv01

@@ -1,14 +1,10 @@
 name: moni-workload
 
-services:
-  nginx:
-    image: nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
-    restart: unless-stopped
-    ports:
-      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_HTTP_PORT:-8080}:80"
-    volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+# INF-01: VM2 On-Prem Data Tier + Simulated Data Center (profile: sim).
+# Compute services (catalog-api, order-api, payment-mock) run on AWS EC2 t4g.micro and connect
+# to PostgreSQL 16 over Tailscale on ${WORKLOAD_TS_IP}:5432 with scram-sha-256 & least-privilege roles.
 
+services:
   node-exporter:
     image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
@@ -48,22 +44,34 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     cpus: "0.5"
+    entrypoint: ["/bin/sh", "/usr/local/bin/moni-pg-entrypoint.sh"]
+    command:
+      - postgres
+      - -c
+      - hba_file=/tmp/moni_pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+    ports:
+      - "${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432:5432"
     environment:
-      POSTGRES_DB: "${WORKLOAD_PG_DB:-items_app}"
-      POSTGRES_USER: "${WORKLOAD_PG_USER:-items_app}"
+      POSTGRES_DB: "${WORKLOAD_PG_DB:-shop_db}"
+      POSTGRES_USER: "${WORKLOAD_PG_USER:-shop_admin}"
       POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:?WORKLOAD_PG_PASSWORD chưa đặt trong .env}"
-      WORKLOAD_PG_APP_PASSWORD: "${WORKLOAD_PG_APP_PASSWORD:?WORKLOAD_PG_APP_PASSWORD chưa đặt trong .env}"
+      CLOUD_TAILSCALE_IP: "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}"
+      WORKLOAD_PG_CATALOG_PASSWORD: "${WORKLOAD_PG_CATALOG_PASSWORD:?WORKLOAD_PG_CATALOG_PASSWORD chưa đặt trong .env}"
+      WORKLOAD_PG_ORDER_PASSWORD: "${WORKLOAD_PG_ORDER_PASSWORD:?WORKLOAD_PG_ORDER_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_EXPORTER_PASSWORD: "${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_BACKUP_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-items_app} -d ${WORKLOAD_PG_DB:-items_app}"]
+      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-shop_admin} -d ${WORKLOAD_PG_DB:-shop_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
     volumes:
       - workload-pg-data:/var/lib/postgresql/data
       - workload-pg-backups:/backups:ro
+      - ./postgres/entrypoint-wrap.sh:/usr/local/bin/moni-pg-entrypoint.sh:ro
       - ./postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
       - ./postgres/init/01-roles.sql:/etc/moni-pg-init/01-roles.sql:ro
 
@@ -76,7 +84,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATA_SOURCE_NAME: "postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-items_app}?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-shop_db}?sslmode=disable"
     ports:
       - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
 
@@ -91,7 +99,7 @@ services:
     environment:
       PGHOST: postgres
       PGPORT: "5432"
-      POSTGRES_DB: "${WORKLOAD_PG_DB:-items_app}"
+      POSTGRES_DB: "${WORKLOAD_PG_DB:-shop_db}"
       POSTGRES_USER: "backup"
       POSTGRES_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
       BACKUP_KEEP_COUNT: "${BACKUP_KEEP_COUNT:-7}"
@@ -101,34 +109,6 @@ services:
       - ./backup/pg_backup.sh:/usr/local/bin/pg_backup.sh:ro
       - workload-pg-backups:/backups
       - workload-textfile:/textfile
-
-  items-api:
-    image: ghcr.io/huynhha17/items-api:v1.0.1@sha256:d971db41fe779c2898b24e04b9d698684a14a23af1694fbecd84b38779e5d853
-    restart: unless-stopped
-    mem_limit: 96m
-    cpus: "0.5"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      STORAGE_BACKEND: "postgres"
-      DATABASE_URL: "postgresql://app_rw:${WORKLOAD_PG_APP_PASSWORD:?WORKLOAD_PG_APP_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-items_app}"
-      APP_PORT: "9898"
-      METRICS_PORT: "9797"
-      ADMIN_PORT: "9999"
-      FAULT_ENABLED: "${WORKLOAD_FAULT_ENABLED:-0}"
-      FAULT_TOKEN: "${WORKLOAD_FAULT_TOKEN:-}"
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    ports:
-      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_APP_PORT:-9898}:9898"
-      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_ITEMS_API_METRICS_PORT:-9797}:9797"
-      - "${WORKLOAD_ADMIN_BIND_IP:-127.0.0.1}:${WORKLOAD_ADMIN_PORT:-9999}:9999"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
 
   # DC-01/DC-05: simulated Data Center defined in deploy/dc-sim/compose.yaml.
   dc-sim:

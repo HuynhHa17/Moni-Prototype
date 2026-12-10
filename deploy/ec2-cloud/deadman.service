@@ -1,5 +1,5 @@
 [Unit]
-Description=Moni dead man's switch (CLN-03)
+Description=Moni dead man's switch (CLN-03, SEC-04, MON-03)
 Wants=network-online.target
 After=network-online.target
 
@@ -8,6 +8,8 @@ Type=simple
 User=deadman
 Group=deadman
 EnvironmentFile=/etc/moni-deadman/deadman.env
+# Optional MON-03 external heartbeat credential (0600 file owned by root; '-' ignores if absent)
+LoadCredential=hb-b:/etc/moni-deadman/hb-b.curl
 ExecStart=/usr/bin/python3 /opt/moni-deadman/deadman.py
 Restart=always
 RestartSec=5

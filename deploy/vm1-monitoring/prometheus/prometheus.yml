@@ -61,6 +61,28 @@ scrape_configs:
           - /etc/prometheus/targets/node.json
         refresh_interval: 15s
 
+  # MON-01: second non-VPN public HTTPS node-exporter path on EC2 Caddy (/metrics/node)
+  - job_name: ec2-node-public
+    scheme: https
+    metrics_path: /metrics/node
+    basic_auth:
+      username: moni_prom
+      password_file: /etc/prometheus/secrets/ec2_node_basic_auth_password
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/ec2-node-public*.json
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [metrics_user]
+        regex: (.+)
+        target_label: __basic_auth_username_unused
+      - source_labels: [url_scheme]
+        regex: (https?)
+        target_label: __scheme__
+      - source_labels: [url_path]
+        regex: (/.*)
+        target_label: __metrics_path__
+
   - job_name: cadvisor
     file_sd_configs:
       - files:
@@ -86,7 +108,7 @@ scrape_configs:
     metrics_path: /probe
     params:
       module:
-        - http_workload
+        - http_app
     file_sd_configs:
       - files:
           - /etc/prometheus/targets/http.json
@@ -102,11 +124,33 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  - job_name: items-api
+  # MON-01: direct Blackbox TCP probe across Tailscale tunnel to EC2 (node vpn-tunnel)
+  - job_name: vpn-tunnel
+    metrics_path: /probe
+    params:
+      module:
+        - tcp_connect
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/vpn-tunnel*.json
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [module]
+        regex: (.+)
+        target_label: __param_module
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # INF-02 / MON-02: Hybrid Shoe Shop microservices (catalog-api, order-api, payment-mock)
+  - job_name: shop-api
     metrics_path: /metrics
     file_sd_configs:
       - files:
-          - /etc/prometheus/targets/items-api.json
+          - /etc/prometheus/targets/shop-api*.json
         refresh_interval: 15s
 
   - job_name: postgres
@@ -134,7 +178,6 @@ scrape_configs:
         replacement: blackbox:9115
 
   # DC-01: simulated (or real) UPS over SNMP UPS-MIB, through snmp_exporter.
-  # Targets come from inventory hosts with profile snmp (.runtime/.../snmp.json).
   - job_name: snmp
     scrape_interval: 30s
     scrape_timeout: 20s

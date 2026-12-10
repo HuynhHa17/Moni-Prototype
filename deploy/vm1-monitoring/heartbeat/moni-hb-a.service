@@ -1,0 +1,15 @@
+[Unit]
+Description=Neutral Watchdog external HEAD heartbeat (hb-a, MON-03)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=url:/etc/moni-hb/hb-a.curl
+ExecStart=/opt/moni-hb/moni-hb-a.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=32M

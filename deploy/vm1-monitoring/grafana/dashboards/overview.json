@@ -280,7 +280,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "min(probe_success{job=~\"icmp|http\",host=\"cloud-workload\"} and on(job, instance) (up{job=~\"icmp|http\",host=\"cloud-workload\"} == 1)) or on() vector(-1)",
+          "expr": "min(probe_success{job=~\"vpn-tunnel|icmp|http\",host=\"cloud-workload\"} and on(job, instance) (up{job=~\"vpn-tunnel|icmp|http\",host=\"cloud-workload\"} == 1)) or on() vector(-1)",
           "legendFormat": "hybrid",
           "instant": true,
           "range": false
@@ -689,7 +689,7 @@
         },
         {
           "refId": "F",
-          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=\"items-api\"} == 1))",
+          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=~\"shop-api|items-api\"} == 1))",
           "format": "table",
           "instant": true,
           "range": false
@@ -840,13 +840,421 @@
       ]
     },
     {
+      "id": 102,
+      "type": "row",
+      "title": "Hàng Hybrid: Hầm VPN Tailscale · PostgreSQL On-Prem (VM2) · 3 Dịch vụ Cloud (EC2)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "title": "Hầm VPN (vpn-tunnel)",
+      "description": "Quan sát trực tiếp TCP qua Tailscale tới EC2 (job=vpn-tunnel / icmp).",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 4,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "Hầm VPN (vpn-tunnel)",
+          "url": "/d/moni-cloud/?${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "ĐỨT VPN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "THÔNG HẦM",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(probe_success{job=\"vpn-tunnel\"} and on(job, instance) (up{job=\"vpn-tunnel\"} == 1)) or min(probe_success{job=\"icmp\",host=\"cloud-workload\"} and on(job, instance) (up{job=\"icmp\",host=\"cloud-workload\"} == 1)) or on() vector(-1)",
+          "legendFormat": "Hầm VPN (vpn-tunnel)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "DB On-Prem (workload-db)",
+      "description": "PostgreSQL 16 trên VM2 phục vụ catalog-api & order-api qua Tailscale.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 14,
+        "w": 5,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "DB On-Prem (workload-db)",
+          "url": "/d/moni-service/?var-host=workload-vm2&${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "DB DOWN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "UP (5432)",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(pg_up{job=\"postgres\"} and on(job, instance) (up{job=\"postgres\"} == 1)) or on() vector(-1)",
+          "legendFormat": "DB On-Prem (workload-db)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "catalog-api (Cloud)",
+      "description": "Probe HTTPS công khai /catalog/readyz (kiểm cả kết nối DB qua VPN).",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 14,
+        "w": 5,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "catalog-api (Cloud)",
+          "url": "/d/moni-service/?var-host=cloud-workload&var-role=catalog&${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "SỰ CỐ",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "SẴN SÀNG",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(probe_success{job=\"http\",service=\"catalog-api\",path=\"public\",module=\"http_app\"} and on(job, instance) (up{job=\"http\",service=\"catalog-api\",path=\"public\"} == 1)) or on() vector(-1)",
+          "legendFormat": "catalog-api (Cloud)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "order-api (Cloud)",
+      "description": "Probe HTTPS công khai /order/readyz (gọi chuỗi catalog + payment + DB).",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 14,
+        "w": 5,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "order-api (Cloud)",
+          "url": "/d/moni-service/?var-host=cloud-workload&var-role=order&${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "SỰ CỐ",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "SẴN SÀNG",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(probe_success{job=\"http\",service=\"order-api\",path=\"public\",module=\"http_app\"} and on(job, instance) (up{job=\"http\",service=\"order-api\",path=\"public\"} == 1)) or on() vector(-1)",
+          "legendFormat": "order-api (Cloud)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "payment-mock (Cloud)",
+      "description": "Probe HTTPS công khai /payment/readyz (độc lập DB & độc lập VPN).",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 14,
+        "w": 5,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "payment-mock (Cloud)",
+          "url": "/d/moni-service/?var-host=cloud-workload&var-role=payment&${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "SỰ CỐ",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "SẴN SÀNG",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(probe_success{job=\"http\",service=\"payment-mock\",path=\"public\",module=\"http_app\"} and on(job, instance) (up{job=\"http\",service=\"payment-mock\",path=\"public\"} == 1)) or on() vector(-1)",
+          "legendFormat": "payment-mock (Cloud)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
       "id": 101,
       "type": "row",
       "title": "Thu thập",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 18,
         "w": 24,
         "h": 1
       },
@@ -863,7 +1271,7 @@
       "description": "Trạng thái up của từng job theo host.",
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 19,
         "w": 14,
         "h": 9
       },
@@ -1015,7 +1423,7 @@
       "description": "Giá trị thấp nhất của up trên mỗi host theo thời gian.",
       "gridPos": {
         "x": 14,
-        "y": 14,
+        "y": 19,
         "w": 10,
         "h": 9
       },

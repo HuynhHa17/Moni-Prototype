@@ -1,6 +1,8 @@
 rule_files:
   - ../rules/observability.yml
   - ../rules/availability.yml
+  - ../rules/service.yml
+  - ../rules/anomaly.yml
 evaluation_interval: 15s
 tests:
   - name: Unreachable node exporter fires ExporterDown only for that target
@@ -22,6 +24,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: unknown
+              type: collection
               node: node-exporter
               job: node
               instance: alpha:9100
@@ -48,6 +51,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: unknown
+              type: collection
               job: http
               instance: http://alpha:8080/health
               host: alpha
@@ -76,6 +80,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: unknown
+              type: collection
               job: icmp
               instance: 192.0.2.21
               host: alpha
@@ -111,6 +116,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: unknown
+              type: collection
               job: http
               host: alpha
               environment: lab
@@ -151,6 +157,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: collection
               job: prometheus
               instance: localhost:9090
             exp_annotations:
@@ -165,6 +172,7 @@ tests:
           - exp_labels:
               severity: critical
               moni_state: anomaly
+              type: collection
               job: alertmanager
               instance: alertmanager:9093
               integration: webhook
@@ -185,7 +193,7 @@ tests:
       - expr: 'ALERTS{alertname="Watchdog",alertstate="firing"}'
         eval_time: 1m
         exp_samples:
-          - labels: 'ALERTS{alertname="Watchdog",alertstate="firing",severity="none"}'
+          - labels: 'ALERTS{alertname="Watchdog",alertstate="firing",severity="none",type="noise"}'
             value: 1
     alert_rule_test:
       - eval_time: 3m
@@ -199,6 +207,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              type: collection
               job: webhook
               instance: webhook:8080
               host: monitoring-vm1
@@ -220,6 +229,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              type: collection
               job: webhook
             exp_annotations:
               summary: "Correlation Engine (webhook) không được Prometheus thu thập"
@@ -245,6 +255,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              type: collection
               job: webhook
               instance: webhook:8080
             exp_annotations:
@@ -302,6 +313,7 @@ tests:
           - exp_labels:
               severity: critical
               moni_state: unknown
+              type: collection
               job: deadman
               instance: ec2:9097
             exp_annotations:
@@ -323,6 +335,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: unknown
+              type: collection
               node: cloud-items-api
               job: items-api
               instance: 100.64.0.10:9797
@@ -336,4 +349,45 @@ tests:
               action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
               dashboard: "/d/moni-vm2/?var-host=cloud-workload"
               runbook: "docs/alerts.md#exporterdown"
+
+  - name: MON-02 missing shop-api scrape series keeps SLO silent while ScrapePathLost fires when public probe is up
+    interval: 15s
+    input_series:
+      - series: 'moni:target_expected{job="shop-api",host="cloud-workload",service="payment-mock",role="payment",path="tailscale",environment="lab",target_id="shop-api-cloud-payment"}'
+        values: '1x16'
+      - series: 'up{job="http",instance="https://cloud.example.com/payment/readyz",host="cloud-workload",service="payment-mock",path="public",environment="lab"}'
+        values: '1x16'
+      - series: 'probe_success{job="http",instance="https://cloud.example.com/payment/readyz",host="cloud-workload",service="payment-mock",path="public",environment="lab"}'
+        values: '1x16'
+      - series: 'http_requests_total{job="shop-api",instance="100.64.0.10:9793",host="cloud-workload",service="payment-mock",role="payment",environment="lab",site="cloud-ap",rack="cloud",team="app",status="500"}'
+        values: '0+60x4 stale'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~"ServiceSloFastBurn|ServiceSloSlowBurn|HttpLatencyAnomaly|HttpTrafficAnomaly",alertstate="firing"}'
+        eval_time: 3m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ScrapePathLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: unknown
+              type: collection
+              node: payment-mock
+              job: shop-api
+              host: cloud-workload
+              service: payment-mock
+              role: payment
+              path: tailscale
+              environment: lab
+              target_id: shop-api-cloud-payment
+            exp_annotations:
+              summary: "Mất kênh thu thập metric của payment-mock trên cloud-workload nhưng dịch vụ vẫn sống qua Internet"
+              description: "Prometheus không thu thập được /metrics của payment-mock liên tục ít nhất 1 phút, nhưng probe HTTPS công khai (path=public) tới /readyz vẫn trả 200. Đây là lỗi kênh thu thập/VPN, không phải sập dịch vụ; các luật SLO và anomaly tự động giữ im lặng."
+              action: "Kiểm tra đường hầm Tailscale giữa VM1 và cloud-workload (cổng metric :9791-9793) và file target shop-api.json trên VM1."
+              dashboard: "/d/moni-service/?var-host=cloud-workload"
+              runbook: "docs/alerts.md#scrapepathlost"
+      - eval_time: 3m
+        alertname: ExporterDown
+        exp_alerts: []
 

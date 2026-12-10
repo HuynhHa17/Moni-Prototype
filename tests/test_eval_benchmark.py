@@ -33,9 +33,14 @@ class EvalBenchmarkTests(unittest.TestCase):
                 self.assertEqual(row["detection_rate_pct"], 100.0)
                 self.assertEqual(row["within_limit_pct"], 100.0)
                 self.assertEqual(row["root_accuracy_pct"], 100.0)
+                self.assertEqual(row["impact_accuracy_pct"], 100.0)
+                self.assertEqual(row["cards_accuracy_pct"], 100.0)
                 self.assertLessEqual(row["detect_p95_s"], row["theoretical_limit_s"])
 
-        # Multi-alert outage scenarios must show significant noise reduction vs raw Alertmanager
+        # Multi-alert outage & ENG-01 chained scenarios must show exact 1-card consolidation
+        for single_card_hybrid in ("vpn_tunnel_cut", "wan_slow", "db_outage", "payment_fault", "catalog_slow"):
+            self.assertEqual(by_name[single_card_hybrid]["moni_msgs_per_incident"], 1.0)
+
         self.assertEqual(by_name["vm2_host_outage"]["moni_msgs_per_incident"], 1.0)
         self.assertEqual(by_name["vm2_host_outage"]["raw_am_msgs_per_incident"], 18.0)
         self.assertGreater(by_name["vm2_host_outage"]["noise_reduction_pct"], 90.0)
@@ -78,9 +83,13 @@ class EvalBenchmarkTests(unittest.TestCase):
             r"cpu-load\.sh -d 360",
             r"cpu-anomaly\|cpu_usage_anomaly",
             r"cpu-load\.sh -p 50 -d 1200",
-            r"latency-high\|http_latency_anomaly",
+            r"catalog-slow\|catalog_slow\|latency-high\|http_latency_anomaly",
             r'"latency_ms": 650, "ttl_s": 900',
             r"sleep 600",
+            r"wan-slow\|wan_slow",
+            r"tc qdisc add dev tailscale0 root netem delay 300ms",
+            r"tc qdisc del dev tailscale0 root",
+            r"payment-fault\|payment_fault",
             r"traffic-drop\|http_traffic_anomaly",
             r"stop traffic-gen",
             r"start traffic-gen",

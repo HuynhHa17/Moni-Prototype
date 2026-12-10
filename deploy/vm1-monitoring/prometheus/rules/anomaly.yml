@@ -1,23 +1,5 @@
-# Statistical anomaly detection (ANM-01): z-score of a signal against its own
+# Statistical anomaly detection (ANM-01, MON-02): z-score of a signal against its own
 # recent baseline, computed inside Prometheus with no extra service.
-#
-#   z = (mean of the last 5m - mean of the baseline) / stddev of the baseline
-#
-# The baseline is the 6 hours that end 10 minutes ago, so an anomaly does not
-# pollute the baseline it is compared with. It complements the static
-# thresholds: CPU going from 20% to 60% is an anomaly long before HostHighCpu
-# (85%), while CPU that sits at 90% for days becomes the new baseline and is
-# left to HostHighCpu.
-#
-# Guards against false alarms:
-# - cold start: at least 3 hours of baseline (720 samples at the 15s
-#   evaluation_interval of prometheus.yml);
-# - flat baselines: the stddev has a floor per signal, and the change must also
-#   be large in absolute or relative terms, not only many sigmas;
-# - no data is no anomaly: each alert requires up == 1 for its target.
-#
-# Every alert is moni_state: anomaly (COR-04): the Correlation Engine never
-# treats it as an outage.
 groups:
   - name: anomaly_baselines
     rules:
@@ -49,12 +31,12 @@ groups:
           and
           count_over_time(slo:http_requests:rate5m[6h] offset 10m) >= 720
 
-      # HTTP latency p95 (seconds) per service, items-api histogram.
+      # HTTP latency p95 (seconds) per service, shop-api / items-api histogram.
       - record: anomaly:http_latency_p95:rate5m
         expr: |
           histogram_quantile(0.95,
-            sum by (le, job, instance, host, service, environment, site, rack, team) (
-              rate(http_request_duration_seconds_bucket{job="items-api"}[5m])
+            sum by (le, job, instance, host, service, role, environment, site, rack, team) (
+              rate(http_request_duration_seconds_bucket{job=~"shop-api|items-api"}[5m])
             )
           )
       - record: anomaly:http_latency_p95:avg5m
@@ -85,6 +67,7 @@ groups:
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "CPU trên {{ $labels.host }} cao bất thường so với 6 giờ trước"
           description: "CPU trung bình 5 phút lệch {{ $value | printf \"%.1f\" }} độ lệch chuẩn so với mức nền 6 giờ (và cao hơn ít nhất 15 điểm phần trăm), liên tục 10 phút. Có thể chưa vượt ngưỡng HostHighCpu 85%; đây là bất thường, chưa phải bằng chứng dịch vụ lỗi."
@@ -102,16 +85,18 @@ groups:
             and
             anomaly:http_requests:mean6h > 0.2
           )
-          and on(job, instance, host) (up{job="items-api"} == 1)
+          and on(job, instance, host) (up{job=~"shop-api|items-api"} == 1)
+          unless on(job, instance, host) (up{job=~"shop-api|items-api"} == 0)
         for: 10m
         keep_firing_for: 5m
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Lưu lượng HTTP của {{ $labels.service }} trên {{ $labels.host }} thay đổi bất thường"
           description: "Số request/giây trung bình 5 phút lệch {{ $value | printf \"%.1f\" }} độ lệch chuẩn so với mức nền 6 giờ (âm là sụt, dương là tăng vọt) và chênh hơn 50% so với mức nền, liên tục 10 phút."
-          action: "Nếu sụt: kiểm tra nguồn gửi tải và đường vào nginx; nếu tăng: kiểm tra log truy cập nginx tìm client hoặc đường dẫn mới, đối chiếu độ trễ và lỗi 5xx trên dashboard Service."
+          action: "Nếu sụt: kiểm tra nguồn gửi tải và cổng Caddy; nếu tăng: kiểm tra log Caddy tìm client hoặc đường dẫn mới, đối chiếu độ trễ và lỗi 5xx trên dashboard Service."
           dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#httptrafficanomaly"
 
@@ -124,15 +109,17 @@ groups:
             and
             (anomaly:http_latency_p95:avg5m - anomaly:http_latency_p95:mean6h) > 0.05
           )
-          and on(job, instance, host) (up{job="items-api"} == 1)
+          and on(job, instance, host) (up{job=~"shop-api|items-api"} == 1)
+          unless on(job, instance, host) (up{job=~"shop-api|items-api"} == 0)
         for: 10m
         keep_firing_for: 5m
         labels:
           severity: warning
           moni_state: anomaly
+          type: noise
         annotations:
           summary: "Độ trễ p95 của {{ $labels.service }} trên {{ $labels.host }} tăng bất thường"
           description: "Độ trễ p95 trung bình 5 phút lệch {{ $value | printf \"%.1f\" }} độ lệch chuẩn so với mức nền 6 giờ, gấp ít nhất 1,5 lần và chậm hơn ít nhất 50 ms, liên tục 10 phút. Dịch vụ vẫn trả lời; đây là bất thường hiệu năng."
-          action: "Đối chiếu CPU/RAM container items-api và host {{ $labels.host }} cùng thời điểm, xem log items-api tìm request chậm và kiểm tra tác vụ nặng vừa chạy."
+          action: "Đối chiếu độ trễ đường hầm Tailscale, upstream (order -> catalog/payment) và PostgreSQL trên dashboard Service để xác định điểm nghẽn."
           dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#httplatencyanomaly"

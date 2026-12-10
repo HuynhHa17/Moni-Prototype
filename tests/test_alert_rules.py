@@ -56,6 +56,23 @@ def rule_states():
     return states
 
 
+def rule_types():
+    """alertname -> type label (service | collection | noise)."""
+    types = {}
+    for path in RULES:
+        name = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r"\s*- alert: (\w+)", line)
+            if match:
+                name = match.group(1)
+                types[name] = None
+                continue
+            match = re.match(r"\s+type: (\S+)\s*$", line)
+            if name and match:
+                types[name] = match.group(1)
+    return types
+
+
 def rule_node_literals():
     """(alertname, literal_node_value) pairs declared on any rule's ``node:`` label."""
     pairs = []
@@ -125,7 +142,7 @@ class EngineStateLabelTests(unittest.TestCase):
                "WorkloadDatabaseDown", "CloudVmStatusCheckFailed",
                "UpsOutputLost", "PduNoOutput", "ServerPowerOff", "MainsPowerLost",
                "ServerNetworkLinkDown"}
-    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing",
+    LOST_MEASUREMENT = {"ExporterDown", "ScrapePathLost", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing",
                         "SwitchUnreachable", "ExternalDeadmanDown"}
     BUFFERING = {"UpsOnBattery", "UpsBatteryLow"}
     ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
@@ -151,6 +168,17 @@ class EngineStateLabelTests(unittest.TestCase):
             for name in group:
                 with self.subTest(alert=name):
                     self.assertEqual(states.get(name), expected)
+
+    def test_every_rule_declares_type_classification_and_runbook_table_documents_it(self):
+        """MON-02: every alert (except EngineFailOpenRelay which inherits relayed labels) carries type=service|collection|noise."""
+        types = rule_types()
+        for name, rtype in types.items():
+            if name == "EngineFailOpenRelay":
+                continue
+            with self.subTest(alert=name):
+                self.assertIn(rtype, {"service", "collection", "noise"}, f"{name} missing valid type label")
+        self.assertEqual(types.get("ScrapePathLost"), "collection")
+        self.assertIn("| Cảnh báo | Loại (`type`) |", CATALOG)
 
 
 class InventoryTopologyContractTests(unittest.TestCase):

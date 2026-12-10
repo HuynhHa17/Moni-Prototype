@@ -25,6 +25,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               job: node
               instance: alpha:9100
               host: alpha
@@ -49,7 +50,7 @@ tests:
       - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
         eval_time: 5m
         exp_samples:
-          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab",type="noise"}'
             value: 1
       - expr: 'node:cpu_usage_ratio:rate2m'
         eval_time: 10m
@@ -59,7 +60,7 @@ tests:
       - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
         eval_time: 10m
         exp_samples:
-          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab",type="noise"}'
             value: 1
       # keep_firing_for: 5m (CLN-01) holds it five more minutes.
       - expr: 'ALERTS{alertname="HostHighCpu"}'
@@ -72,6 +73,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               job: node
               instance: alpha:9100
               host: alpha
@@ -178,6 +180,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               job: node
               instance: alpha:9100
               host: alpha
@@ -257,6 +260,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               job: node
               instance: alpha:9100
               host: alpha
@@ -287,6 +291,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               job: node
               instance: alpha:9100
               host: alpha
@@ -321,6 +326,7 @@ tests:
           - exp_labels:
               severity: warning
               moni_state: anomaly
+              type: noise
               job: cadvisor
               host: alpha
               environment: lab

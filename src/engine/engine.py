@@ -73,6 +73,9 @@ BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay"}
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
 RECOVERY_GRACE = 30.0
+# ENG-01: maximum time gap (seconds) within which a child anomaly starting after
+# an ancestor's open anomaly on the DAG is folded as a symptom into the ancestor's card.
+ANOMALY_CHAIN_WINDOW = 180.0
 # ENG-09: a UPS that runs out of battery stops matching UpsOnBattery at once,
 # while UpsOutputLost needs its own `for: 30s` (+ one evaluation, + the resolve
 # riding Alertmanager's group_interval). Inside that gap the root has no firing
@@ -209,7 +212,8 @@ class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None,
                  watermarks=None,
                  metrics=None, recovery_grace=RECOVERY_GRACE,
-                 active_sources=None, buffering_hold=BUFFERING_HOLD):
+                 active_sources=None, buffering_hold=BUFFERING_HOLD,
+                 anomaly_chain_window=ANOMALY_CHAIN_WINDOW):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
@@ -222,6 +226,7 @@ class Engine:
         self.metrics = metrics or METRICS
         self.recovery_grace = float(recovery_grace)
         self.buffering_hold = float(buffering_hold)
+        self.anomaly_chain_window = float(anomaly_chain_window)
         # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
         # topology that nothing scrapes yet (oob without SNMP/Redfish targets)
         # never reports, so a watermark waiting for it could only end
@@ -708,8 +713,12 @@ class Engine:
 
         # Recovery stagger. Done before the roots are opened: in this very round
         # a recovered root's symptoms already look like roots of their own.
+        # ENG-01: anomaly cards never apply recovery stagger to chained child
+        # anomalies so a child splits out immediately if its parent anomaly ends first.
         self._grace = {ep_id: until for ep_id, until in self._grace.items() if until > now}
         for inc in open_incs.values():
+            if inc["root_cause"].startswith(ANOMALY_PREFIX):
+                continue
             if inc["root_cause"] in obs and obs[inc["root_cause"]] != UP:
                 continue  # root still abnormal
             for ep_id, role in store.episodes_of_incident(conn, inc["id"]):
@@ -736,6 +745,33 @@ class Engine:
                 if node in self._anomaly_scope(root, affected):
                     anomaly_home[node] = root
                     break
+
+        # ENG-01: among anomalies not absorbed by a DOWN root, fold a child anomaly
+        # as a symptom into an ancestor's open anomaly on the DAG when the ancestor
+        # started before the child within self.anomaly_chain_window (default 180 s).
+        anomaly_parent: dict[str, str] = {}
+        rem_anomalies = {n: eps for n, eps in anomalies.items() if n not in anomaly_home}
+        anom_t0 = {
+            n: min(parse_time(ep["starts_at"]) for ep in eps)
+            for n, eps in rem_anomalies.items()
+        }
+        for node in self.dag.order:
+            if node not in rem_anomalies:
+                continue
+            t_child = anom_t0[node]
+            candidates = []
+            for anc in self.dag.ancestors(node):
+                if anc not in rem_anomalies:
+                    continue
+                t_anc = anom_t0[anc]
+                dt = t_child - t_anc
+                if (0.0 < dt <= self.anomaly_chain_window) or (
+                    dt == 0.0 and (ANOMALY_PREFIX + node) not in by_root
+                ):
+                    candidates.append((t_anc, anc))
+            if candidates:
+                _, best_anc = min(candidates)
+                anomaly_parent[node] = anomaly_parent.get(best_anc, best_anc)
 
         def build(inc_id, root, node, eps_root, symptoms, radius, t0, held_eps=()):
             inc = store.get_incident(conn, inc_id)
@@ -814,12 +850,18 @@ class Engine:
             view.relocated_from = relocated_from
 
         for node in sorted(anomalies):
-            if node in anomaly_home:
+            if node in anomaly_home or node in anomaly_parent:
                 continue
             root = ANOMALY_PREFIX + node
             eps = anomalies[node]
             if waiting_out_grace(root, eps):
                 continue  # was a symptom of a root that just recovered: recovery stagger
+            chained_symptoms = [
+                ep
+                for child, parent in sorted(anomaly_parent.items())
+                if parent == node
+                for ep in anomalies[child]
+            ]
             t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps))
             inc = by_root.get(root)
             if inc is None:
@@ -827,7 +869,7 @@ class Engine:
                 created.add(inc_id)
             else:
                 inc_id = inc["id"]
-            view = build(inc_id, root, None, eps, [], {}, t0)
+            view = build(inc_id, root, None, eps, chained_symptoms, {}, t0)
             view.created = inc_id in created
 
         for ep in standalone:

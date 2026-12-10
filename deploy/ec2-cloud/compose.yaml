@@ -1,17 +1,68 @@
 name: moni-cloud
 
-# Cloud workload stack on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM):
-# - items-api (~25-32 MiB): standalone in-memory service behind Caddy TLS (mem_limit 64m)
-# Combined with Caddy (~35 MiB), deadman (~15 MiB), and node-exporter (~20 MiB),
-# total user-space + OS RSS stays around ~250-280 MiB on a 1 GiB t4g.micro instance.
+# Hybrid Shoe Shop compute stack on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM) — INF-02 & MON-01:
+# - catalog-api, order-api, payment-mock: 3 roles from single multi-arch image v2.0.0 (mem_limit: 96m each)
+# - catalog-api & order-api connect over Tailscale to PostgreSQL 16 on VM2 (${WORKLOAD_TS_IP}:5432)
+#   reading DB passwords from mounted read-only secret files (never embedded in DATABASE_URL).
+# - payment-mock is stateless (zero DB / zero VPN dependency).
+# - node-exporter listens ONLY on 127.0.0.1:9100 (for Caddy HTTPS basic-auth /metrics/node)
+#   and ${CLOUD_TAILSCALE_IP}:9100 (for Tailscale node scrape & TCP vpn-tunnel probe).
+# Estimated RSS: 3 × ~45 MiB + node-exporter ~20 MiB + Caddy ~35 MiB + deadman ~15 MiB + OS ~180 MiB ≈ 385-450 MiB (< 600 MiB).
+
 services:
-  items-api:
-    image: ghcr.io/huynhha17/items-api:v1.0.1@sha256:d971db41fe779c2898b24e04b9d698684a14a23af1694fbecd84b38779e5d853
+  node-exporter:
+    image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
     mem_limit: 64m
-    cpus: "0.5"
+    cpus: "0.15"
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+      - --web.listen-address=127.0.0.1:9100
+      - --web.listen-address=${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9100
+    volumes:
+      - /:/host:ro,rslave
+
+  catalog-api:
+    image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: "0.4"
     environment:
-      STORAGE_BACKEND: "memory"
+      SERVICE_ROLE: "catalog"
+      STORAGE_BACKEND: "postgres"
+      DATABASE_URL: "postgresql://catalog_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
+      POSTGRES_PASSWORD_FILE: "/run/secrets/catalog_db_password"
+      DB_POOL_MIN: "1"
+      DB_POOL_MAX: "4"
+      APP_PORT: "9898"
+      METRICS_PORT: "9797"
+      ADMIN_PORT: "9999"
+      FAULT_ENABLED: "${CLOUD_FAULT_ENABLED:-0}"
+      FAULT_TOKEN: "${CLOUD_FAULT_TOKEN:-}"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./secrets/catalog_db_password:/run/secrets/catalog_db_password:ro
+    ports:
+      - "127.0.0.1:9891:9898"
+      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9791:9797"
+      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9991:9999"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  payment-mock:
+    image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: "0.3"
+    environment:
+      SERVICE_ROLE: "payment"
       APP_PORT: "9898"
       METRICS_PORT: "9797"
       ADMIN_PORT: "9999"
@@ -20,9 +71,46 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     ports:
-      - "127.0.0.1:9898:9898"
-      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9797:9797"
-      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9999:9999"
+      - "127.0.0.1:9893:9898"
+      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9793:9797"
+      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9993:9999"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  order-api:
+    image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: "0.4"
+    depends_on:
+      - catalog-api
+      - payment-mock
+    environment:
+      SERVICE_ROLE: "order"
+      STORAGE_BACKEND: "postgres"
+      DATABASE_URL: "postgresql://order_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
+      POSTGRES_PASSWORD_FILE: "/run/secrets/order_db_password"
+      DB_POOL_MIN: "1"
+      DB_POOL_MAX: "4"
+      CATALOG_URL: "http://catalog-api:9898"
+      PAYMENT_URL: "http://payment-mock:9898"
+      UPSTREAM_TIMEOUT_S: "2.0"
+      APP_PORT: "9898"
+      METRICS_PORT: "9797"
+      ADMIN_PORT: "9999"
+      FAULT_ENABLED: "${CLOUD_FAULT_ENABLED:-0}"
+      FAULT_TOKEN: "${CLOUD_FAULT_TOKEN:-}"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./secrets/order_db_password:/run/secrets/order_db_password:ro
+    ports:
+      - "127.0.0.1:9892:9898"
+      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9792:9797"
+      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9992:9999"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
       interval: 15s
