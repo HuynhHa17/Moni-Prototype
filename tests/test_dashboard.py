@@ -612,3 +612,24 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LogsDashboardTests(unittest.TestCase):
+    """LOG-03: Loki datasource + Logs dashboard opened by the Engine's card link."""
+
+    def setUp(self):
+        self.dash = json.loads((ROOT / "deploy/vm1-monitoring/grafana/dashboards/logs.json").read_text(encoding="utf-8"))
+
+    def test_uid_variables_and_loki_queries(self):
+        self.assertEqual(self.dash["uid"], "moni-logs")
+        self.assertEqual([v["name"] for v in self.dash["templating"]["list"]], ["host", "service"])
+        exprs = [t["expr"] for p in self.dash["panels"] for t in p["targets"]]
+        self.assertIn('{host=~"$host", service=~"$service"}', exprs)
+        self.assertTrue(any("count_over_time" in e and "(?i)error|fatal|exception" in e for e in exprs))
+        for panel in self.dash["panels"]:
+            self.assertEqual(panel["datasource"]["uid"], "moni-loki")
+
+    def test_datasource_provisioned_with_matching_uid(self):
+        ds = (ROOT / "deploy/vm1-monitoring/grafana/provisioning/datasources/loki.yaml").read_text(encoding="utf-8")
+        self.assertIn("uid: moni-loki", ds)
+        self.assertIn("url: http://loki:3100", ds)
