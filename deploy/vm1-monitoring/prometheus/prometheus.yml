@@ -73,9 +73,6 @@ scrape_configs:
           - /etc/prometheus/targets/ec2-node-public*.json
         refresh_interval: 15s
     relabel_configs:
-      - source_labels: [metrics_user]
-        regex: (.+)
-        target_label: __basic_auth_username_unused
       - source_labels: [url_scheme]
         regex: (https?)
         target_label: __scheme__
