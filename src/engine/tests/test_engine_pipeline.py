@@ -2105,6 +2105,9 @@ class RecoveryPhaseTests(unittest.TestCase):
         incs = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incs], ["workload-db"])
         self.assertIsNotNone(incs[0]["root_locked_at"], "gốc đã khoá trước khi hồi phục")
+        self.assertEqual(incs[0]["status"], "open")
+        self.assertIsNone(incs[0].get("recovering_since", None), "đang sập: chưa hồi phục")
+        self.states = ["open"]
         rig.send(resolved(self.pg, at(600)), resolved(self.ctr, at(600)),
                  resolved(self.http_cat, at(600)), resolved(self.http_ord, at(600)))
         return incs[0]["id"]
@@ -2112,7 +2115,7 @@ class RecoveryPhaseTests(unittest.TestCase):
     def test_t6_db_outage_tail_stays_on_one_incident(self):
         rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
         inc_id = self.db_outage(rig)
-        states = []
+        states = self.states
 
         def state():
             inc = rig.incident(inc_id)
