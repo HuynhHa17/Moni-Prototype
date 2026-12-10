@@ -372,7 +372,7 @@
     {
       "id": 5,
       "title": "Thu thập Metric qua VPN",
-      "description": "Trạng thái scrape node-exporter (:9100) và items-api (:9797) trên EC2 qua Tailscale.",
+      "description": "Trạng thái scrape node-exporter (:9100) và shop-api (:9797, catalog-api / order-api / payment-mock) trên EC2 qua Tailscale.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -443,7 +443,7 @@
     {
       "id": 6,
       "title": "Bản dựng Cloud App",
-      "description": "Phiên bản và backend lưu trữ của items-api trên EC2.",
+      "description": "Phiên bản và backend lưu trữ của shop-api trên EC2.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",

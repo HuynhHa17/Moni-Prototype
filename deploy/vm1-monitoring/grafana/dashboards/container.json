@@ -710,7 +710,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (postgres, items-api, pg-backup, postgres-exporter).",
+      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (VM2: postgres, pg-backup, postgres-exporter; EC2: catalog-api, order-api, payment-mock).",
       "gridPos": {
         "x": 0,
         "y": 22,

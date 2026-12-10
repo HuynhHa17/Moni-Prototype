@@ -60,6 +60,26 @@ groups:
           dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#hosthighcpu"
 
+      # Unplanned reboot (kernel panic, power loss and back) leaves no other trace.
+      # max - min instead of changes() > 0: NTP steps can jitter boot_time by ~1 s,
+      # a real reboot moves it by the whole previous uptime.
+      - alert: HostRebooted
+        expr: |
+          (
+            max_over_time(node_boot_time_seconds{job="node"}[15m])
+            - min_over_time(node_boot_time_seconds{job="node"}[15m])
+          ) > 60
+        labels:
+          severity: info
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "{{ $labels.host }} vừa khởi động lại"
+          description: "Thời điểm khởi động của máy đã thay đổi trong 15 phút gần nhất: máy đã reboot. Chỉ ghi nhận, không phải bằng chứng dịch vụ đang lỗi."
+          action: "Nếu không có lịch bảo trì, trên {{ $labels.host }} chạy journalctl -b -1 -p err và last -x reboot | head để tìm nguyên nhân (kernel panic, mất điện, OOM)."
+          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#hostrebooted"
+
       - alert: HostHighMemory
         expr: |
           (
