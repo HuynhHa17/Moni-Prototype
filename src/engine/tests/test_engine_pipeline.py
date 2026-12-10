@@ -2071,3 +2071,161 @@ class EpisodeOwnershipTests(unittest.TestCase):
         self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
                          ["anomaly:pg-backup"])
         self.assertIn("pg-backup", rig.tg.of("send")[0][2])
+
+
+class RecoveryPhaseTests(unittest.TestCase):
+    """ENG-07 (lab 11/12, incidents #35-#39): one DB outage is one incident and one card,
+    including the consequences that keep firing after the root is healthy again."""
+
+    def run_for(self, rig, seconds, step=15):
+        for _ in range(int(seconds // step)):
+            rig.clock.advance(step)
+            rig.engine.tick()
+            EpisodeOwnershipTests.assert_one_open_owner(self, rig, f"tick {rig.clock.now()}")
+
+    def assert_no_replacement_notice(self, rig):
+        texts = [call[2] for call in rig.tg.calls if len(call) > 2 and isinstance(call[2], str)]
+        self.assertFalse([t for t in texts if "được thay thế" in t], "không gửi '↪ được thay thế'")
+
+    def db_outage(self, rig):
+        """t=0 DB down; t=60 FastBurn catalog/order; t=360 BackupStale; t=600 root back."""
+        self.pg = pg_down(at(0))
+        self.ctr = pg_container_down(at(0))
+        self.http_cat = shop_http_down("catalog-api", "fp-cat-http", at(0))
+        self.http_ord = shop_http_down("order-api", "fp-ord-http", at(0))
+        self.fast_cat = slo("ServiceSloFastBurn", "fp-cat-fast", at(60), "catalog-api")
+        self.fast_ord = slo("ServiceSloFastBurn", "fp-ord-fast", at(60), "order-api")
+        self.backup = backup_stale(at(360))
+        rig.send(self.pg, self.ctr, self.http_cat, self.http_ord)
+        self.run_for(rig, 60)
+        rig.send(self.fast_cat, self.fast_ord)
+        self.run_for(rig, 300)
+        rig.send(self.backup)
+        self.run_for(rig, 240)
+        incs = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incs], ["workload-db"])
+        self.assertIsNotNone(incs[0]["root_locked_at"], "gốc đã khoá trước khi hồi phục")
+        self.assertEqual(incs[0]["status"], "open")
+        self.assertIsNone(incs[0].get("recovering_since", None), "đang sập: chưa hồi phục")
+        self.states = ["open"]
+        rig.send(resolved(self.pg, at(600)), resolved(self.ctr, at(600)),
+                 resolved(self.http_cat, at(600)), resolved(self.http_ord, at(600)))
+        return incs[0]["id"]
+
+    def test_t6_db_outage_tail_stays_on_one_incident(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        inc_id = self.db_outage(rig)
+        states = self.states
+
+        def state():
+            inc = rig.incident(inc_id)
+            s = "resolved" if inc["status"] == "resolved" else (
+                "recovering" if inc.get("recovering_since") else "open")
+            if not states or states[-1] != s:
+                states.append(s)
+
+        state()
+        self.run_for(rig, 120)  # t=720
+        state()
+        rig.send(resolved(self.fast_cat, at(720)))
+        self.run_for(rig, 30)
+        rig.send(resolved(self.backup, at(750)))
+        self.run_for(rig, 150)  # t=900
+        rig.send(resolved(self.fast_ord, at(900)))
+        self.run_for(rig, 60)   # t=960
+        state()
+        slow_cat = slo("ServiceSloSlowBurn", "fp-cat-slow", at(960), "catalog-api")
+        slow_ord = slo("ServiceSloSlowBurn", "fp-ord-slow", at(960), "order-api")
+        rig.send(slow_cat, slow_ord)
+        self.run_for(rig, 60)
+        state()
+
+        self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "không có sự cố id mới")
+        links = dict(rig.links(inc_id))
+        for fp in ("fp-cat-slow", "fp-ord-slow"):
+            eid = EpisodeOwnershipTests.episode_id(self, rig, fp, at(960))
+            self.assertEqual(links.get(eid), "symptom", f"{fp} là hệ quả của sự cố DB")
+        rig.send(resolved(slow_cat, at(1100)), resolved(slow_ord, at(1100)))
+        self.run_for(rig, 30)
+        state()
+        self.assertEqual(states[:2], ["open", "recovering"])
+        self.assertEqual(states[-1], "resolved")
+        self.assertEqual([i["id"] for i in rig.incidents()], [inc_id])
+        self.assertEqual(len(rig.tg.of("send")), 1, "1 tin Telegram, chỉ sửa tại chỗ")
+        self.assert_no_replacement_notice(rig)
+
+    def test_t7_hold_expires_then_residual_never_opens_a_card(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        inc_id = self.db_outage(rig)
+        rig.send(resolved(self.fast_cat, at(600)), resolved(self.fast_ord, at(600)),
+                 resolved(self.backup, at(600)))
+        slow_cat = slo("ServiceSloSlowBurn", "fp-cat-slow", at(615), "catalog-api")
+        rig.clock.advance(15)
+        rig.send(slow_cat)
+        self.run_for(rig, 1200)  # t=1815 > 600 + 900
+        inc = rig.incident(inc_id)
+        self.assertEqual(inc["status"], "resolved", "đóng theo hết giờ giữ (b)")
+        self.assertIsNotNone(inc.get("recovering_since"))
+        self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "residual không mở thẻ mới")
+        last = rig.tg.calls[-1][2]
+        self.assertIn("Hệ quả còn đang tự hết", last)
+        self.assertIn("ServiceSloSlowBurn@catalog-api", last)
+
+        rig.send(resolved(slow_cat, at(1815)))
+        self.run_for(rig, 30)
+        rig.send(slo("ServiceSloSlowBurn", "fp-cat-slow", at(1860), "catalog-api"))
+        self.run_for(rig, 30)
+        new = [i for i in rig.incidents() if i["id"] != inc_id]
+        self.assertEqual([i["root_cause"] for i in new], ["anomaly:catalog-api"],
+                         "SlowBurn mới (starts_at mới) ra thẻ bình thường")
+
+    def test_t8_root_fails_again_while_recovering_returns_same_incident_to_red(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        inc_id = self.db_outage(rig)
+        self.run_for(rig, 120)
+        self.assertIsNotNone(rig.incident(inc_id).get("recovering_since"))
+        rig.send(pg_down(at(720)))
+        self.run_for(rig, 30)
+        inc = rig.incident(inc_id)
+        self.assertEqual(inc["status"], "open")
+        self.assertIsNone(inc.get("recovering_since"), "về 🔴")
+        self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "không mở sự cố mới")
+        self.assertIn("🔴", rig.tg.calls[-1][2])
+
+    def test_t9_anomaly_outside_blast_radius_gets_its_own_card(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        inc_id = self.db_outage(rig)
+        self.run_for(rig, 60)
+        rig.send(slo("ServiceSloFastBurn", "fp-pay-fast", at(660), "payment-mock"))
+        self.run_for(rig, 30)
+        others = [i["root_cause"] for i in rig.incidents() if i["id"] != inc_id]
+        self.assertEqual(others, ["anomaly:payment-mock"])
+
+    def test_t10_dag_version_change_still_supersedes(self):
+        flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm", "aliases": ["moni-nginx"]}]})
+        rig = Rig(self, dag=flat)
+        rig.send(http_down("moni-nginx", "fp-nginx", at(0)))
+        old = rig.incidents()[0]
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock, dag=vm2_topology())
+        again.clock.advance(30)
+        again.engine.refresh()
+        again.clock.advance(5)
+        again.engine.tick()
+        roots = {i["root_cause"]: i for i in again.incidents()}
+        last_edit = [c for c in again.tg.of("edit") if c[1] == again.notification(old["id"])[0]][-1][2]
+        self.assertIn(f"được thay thế bởi sự cố #{roots['moni-nginx']['id']}", last_edit)
+
+    def test_t11_restart_while_recovering_keeps_the_state(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        inc_id = self.db_outage(rig)
+        self.run_for(rig, 60)
+        since = rig.incident(inc_id).get("recovering_since")
+        self.assertIsNotNone(since)
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock, dag=shop_backup_topology())
+        self.run_for(again, 30)
+        self.assertEqual(again.incident(inc_id).get("recovering_since"), since)
+        again.send(resolved(self.fast_cat, at(720)), resolved(self.fast_ord, at(720)))
+        again.send(slo("ServiceSloSlowBurn", "fp-cat-slow", at(735), "catalog-api"))
+        self.run_for(again, 30)
+        self.assertEqual([i["id"] for i in again.incidents()], [inc_id])
+        self.assertEqual(len(again.tg.of("send")), 1)

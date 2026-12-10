@@ -81,6 +81,25 @@ Khi gốc của một sự cố vừa khôi phục, các triệu chứng của n
 `anomaly` đã gộp vào) chờ 30 giây (`RECOVERY_GRACE`) trước khi được mở thẻ
 riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma" vài giây.
 
+**Giai đoạn hồi phục (ENG-07).** Một sự cố DOWN (gốc là nút DAG) đã khoá gốc
+không đóng ngay khi gốc hết lỗi. Engine ghi `incidents.recovering_since`, giữ
+sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
+
+| Thẻ | Khi nào | Nội dung thêm |
+|---|---|---|
+| 🔴 / 🟠 `[CRITICAL]` / `[WARNING]` | Gốc đang lỗi | Như cũ |
+| 🟢 `[RECOVERING]` | Gốc đã ổn, còn cảnh báo hệ quả firing | "Đang hồi phục từ `HH:MM:SS` · gốc đã ổn sau `X` phút · còn `N` cảnh báo hệ quả: …" |
+| ✅ `[RESOLVED]` | Hết hệ quả, hoặc hết thời gian giữ | "Đã đóng `HH:MM:SS`"; nếu hết giờ giữ mà còn hệ quả: "Hệ quả còn đang tự hết (không mở thẻ mới): …" |
+
+- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc gốc hoặc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ServiceSloSlowBurn` bắt đầu sau khi ngân sách lỗi bị đốt). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
+- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ.
+- Hết thời gian giữ mà còn cảnh báo `anomaly` firing thì các cảnh báo đó là **residual**: không mở hay tham gia thẻ mới cho tới khi tự resolved. Lần firing mới (`starts_at` mới) xử lý bình thường.
+- Gốc lỗi lại trong lúc hồi phục: thẻ quay về 🔴, không mở sự cố mới.
+- "↪ được thay thế" chỉ còn dùng khi đổi phiên bản DAG (ENG-04).
+- Chỉ số: `moni_engine_incidents_recovering` (gauge), `moni_engine_residual_suppressed_total` (counter).
+- MTTR đo theo `recovering_since − t0` (lúc gốc hết lỗi), không theo `resolved_at`.
+- **Cơ sở tham số:** `RECOVERY_HOLD` = 900 s (biến `MONI_RECOVERY_HOLD`) — **Đ** — đặt tạm, chờ benchmark đo độ dài phần "đuôi" sau khi gốc hồi phục.
+
 **Chống nhấp nháy tại nguồn (CLN-01).** `HostDown`, `ContainerDown`,
 `ServiceHttpDown`, `ExporterDown`, `ProbeScrapeFailed` và `VpnTunnelDown` có
 `keep_firing_for: 1m`; `HostHighCpu`, `CpuUsageAnomaly`, `HttpTrafficAnomaly`

@@ -71,6 +71,9 @@ def init_db(target: str) -> None:
         ep_columns = {row[1] for row in conn.execute("PRAGMA table_info(episodes)")}
         if "forced_unknown" not in ep_columns:
             conn.execute("ALTER TABLE episodes ADD COLUMN forced_unknown INTEGER NOT NULL DEFAULT 0")
+        inc_columns = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
+        if "recovering_since" not in inc_columns:  # ENG-07
+            conn.execute("ALTER TABLE incidents ADD COLUMN recovering_since TEXT")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(notifications)")}
         for col_name, col_ddl in (
             ("severity", "TEXT"),
@@ -382,15 +385,16 @@ def resolve_incident(conn, incident_id, resolved_at=None) -> None:
 def get_incident(conn, incident_id) -> dict | None:
     row = _run(conn,
                "SELECT id, root_cause, dag_version, status, severity, t0, root_locked_at,"
-               " impact_locked_at, stabilized_by_timeout, blast_radius_json, resolved_at"
-               " FROM incidents WHERE id = ?",
+               " impact_locked_at, stabilized_by_timeout, blast_radius_json, resolved_at,"
+               " recovering_since FROM incidents WHERE id = ?",
                (incident_id,), fetch="one")
     if row is None:
         return None
     keys = ("id", "root_cause", "dag_version", "status", "severity", "t0", "root_locked_at",
-            "impact_locked_at", "stabilized_by_timeout", "blast_radius", "resolved_at")
+            "impact_locked_at", "stabilized_by_timeout", "blast_radius", "resolved_at",
+            "recovering_since")
     record = dict(zip(keys, row))
-    for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at"):
+    for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at", "recovering_since"):
         record[name] = _as_text_time(record[name])
     if isinstance(record["blast_radius"], str):
         record["blast_radius"] = json.loads(record["blast_radius"])
@@ -407,6 +411,47 @@ def link_episode(conn, incident_id, episode_id, role, linked_at=None) -> None:
          " ON CONFLICT (incident_id, episode_id) DO UPDATE SET role ="
          " CASE WHEN excluded.role = 'root' THEN 'root' ELSE incident_episodes.role END",
          (incident_id, episode_id, role, linked_at or utc_now()))
+
+
+def mark_recovering(conn, incident_id, ts) -> None:
+    """ENG-07: the root of an open incident is healthy again since ``ts``."""
+    _run(conn, "UPDATE incidents SET recovering_since = ?, updated_at = ? WHERE id = ?",
+         (ts, ts, incident_id))
+
+
+def clear_recovering(conn, incident_id, updated_at=None) -> None:
+    """ENG-07: the root failed again; the incident is a live outage once more."""
+    _run(conn, "UPDATE incidents SET recovering_since = NULL, updated_at = ? WHERE id = ?",
+         (updated_at or utc_now(), incident_id))
+
+
+def reopen_incident(conn, incident_id, updated_at=None) -> None:
+    """ENG-07: a recovering incident closed early takes a late consequence back in."""
+    _run(conn, "UPDATE incidents SET status = 'open', resolved_at = NULL, updated_at = ? WHERE id = ?",
+         (updated_at or utc_now(), incident_id))
+
+
+def recently_recovered_incidents(conn, since) -> list[dict]:
+    """Resolved incidents whose recovery began at or after ``since``."""
+    rows = _run(conn,
+                "SELECT id FROM incidents WHERE status = 'resolved' AND recovering_since IS NOT NULL"
+                f" AND recovering_since >= ? AND {NOT_SEED_INCIDENT} ORDER BY id",
+                (since,), fetch="all")
+    return [get_incident(conn, int(r[0])) for r in rows]
+
+
+def residual_episode_ids(conn) -> set:
+    """ENG-07: firing episodes left as symptoms of an incident closed while recovering."""
+    rows = _run(conn,
+                "SELECT DISTINCT ie.episode_id FROM incident_episodes ie"
+                " JOIN incidents i ON i.id = ie.incident_id"
+                " JOIN episodes e ON e.id = ie.episode_id"
+                " WHERE i.status = 'resolved' AND i.recovering_since IS NOT NULL"
+                " AND ie.role = 'symptom' AND e.status = 'firing'"
+                " AND NOT EXISTS (SELECT 1 FROM incident_episodes o JOIN incidents oi ON oi.id = o.incident_id"
+                "                 WHERE o.episode_id = ie.episode_id AND oi.status = 'open')",
+                fetch="all")
+    return {int(r[0]) for r in rows}
 
 
 def unlink_episode(conn, incident_id, episode_id) -> None:

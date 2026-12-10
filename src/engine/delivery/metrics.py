@@ -14,6 +14,8 @@ class Metrics:
         self.telegram_errors = 0
         self.last_processed = 0.0
         self.ready = 1
+        self.incidents_recovering = 0
+        self.residual_suppressed = 0
 
     def inc_request(self, path: str, code: int) -> None:
         with self._lock:
@@ -40,6 +42,15 @@ class Metrics:
     def set_last_processed(self, epoch: float) -> None:
         with self._lock:
             self.last_processed = max(self.last_processed, float(epoch))
+
+    def set_recovering(self, count: int) -> None:
+        with self._lock:
+            self.incidents_recovering = int(count)
+
+    def inc_residual_suppressed(self, count: int = 1) -> None:
+        if count > 0:
+            with self._lock:
+                self.residual_suppressed += count
 
     def set_ready(self, ready: bool) -> None:
         with self._lock:
@@ -75,6 +86,12 @@ class Metrics:
                 "# HELP moni_engine_ready 1 when Engine can read/write PostgreSQL, 0 when DB is unreachable (triggers Fail-Open).",
                 "# TYPE moni_engine_ready gauge",
                 f"moni_engine_ready {self.ready}",
+                "# HELP moni_engine_incidents_recovering Open incidents whose root is healthy again (ENG-07).",
+                "# TYPE moni_engine_incidents_recovering gauge",
+                f"moni_engine_incidents_recovering {self.incidents_recovering}",
+                "# HELP moni_engine_residual_suppressed_total Residual episodes kept off new cards after a recovery hold (ENG-07).",
+                "# TYPE moni_engine_residual_suppressed_total counter",
+                f"moni_engine_residual_suppressed_total {self.residual_suppressed}",
             ])
         return "\n".join(lines) + "\n"
 

@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     blast_radius_json     TEXT    NOT NULL DEFAULT '{}',
     resolved_at           TEXT,
     created_at            TEXT    NOT NULL,
-    updated_at            TEXT    NOT NULL
+    updated_at            TEXT    NOT NULL,
+    recovering_since      TEXT    -- ENG-07: root healthy again, consequences may still fire
 );
 
 CREATE TABLE IF NOT EXISTS incident_episodes (

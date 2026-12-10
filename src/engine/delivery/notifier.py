@@ -323,6 +323,20 @@ def log_link(card: dict, grafana_url: str | None = None) -> str | None:
     return f"{base}{LOG_DASHBOARD}?{urllib.parse.urlencode(params)}"
 
 
+def _format_clock(iso_str: str | None) -> str:
+    """HH:MM:SS in Vietnam time (ENG-07 card lines)."""
+    text = _format_vn_time(iso_str)
+    parts = text.split()
+    return parts[1] if len(parts) > 1 else text
+
+
+def _minutes_between(start: str | None, end: str | None) -> str:
+    try:
+        return f"{max(0.0, parse_time(end) - parse_time(start)) / 60:.0f}"
+    except (TypeError, ValueError):
+        return "?"
+
+
 def render_card(card: dict) -> str:
     """Plain text of an incident card (compact SRE layout, no empty-row noise)."""
     severity = (card.get("severity") or "warning").lower()
@@ -331,8 +345,11 @@ def render_card(card: dict) -> str:
     label = _labeler(card)
     root = label(card["root_cause"])
     resolved = card.get("status") == "resolved"
+    recovering = not resolved and bool(card.get("recovering_since"))
     if resolved:
         head = f"✅ [RESOLVED] Sự cố #{card['incident_id']} — gốc: {root}"
+    elif recovering:
+        head = f"🟢 [RECOVERING] Sự cố #{card['incident_id']} — gốc: {root}"
     else:
         icon = "🔴" if severity == "critical" else "🟠"
         head = f"{icon} [{severity.upper()}] Sự cố #{card['incident_id']} — gốc: {root}"
@@ -368,7 +385,17 @@ def render_card(card: dict) -> str:
         more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
         lines.append(f"• Tín hiệu: {', '.join(shown)}{more}")
 
-    if not resolved:
+    if recovering:
+        consequences = card.get("consequences") or []
+        lines.append(f"• Đang hồi phục từ {_format_clock(card.get('recovering_since'))} · gốc đã ổn sau "
+                     f"{_minutes_between(card.get('t0'), card.get('recovering_since'))} phút · còn "
+                     f"{len(consequences)} cảnh báo hệ quả: {', '.join(consequences) or '-'}")
+    elif resolved:
+        if card.get("closed_at"):
+            lines.append(f"• Đã đóng {_format_clock(card.get('closed_at'))}")
+        if card.get("residual"):
+            lines.append("• Hệ quả còn đang tự hết (không mở thẻ mới): " + ", ".join(card["residual"]))
+    elif not resolved:
         if card.get("root_locked") and card.get("impact_locked"):
             state_txt = "gốc đã chốt · ảnh hưởng đã chốt"
         elif card.get("root_locked"):

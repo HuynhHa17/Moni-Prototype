@@ -73,6 +73,12 @@ BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay"}
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
 RECOVERY_GRACE = 30.0
+
+# ENG-07: once the root of a locked DOWN incident is healthy again, the incident
+# stays open ("recovering") while its consequences fade, at most this long
+# (MONI_RECOVERY_HOLD). Basis: Đ, set provisionally until the benchmark has
+# measured how long the tail lasts.
+RECOVERY_HOLD = 900.0
 # ENG-01: maximum time gap (seconds) within which a child anomaly starting after
 # an ancestor's open anomaly on the DAG is folded as a symptom into the ancestor's card.
 ANOMALY_CHAIN_WINDOW = 180.0
@@ -119,6 +125,10 @@ class IncidentView:
     stabilized_by_timeout: bool = False
     dag_version: str = ""
     simulated: tuple = ()   # CLN-06: simulated DAG nodes, shown as "(mô phỏng)" on the card
+    recovering_since: str | None = None   # ENG-07
+    consequences: list = field(default_factory=list)   # ENG-07: still firing while recovering
+    residual: list = field(default_factory=list)       # ENG-07: still firing when the hold ran out
+    closed_at: str | None = None
 
     @property
     def kind(self) -> str:
@@ -135,6 +145,10 @@ class IncidentView:
             "stabilized_by_timeout": self.stabilized_by_timeout,
             "t0": self.t0, "dag_version": self.dag_version,
             "simulated": list(self.simulated),
+            "recovering_since": self.recovering_since,
+            "consequences": list(self.consequences),
+            "residual": list(self.residual),
+            "closed_at": self.closed_at,
         }
 
     def text(self) -> str:
@@ -220,7 +234,8 @@ class Engine:
                  metrics=None, recovery_grace=RECOVERY_GRACE,
                  active_sources=None, buffering_hold=BUFFERING_HOLD,
                  anomaly_chain_window=ANOMALY_CHAIN_WINDOW,
-                 anomaly_chain_skew=ANOMALY_CHAIN_SKEW):
+                 anomaly_chain_skew=ANOMALY_CHAIN_SKEW,
+                 recovery_hold=RECOVERY_HOLD):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
@@ -235,6 +250,8 @@ class Engine:
         self.buffering_hold = float(buffering_hold)
         self.anomaly_chain_window = float(anomaly_chain_window)
         self.anomaly_chain_skew = float(anomaly_chain_skew)
+        self.recovery_hold = float(recovery_hold)
+        self._residual_seen: set[int] = set()   # residual episodes already counted
         # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
         # topology that nothing scrapes yet (oob without SNMP/Redfish targets)
         # never reports, so a watermark waiting for it could only end
@@ -295,8 +312,13 @@ class Engine:
         if unknown:
             log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
         log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
+        try:
+            recovery_hold = float(os.environ.get("MONI_RECOVERY_HOLD", "") or RECOVERY_HOLD)
+        except ValueError:
+            log.warning("MONI_RECOVERY_HOLD không phải số, dùng mặc định %.0fs", RECOVERY_HOLD)
+            recovery_hold = RECOVERY_HOLD
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
-                     metrics=metrics,
+                     metrics=metrics, recovery_hold=recovery_hold,
                      active_sources=active & set(DEFAULT_LAGS))
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
@@ -688,6 +710,14 @@ class Engine:
         # leaving them out lets their stale cards resolve.
         episodes = [ep for ep in store.firing_episodes(conn) if ep["alertname"] not in BYPASS_ALERTS]
         firing_ids = {ep["id"] for ep in episodes}
+        firing_by_id = {ep["id"]: ep for ep in episodes}
+        # ENG-07: an anomaly left firing when its recovering incident ran out of hold
+        # time never opens or joins a card until it resolves itself.
+        residual = store.residual_episode_ids(conn)
+        suppressed = {ep["id"] for ep in episodes if ep["id"] in residual and self._is_anomaly(ep)}
+        self.metrics.inc_residual_suppressed(len(suppressed - self._residual_seen))
+        self._residual_seen = suppressed
+        episodes = [ep for ep in episodes if ep["id"] not in suppressed]
         by_node: dict[str, list] = {}
         standalone = []
         anomalies: dict[str, list] = {}  # place -> anomaly episodes (never obs)
@@ -752,9 +782,14 @@ class Engine:
                 continue
             if inc["root_cause"] in obs and obs[inc["root_cause"]] != UP:
                 continue  # root still abnormal
+            # ENG-07: a recovering incident stays open; its grace runs from the recovery.
+            until = (parse_time(inc["recovering_since"]) + self.recovery_grace
+                     if inc.get("recovering_since") else now + self.recovery_grace)
+            if until <= now:
+                continue
             for ep_id, role in store.episodes_of_incident(conn, inc["id"]):
                 if role == "symptom":
-                    self._grace.setdefault(ep_id, now + self.recovery_grace)
+                    self._grace.setdefault(ep_id, until)
 
         def waiting_out_grace(key, eps) -> bool:
             """No incident yet and every episode still in its recovery grace."""
@@ -762,6 +797,54 @@ class Engine:
                 self._grace.get(ep["id"], 0.0) > now for ep in eps)
 
         waiting = {root for root in roots if waiting_out_grace(root, by_node.get(root, []))}
+
+        # ENG-07: anomalies of an incident in its recovery phase. An episode already
+        # linked to it stays there; a new one (from recovering_since - skew) on a node
+        # of its scope (root + blast radius) joins it as a symptom, reopening it if it
+        # closed early but is still inside the hold. Nodes under a live DOWN root are
+        # left to that root.
+        def scope_of(inc) -> set:
+            radius = inc["blast_radius"] or {}
+            nodes = {n for v in radius.values() if isinstance(v, list) for n in v}
+            return self._anomaly_scope(inc["root_cause"], nodes)
+
+        recovering = {i: inc for i, inc in open_incs.items()
+                      if inc.get("recovering_since") and inc["root_cause"] not in root_set}
+        reopenable = {inc["id"]: inc for inc in store.recently_recovered_incidents(
+                          conn, format_time(now - self.recovery_hold))
+                      if inc["dag_version"] == self.dag.version and inc["root_cause"] in self.dag.nodes
+                      and inc["root_cause"] not in root_set}
+        recovery_eps: dict[int, list] = {}
+        if recovering or reopenable:
+            owner_of: dict[int, int] = {}
+            for inc_id in open_incs:
+                for ep_id, _ in store.episodes_of_incident(conn, inc_id):
+                    owner_of.setdefault(ep_id, inc_id)
+            live_scope = set()
+            for root in roots:
+                if root not in waiting:
+                    live_scope |= self._anomaly_scope(root, {n for n, _ in attribution.impact[root]})
+            homes = list(recovering.values()) + list(reopenable.values())
+            for node in list(anomalies):
+                keep = []
+                for ep in anomalies[node]:
+                    owner = owner_of.get(ep["id"])
+                    home = owner if owner in recovering else None
+                    if owner is None and node not in live_scope:
+                        started = parse_time(ep["starts_at"])
+                        home = next((inc["id"] for inc in homes if node in scope_of(inc)
+                                     and started >= parse_time(inc["recovering_since"]) - self.anomaly_chain_skew),
+                                    None)
+                    (keep if home is None else recovery_eps.setdefault(home, [])).append(ep)
+                if keep:
+                    anomalies[node] = keep
+                else:
+                    del anomalies[node]
+            for inc_id in sorted(recovery_eps):
+                if inc_id in reopenable:
+                    store.reopen_incident(conn, inc_id, stamp)
+                    log.info("sự cố #%s: mở lại trong thời gian giữ hồi phục để nhận hệ quả mới", inc_id)
+                    open_incs[inc_id] = store.get_incident(conn, inc_id)
 
         # ENG-05: an anomaly episode whose node lies in the branch of a DOWN root is
         # a symptom of that root when it is new (started at or after the DOWN
@@ -920,6 +1003,9 @@ class Engine:
                         self._clocks.pop(cand["id"], None)
                         inc = cand
                         break
+            if inc is not None and inc.get("recovering_since"):
+                store.clear_recovering(conn, inc["id"], stamp)  # ENG-07: root failed again
+                log.info("sự cố #%s: gốc %s lỗi lại trong lúc hồi phục", inc["id"], root)
             if inc is None:
                 inc_id = store.open_incident(conn, root, self.dag.version, t0, stamp)
                 created.add(inc_id)
@@ -995,16 +1081,55 @@ class Engine:
                 continue  # locked: its root stays, even though it now sits under another root
             # ENG-04: an incident whose alerts still fire under another incident
             # (new dag_version, re-rooting) is replaced, not RESOLVED.
-            # ENG-06: only a root-locked incident (or one from an older DAG version,
-            # ENG-04) is announced as replaced; an unlocked one losing its root
-            # mid re-rooting closes quietly.
+            # ENG-04 (narrowed by ENG-07): only an incident of an older DAG version
+            # is announced as replaced. Between anomaly cards or while recovering,
+            # never.
             successor = None
-            if not still_abnormal and (inc["root_locked_at"] is not None
-                                       or inc["dag_version"] != self.dag.version):
+            if not still_abnormal and inc["dag_version"] != self.dag.version:
                 live = links_at_start.get(inc["id"], set()) & firing_ids
                 successor = next((v for v in views.values()
                                   if v.incident_id != inc["id"] and v.status == "open"
                                   and live & set(v.episode_ids)), None)
+            since = inc.get("recovering_since")
+            residual_names: list = []
+            if (not still_abnormal and successor is None and root in self.dag.nodes
+                    and inc["dag_version"] == self.dag.version
+                    and (inc["root_locked_at"] is not None or since)):
+                # ENG-07: the root of a locked DOWN incident is healthy again.
+                if not since:
+                    since = stamp
+                    store.mark_recovering(conn, inc["id"], since)
+                    log.info("sự cố #%s: gốc %s đã ổn, chuyển sang hồi phục", inc["id"], root)
+                for ep in recovery_eps.get(inc["id"], []):
+                    for other in store.open_incidents_of_episode(conn, ep["id"]):
+                        if other != inc["id"]:
+                            store.unlink_episode(conn, other, ep["id"])
+                    store.link_episode(conn, inc["id"], ep["id"], "symptom", stamp)
+                live_eps = [firing_by_id[eid] for eid, _ in store.episodes_of_incident(conn, inc["id"])
+                            if eid in firing_by_id]
+                consequences = sorted({_alert_name(ep) for ep in live_eps})
+                expired = now - parse_time(since) >= self.recovery_hold
+                if live_eps and not expired:
+                    views[inc["id"]] = IncidentView(
+                        incident_id=inc["id"], root_cause=root, root_node=root, t0=inc["t0"],
+                        severity=inc["severity"] or "warning", blast_radius=inc["blast_radius"] or {},
+                        alerts=sorted({_alert_name(ep) for ep in store.linked_episodes(conn, inc["id"])}),
+                        keys=[episode_key(ep["fingerprint"], ep["starts_at"]) for ep in live_eps],
+                        episode_ids=[ep["id"] for ep in live_eps],
+                        root_locked=inc["root_locked_at"] is not None,
+                        impact_locked=inc["impact_locked_at"] is not None,
+                        stabilized_by_timeout=inc["stabilized_by_timeout"],
+                        dag_version=inc["dag_version"],
+                        recovering_since=since, consequences=consequences,
+                    )
+                    claimed.add(inc["id"])
+                    continue
+                residual_names = consequences if expired else []
+                if residual_names:
+                    log.info("sự cố #%s: hết thời gian giữ hồi phục, hệ quả còn tự hết: %s",
+                             inc["id"], ", ".join(residual_names))
+            else:
+                since = None
             store.resolve_incident(conn, inc["id"], stamp)
             self._clocks.pop(inc["id"], None)
             view = IncidentView(
@@ -1020,11 +1145,14 @@ class Engine:
                 merged_into=owner if still_abnormal else None,
                 superseded_by=successor.incident_id if successor else None,
                 superseded_root=successor.root_cause if successor else "",
+                recovering_since=since, residual=residual_names, closed_at=stamp,
             )
             views[inc["id"]] = view
         simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))
         for view in views.values():
             view.simulated = simulated
+        self.metrics.set_recovering(sum(1 for v in views.values()
+                                        if v.status == "open" and v.recovering_since))
         return list(views.values()), created
 
     # -- 3. TTL -----------------------------------------------------------------------------
