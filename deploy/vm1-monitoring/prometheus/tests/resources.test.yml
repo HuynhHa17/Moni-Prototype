@@ -449,3 +449,36 @@ tests:
       - expr: 'ALERTS{alertname="ContainerHighMemory",alertstate="firing"}'
         eval_time: 4m
         exp_samples: []
+
+  - name: HostRebooted fires on a real reboot only and clears after 15m
+    interval: 1m
+    input_series:
+      # gamma reboots at 11m: boot time jumps by its whole previous uptime.
+      - series: 'node_boot_time_seconds{job="node",instance="gamma:9100",host="gamma"}'
+        values: '1000x10 90000x30'
+      # delta only gets a 1 s NTP step on its boot time: not a reboot.
+      - series: 'node_boot_time_seconds{job="node",instance="delta:9100",host="delta"}'
+        values: '1000x10 1001x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HostRebooted
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HostRebooted
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: gamma:9100
+              host: gamma
+            exp_annotations:
+              summary: "gamma vừa khởi động lại"
+              description: "Thời điểm khởi động của máy đã thay đổi trong 15 phút gần nhất: máy đã reboot. Chỉ ghi nhận, không phải bằng chứng dịch vụ đang lỗi."
+              action: "Nếu không có lịch bảo trì, trên gamma chạy journalctl -b -1 -p err và last -x reboot | head để tìm nguyên nhân (kernel panic, mất điện, OOM)."
+              dashboard: "/d/moni-vm2/?var-host=gamma"
+              runbook: "docs/alerts.md#hostrebooted"
+      - eval_time: 30m
+        alertname: HostRebooted
+        exp_alerts: []

@@ -30,6 +30,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | ContainerHighMemory | `noise` | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
 | HostHighCpu | `noise` | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
 | HostHighMemory | `noise` | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
+| HostRebooted | `noise` | info | `max_over_time − min_over_time` của `node_boot_time_seconds` trong 15m > 60s | 0 | host, instance |
 | FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | `noise` | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
 | MainsPowerLost | `service` | critical | mọi UPS cùng `site` có `ups_output_source` 5 (battery) hoặc 2 (none), và ít nhất 1 UPS đang chạy pin hoặc pin cạn | 0s | site (nếu có), node=`mains` |
@@ -246,6 +247,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** dịch vụ đã chết OOM nếu container và probe HTTP vẫn bình thường.
 - **Hết cảnh báo:** khi mức sử dụng RAM xuống dưới 90% với `up = 1`.
 - **Cơ sở tham số:** > 90 %, `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: phân bố RAM từng máy, nhất là EC2 1 GiB).
+
+## HostRebooted
+
+- **Quan sát:** `node_boot_time_seconds` của host đổi trong 15 phút gần nhất, tức máy vừa khởi động lại. Mức `info`: chỉ ghi nhận, ra thẻ 🟡, không báo động.
+- **Kiểm tra đầu tiên:** nếu không có lịch bảo trì, chạy `journalctl -b -1 -p err` và `last -x reboot | head` trên host để tìm nguyên nhân (kernel panic, mất điện, OOM).
+- **Không kết luận:** dịch vụ đang lỗi; sau reboot hãy xem `docker ps` và các probe để chắc mọi container đã `Up`.
+- **Hết cảnh báo:** tự hết sau 15 phút, khi cửa sổ không còn chứa thời điểm khởi động cũ.
+- **Không bắt được:** máy tắt lâu hơn 15 phút (không còn mẫu cũ trong cửa sổ); trường hợp đó đã có `HostDown`.
+- **Cơ sở tham số:** ngưỡng chênh > 60 s — **S**: lớn hơn nhiều độ nhích của `node_boot_time_seconds` khi NTP chỉnh giờ (cỡ 1 s), còn reboot thật làm giá trị nhảy bằng cả thời gian chạy trước đó. Cửa sổ `15m` — **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## FilesystemInodesAlmostFull
 
