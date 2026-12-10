@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     blast_radius_json     JSONB       NOT NULL DEFAULT '{}'::jsonb,
     resolved_at           TIMESTAMPTZ,
     created_at            TIMESTAMPTZ NOT NULL,
-    updated_at            TIMESTAMPTZ NOT NULL
+    updated_at            TIMESTAMPTZ NOT NULL,
+    recovering_since      TIMESTAMPTZ  -- ENG-07: root healthy again, consequences may still fire
 );
 
 CREATE TABLE IF NOT EXISTS incident_episodes (
@@ -98,3 +99,4 @@ ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_first TIMESTAMPTZ;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_due TIMESTAMPTZ;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_severity TEXT;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS merged_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS recovering_since TIMESTAMPTZ;
