@@ -106,7 +106,12 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-FAULT_TOKEN="${WORKLOAD_FAULT_TOKEN:-${FAULT_TOKEN:-}}"
+FAULT_TOKEN_FILE="${WORKLOAD_FAULT_TOKEN_FILE:-}"
+if [[ -n "$FAULT_TOKEN_FILE" && -f "$FAULT_TOKEN_FILE" ]]; then
+  FAULT_TOKEN="$(tr -d '\r\n' < "$FAULT_TOKEN_FILE")"
+else
+  FAULT_TOKEN="${WORKLOAD_FAULT_TOKEN:-${FAULT_TOKEN:-}}"
+fi
 
 print_eta() {
   printf '[ETA] %s\n' "$1"
@@ -171,39 +176,51 @@ run_ec2() {
 post_fault() {
   local payload="$1"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][HTTP POST %s/admin/fault] %s\n' "${ADMIN_URL%/}" "$payload"
+    printf '[DRY-RUN][HTTP POST %s/admin/fault (header via 0600 file)] %s\n' "${ADMIN_URL%/}" "$payload"
     return 0
   fi
   if [[ -z "$FAULT_TOKEN" && -z "$VM2_SSH" ]]; then
-    echo "[ERROR] WORKLOAD_FAULT_TOKEN is required for /admin/fault injection." >&2
+    echo "[ERROR] WORKLOAD_FAULT_TOKEN (or WORKLOAD_FAULT_TOKEN_FILE) is required for /admin/fault injection." >&2
     exit 1
   fi
+  # SEC-08: pass Authorization header via mode-0600 temp file (`curl -H @file`)
+  # so the fault token never appears in `ps` / `/proc/<pid>/cmdline`.
   if [[ -n "$VM2_SSH" && "$ADMIN_URL" == "http://127.0.0.1:9999" ]]; then
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" \
-      "cd ~/Moni-Prototype && source .env && curl -fsS -X POST '${ADMIN_URL%/}/admin/fault' -H \"Authorization: Bearer \${WORKLOAD_FAULT_TOKEN}\" -H 'Content-Type: application/json' -d '$payload' && echo"
+      "cd ~/Moni-Prototype && source .env && umask 077 && hdr=\$(mktemp) && trap 'rm -f \"\$hdr\"' EXIT && printf 'Authorization: Bearer %s\n' \"\${WORKLOAD_FAULT_TOKEN}\" > \"\$hdr\" && curl -fsS -X POST '${ADMIN_URL%/}/admin/fault' -H @\"\$hdr\" -H 'Content-Type: application/json' -d '$payload' && echo"
   else
     if [[ -z "$FAULT_TOKEN" ]]; then
-      echo "[ERROR] WORKLOAD_FAULT_TOKEN is required for /admin/fault injection." >&2
+      echo "[ERROR] WORKLOAD_FAULT_TOKEN (or WORKLOAD_FAULT_TOKEN_FILE) is required for /admin/fault injection." >&2
       exit 1
     fi
+    local hdr_file
+    hdr_file="$(umask 077 && mktemp)"
+    printf 'Authorization: Bearer %s\n' "$FAULT_TOKEN" > "$hdr_file"
+    local rc=0
     curl -fsS -X POST "${ADMIN_URL%/}/admin/fault" \
-      -H "Authorization: Bearer ${FAULT_TOKEN}" \
+      -H @"$hdr_file" \
       -H "Content-Type: application/json" \
-      -d "$payload" && echo
+      -d "$payload" && echo || rc=$?
+    rm -f "$hdr_file"
+    return "$rc"
   fi
 }
 
 clear_fault() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][HTTP DELETE %s/admin/fault]\n' "${ADMIN_URL%/}"
+    printf '[DRY-RUN][HTTP DELETE %s/admin/fault (header via 0600 file)]\n' "${ADMIN_URL%/}"
     return 0
   fi
   if [[ -n "$VM2_SSH" && "$ADMIN_URL" == "http://127.0.0.1:9999" ]]; then
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" \
-      "cd ~/Moni-Prototype && source .env && if [ -n \"\${WORKLOAD_FAULT_TOKEN:-}\" ]; then curl -fsS -X DELETE '${ADMIN_URL%/}/admin/fault' -H \"Authorization: Bearer \${WORKLOAD_FAULT_TOKEN}\" >/dev/null || true; fi"
+      "cd ~/Moni-Prototype && source .env && if [ -n \"\${WORKLOAD_FAULT_TOKEN:-}\" ]; then umask 077 && hdr=\$(mktemp) && trap 'rm -f \"\$hdr\"' EXIT && printf 'Authorization: Bearer %s\n' \"\${WORKLOAD_FAULT_TOKEN}\" > \"\$hdr\" && curl -fsS -X DELETE '${ADMIN_URL%/}/admin/fault' -H @\"\$hdr\" >/dev/null || true; fi"
   elif [[ -n "$FAULT_TOKEN" ]]; then
+    local hdr_file
+    hdr_file="$(umask 077 && mktemp)"
+    printf 'Authorization: Bearer %s\n' "$FAULT_TOKEN" > "$hdr_file"
     curl -fsS -X DELETE "${ADMIN_URL%/}/admin/fault" \
-      -H "Authorization: Bearer ${FAULT_TOKEN}" >/dev/null || true
+      -H @"$hdr_file" >/dev/null || true
+    rm -f "$hdr_file"
   fi
 }
 

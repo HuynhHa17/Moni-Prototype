@@ -1,10 +1,13 @@
-"""Unit tests for deadman.py: silence after the threshold, one message each way."""
+"""Unit tests for deadman.py: silence after threshold, auth-first body cap (SEC-04)."""
 
+import http.client
+import http.server
 import importlib
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 
 
@@ -42,6 +45,51 @@ class DeadmanTests(unittest.TestCase):
         self.assertIn("Chỉ riêng VM1", self.dm.check(1181.0, prober=lambda: True))
         self.dm.state.update(last=1000.0, silent=False)
         self.assertIn("Cả phòng lab", self.dm.check(1181.0, prober=lambda: False))
+
+    def test_sec04_rejects_unauthenticated_and_oversized_10mb_body_without_reading(self):
+        self.assertEqual(self.dm.Handler.timeout, 10)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.dm.Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            # 1. Wrong path -> 404 before auth or body read
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("POST", "/wrong")
+            conn.putheader("Content-Length", str(10 * 1024 * 1024))
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 404)
+            conn.close()
+
+            # 2. 10 MB Content-Length WITHOUT token -> immediate 401 without waiting for 10 MB body!
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("POST", "/ping")
+            conn.putheader("Content-Length", str(10 * 1024 * 1024))
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 401)
+            conn.close()
+
+            # 3. 10 MB Content-Length WITH valid token -> immediate 413 without reading 10 MB body!
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("POST", "/ping")
+            conn.putheader("Authorization", "Bearer x")
+            conn.putheader("Content-Length", str(10 * 1024 * 1024))
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 413)
+            conn.close()
+
+            # 4. Valid authenticated ping <= 4 KiB -> 200 and updates last timestamp
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/ping", body=b'{"status":"firing"}', headers={"Authorization": "Bearer x"})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            conn.close()
+            self.assertGreater(self.dm.state["last"], 1000.0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

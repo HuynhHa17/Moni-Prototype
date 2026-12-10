@@ -99,16 +99,18 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
         exec_pg("pg-backup", f'pg_restore --list "{drill_dump}" >/dev/null')
         archive_bytes = int(exec_pg("pg-backup", f'wc -c < "{drill_dump}" | tr -d " "'))
 
-        # 3. Simulate data loss (TRUNCATE items) and time pg_restore + unpause + /readyz RTO
+        # 3. Simulate data loss (TRUNCATE items) and time pg_restore + unpause + /readyz RTO.
+        # SEC-02: pg-backup runs under the read-only 'backup' role (SELECT only), so destructive
+        # TRUNCATE + pg_restore execute locally inside the 'postgres' container as DB admin.
         exec_pg(
-            "pg-backup",
-            'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "TRUNCATE items;"',
+            "postgres",
+            'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "TRUNCATE items;"',
         )
 
         started = time.perf_counter()
         exec_pg(
-            "pg-backup",
-            f'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists "{drill_dump}"',
+            "postgres",
+            f'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --data-only "{drill_dump}"',
         )
         rows_after = int(exec_pg(
             "pg-backup",

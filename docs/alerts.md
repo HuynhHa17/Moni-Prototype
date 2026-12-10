@@ -579,5 +579,5 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## CloudCpuCreditsLow
 
 - **Quan sát:** `aws_ec2_cpucredit_balance_minimum < 20` liên tục 5 phút (`moni_state: anomaly`).
-- **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t3.micro` hoặc cân nhắc nâng loại instance.
+- **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t4g.micro` (`arm64`) hoặc cân nhắc nâng loại instance.
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.

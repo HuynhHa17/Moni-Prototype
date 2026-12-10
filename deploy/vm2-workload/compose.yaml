@@ -2,33 +2,34 @@ name: moni-workload
 
 services:
   nginx:
-    image: nginx:1.28-alpine
+    image: nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
     restart: unless-stopped
     ports:
-      - "${WORKLOAD_HTTP_PORT:-8080}:80"
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_HTTP_PORT:-8080}:80"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
 
   node-exporter:
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
     network_mode: host
     pid: host
     command:
       - --path.rootfs=/host
       - --collector.textfile.directory=/textfile
+      - --web.listen-address=${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:9100
     volumes:
       - /:/host:ro,rslave
       - workload-textfile:/textfile:ro
 
   cadvisor:
-    image: ghcr.io/google/cadvisor:0.55.1
+    image: ghcr.io/google/cadvisor:0.55.1@sha256:e02855207ec07bb45ee41f720645945251f093f24c28f8c29cf718490f784922
     restart: unless-stopped
     privileged: true
     devices:
       - /dev/kmsg
     ports:
-      - "${WORKLOAD_CADVISOR_PORT:-8081}:8080"
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_CADVISOR_PORT:-8081}:8080"
     command:
       - --docker_only=true
       - --housekeeping_interval=10s
@@ -43,14 +44,18 @@ services:
       - /dev/disk/:/dev/disk:ro
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     restart: unless-stopped
     mem_limit: 256m
     cpus: "0.5"
     environment:
       POSTGRES_DB: "${WORKLOAD_PG_DB:-items_app}"
       POSTGRES_USER: "${WORKLOAD_PG_USER:-items_app}"
-      POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}"
+      POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:?WORKLOAD_PG_PASSWORD chưa đặt trong .env}"
+      WORKLOAD_PG_APP_PASSWORD: "${WORKLOAD_PG_APP_PASSWORD:?WORKLOAD_PG_APP_PASSWORD chưa đặt trong .env}"
+      WORKLOAD_PG_EXPORTER_PASSWORD: "${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}"
+      WORKLOAD_PG_BACKUP_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-items_app} -d ${WORKLOAD_PG_DB:-items_app}"]
       interval: 10s
@@ -58,9 +63,12 @@ services:
       retries: 5
     volumes:
       - workload-pg-data:/var/lib/postgresql/data
+      - workload-pg-backups:/backups:ro
+      - ./postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+      - ./postgres/init/01-roles.sql:/etc/moni-pg-init/01-roles.sql:ro
 
   postgres-exporter:
-    image: prometheuscommunity/postgres-exporter:v0.17.1
+    image: prometheuscommunity/postgres-exporter:v0.17.1@sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17
     restart: unless-stopped
     mem_limit: 64m
     cpus: "0.2"
@@ -68,12 +76,12 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATA_SOURCE_NAME: "postgresql://${WORKLOAD_PG_USER:-items_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-items_app}?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-items_app}?sslmode=disable"
     ports:
-      - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
 
   pg-backup:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     restart: unless-stopped
     mem_limit: 64m
     cpus: "0.2"
@@ -84,8 +92,8 @@ services:
       PGHOST: postgres
       PGPORT: "5432"
       POSTGRES_DB: "${WORKLOAD_PG_DB:-items_app}"
-      POSTGRES_USER: "${WORKLOAD_PG_USER:-items_app}"
-      POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}"
+      POSTGRES_USER: "backup"
+      POSTGRES_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
       BACKUP_KEEP_COUNT: "${BACKUP_KEEP_COUNT:-7}"
       BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-86400}"
     entrypoint: ["/bin/sh", "/usr/local/bin/pg_backup.sh"]
@@ -101,10 +109,10 @@ services:
     cpus: "0.5"
     depends_on:
       postgres:
-        condition: service_started
+        condition: service_healthy
     environment:
       STORAGE_BACKEND: "postgres"
-      DATABASE_URL: "postgresql://${WORKLOAD_PG_USER:-items_app}:${WORKLOAD_PG_PASSWORD:-CHANGE_ME_WORKLOAD_PG}@postgres:5432/${WORKLOAD_PG_DB:-items_app}"
+      DATABASE_URL: "postgresql://app_rw:${WORKLOAD_PG_APP_PASSWORD:?WORKLOAD_PG_APP_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-items_app}"
       APP_PORT: "9898"
       METRICS_PORT: "9797"
       ADMIN_PORT: "9999"
@@ -113,8 +121,8 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     ports:
-      - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_APP_PORT:-9898}:9898"
-      - "${WORKLOAD_APP_BIND_IP:-127.0.0.1}:${WORKLOAD_ITEMS_API_METRICS_PORT:-9797}:9797"
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_APP_PORT:-9898}:9898"
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_ITEMS_API_METRICS_PORT:-9797}:9797"
       - "${WORKLOAD_ADMIN_BIND_IP:-127.0.0.1}:${WORKLOAD_ADMIN_PORT:-9999}:9999"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
@@ -123,7 +131,6 @@ services:
       retries: 3
 
   # DC-01/DC-05: simulated Data Center defined in deploy/dc-sim/compose.yaml.
-  #   docker compose -f deploy/vm2-workload/compose.yaml --profile sim up -d --build dc-sim
   dc-sim:
     extends:
       file: ../dc-sim/compose.yaml

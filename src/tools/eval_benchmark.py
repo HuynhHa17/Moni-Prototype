@@ -511,6 +511,24 @@ def _wait_alert_firing(prom_url: str, alertname: str, timeout_s: float) -> float
     raise TimeoutError(f"Timed out waiting for alert {alertname} firing")
 
 
+def _resolve_fault_token_file(args) -> tuple[str | None, bool]:
+    """Return (path_to_token_file, is_temp_file) without putting secret on CLI argv (SEC-08)."""
+    token_file = getattr(args, "fault_token_file", None)
+    if token_file:
+        p = Path(token_file)
+        if not p.is_file():
+            raise ValueError(f"--fault-token-file does not exist: {p}")
+        return str(p.resolve()), False
+    raw_tok = getattr(args, "fault_token", "")
+    if raw_tok:
+        fd, tmp_path = tempfile.mkstemp(prefix="moni-fault-tok-")
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(raw_tok.strip() + "\n")
+        return tmp_path, True
+    return None, False
+
+
 def _invoke_demo_sh(scenario: str, action: str, args, *, dry_run: bool = False) -> None:
     """Delegate live fault injection and recovery to the unified root demo.sh CLI."""
     cmd = [
@@ -529,9 +547,18 @@ def _invoke_demo_sh(scenario: str, action: str, args, *, dry_run: bool = False) 
         cmd.append("--dry-run")
     cmd.extend([scenario, action])
     env = dict(os.environ)
-    if getattr(args, "fault_token", ""):
-        env["WORKLOAD_FAULT_TOKEN"] = args.fault_token
-    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+    tok_path, is_tmp = _resolve_fault_token_file(args)
+    try:
+        if tok_path:
+            env["WORKLOAD_FAULT_TOKEN_FILE"] = tok_path
+            env.pop("WORKLOAD_FAULT_TOKEN", None)
+        subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+    finally:
+        if is_tmp and tok_path:
+            try:
+                os.remove(tok_path)
+            except OSError:
+                pass
 
 
 def _live_wait_timeout_s(spec: ScenarioSpec) -> float:
@@ -559,8 +586,9 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args) -> RunRecord:
     target_alert = alert_map[spec.name]
     if spec.name == "vm2_host_outage":
         raise ValueError("Live automated toggle unsupported for vm2_host_outage (power off VM2 manually)")
-    if spec.name in ("slo_5xx_burn", "http_latency_anomaly") and not args.fault_token:
-        raise ValueError(f"--fault-token is required for live {spec.name}")
+    has_token = bool(getattr(args, "fault_token_file", None) or getattr(args, "fault_token", ""))
+    if spec.name in ("slo_5xx_burn", "http_latency_anomaly") and not has_token:
+        raise ValueError(f"--fault-token-file is required for live {spec.name}")
 
     def cleanup():
         _invoke_demo_sh(spec.name, "stop", args)
@@ -677,10 +705,16 @@ def main() -> int:
     parser.add_argument("--md-out", type=Path, default=None, help="Output path for Markdown summary table")
     parser.add_argument("--prom-url", default="http://127.0.0.1:9090")
     parser.add_argument("--admin-url", default="http://127.0.0.1:9999")
-    parser.add_argument("--fault-token", default="")
+    parser.add_argument("--fault-token-file", type=Path, default=None, help="Path to 0600 file containing fault token (SEC-08)")
+    parser.add_argument("--fault-token", default="", help="Deprecated: inline fault token (exposes secret in ps; use --fault-token-file)")
     parser.add_argument("--vm2-ssh", default="moni@workload-vm2")
     parser.add_argument("--ec2-ssh", default="ubuntu@cloud-workload")
     args = parser.parse_args()
+    if args.fault_token:
+        sys.stderr.write(
+            "[WARNING] SEC-08: --fault-token exposes the secret on process command line (ps); "
+            "use --fault-token-file <path> instead.\n"
+        )
 
     if args.n < 1:
         raise SystemExit("--n must be >= 1")

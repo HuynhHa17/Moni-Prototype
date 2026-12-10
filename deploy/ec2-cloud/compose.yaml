@@ -1,9 +1,9 @@
 name: moni-cloud
 
-# Cloud workload stack on AWS EC2 t3.micro (1 GiB RAM):
+# Cloud workload stack on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM):
 # - items-api (~25-32 MiB): standalone in-memory service behind Caddy TLS (mem_limit 64m)
 # Combined with Caddy (~35 MiB), deadman (~15 MiB), and node-exporter (~20 MiB),
-# total user-space + OS RSS stays around ~250-280 MiB on a 1 GiB instance.
+# total user-space + OS RSS stays around ~250-280 MiB on a 1 GiB t4g.micro instance.
 services:
   items-api:
     image: ghcr.io/huynhha17/items-api:v1.0.1@sha256:d971db41fe779c2898b24e04b9d698684a14a23af1694fbecd84b38779e5d853
@@ -21,7 +21,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     ports:
       - "127.0.0.1:9898:9898"
-      - "${CLOUD_TAILSCALE_IP:-127.0.0.1}:9797:9797"
+      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9797:9797"
       - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9999:9999"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
