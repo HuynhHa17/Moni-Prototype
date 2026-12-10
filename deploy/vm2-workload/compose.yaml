@@ -100,6 +100,25 @@ services:
       - workload-pg-backups:/backups
       - workload-textfile:/textfile
 
+  # LOG-02: ships container logs (and deadman/caddy journald on EC2) to Loki on VM1.
+  # Reads docker.sock (root-equivalent on this host): accepted for the lab, like cAdvisor.
+  alloy:
+    image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.25"
+    command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    environment:
+      MONI_HOST: "workload-vm2"
+      LOKI_PUSH_URL: "http://${MONITORING_TS_IP:?MONITORING_TS_IP chưa đặt trong .env}:3100/loki/api/v1/push"
+    volumes:
+      - ../common/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - alloy-data:/var/lib/alloy/data
+
   # DC-01/DC-05: simulated Data Center defined in deploy/dc-sim/compose.yaml.
   dc-sim:
     extends:
@@ -111,3 +130,4 @@ volumes:
   workload-pg-data:
   workload-pg-backups:
   workload-textfile:
+  alloy-data:

@@ -93,6 +93,7 @@ jobs:
           sed -e 's/^WORKLOAD_IP=.*/WORKLOAD_IP=192.0.2.21/' \
               -e 's/^WORKLOAD_TS_IP=.*/WORKLOAD_TS_IP=100.64.0.21/' \
               -e 's/^MONITORING_BIND_IP=.*/MONITORING_BIND_IP=192.0.2.10/' \
+              -e 's/^MONITORING_TS_IP=.*/MONITORING_TS_IP=100.64.0.30/' \
               -e 's/^WORKLOAD_APP_BIND_IP=.*/WORKLOAD_APP_BIND_IP=192.0.2.21/' \
               -e 's/^CLOUD_TAILSCALE_IP=.*/CLOUD_TAILSCALE_IP=100.64.0.10/' \
               -e 's/^GF_SECURITY_ADMIN_PASSWORD=.*/GF_SECURITY_ADMIN_PASSWORD=ci-gf-pass/' \

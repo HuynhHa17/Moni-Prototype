@@ -169,6 +169,26 @@ services:
       - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
       - loki-data:/loki
 
+  # LOG-02: ships container logs (and deadman/caddy journald on EC2) to Loki on VM1.
+  # Reads docker.sock (root-equivalent on this host): accepted for the lab, like cAdvisor.
+  # Listens inside the compose network only (no published port) so Prometheus scrapes alloy:12345.
+  alloy:
+    image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.25"
+    command: ["run", "--server.http.listen-addr=:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    environment:
+      MONI_HOST: "monitoring-vm1"
+      LOKI_PUSH_URL: "http://loki:3100/loki/api/v1/push"
+    volumes:
+      - ../common/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - alloy-data:/var/lib/alloy/data
+
   # User-perspective background traffic generator on VM1: calls Nginx on VM2
   # and Caddy HTTPS on EC2 so SLO & anomaly rules have continuous live baselines.
   traffic-gen:
@@ -225,3 +245,4 @@ volumes:
   webhook-data:
   postgres-data:
   loki-data:
+  alloy-data:

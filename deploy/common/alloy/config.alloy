@@ -1,0 +1,43 @@
+// LOG-02: one Alloy config for all 3 hosts (VM1, VM2, EC2).
+// Labels match the DAG: host (MONI_HOST), service (Compose service name), container.
+
+discovery.docker "local" {
+	host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+}
+
+loki.source.docker "containers" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.docker.local.targets
+	relabel_rules = discovery.relabel.containers.rules
+	labels        = {host = sys.env("MONI_HOST")}
+	forward_to    = [loki.write.vm1.receiver]
+}
+
+// EC2: deadman and caddy run under systemd, not in containers.
+// On VM1/VM2 these units do not exist and this source stays empty.
+loki.source.journal "units" {
+	matches    = "_SYSTEMD_UNIT=deadman.service _SYSTEMD_UNIT=caddy.service"
+	labels     = {host = sys.env("MONI_HOST"), source = "journal"}
+	forward_to = [loki.write.vm1.receiver]
+}
+
+loki.write "vm1" {
+	endpoint {
+		url = sys.env("LOKI_PUSH_URL")
+	}
+}

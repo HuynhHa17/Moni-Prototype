@@ -225,6 +225,7 @@ case "$ROLE" in
     PG_BK_PASS="$(read_env_var WORKLOAD_PG_BACKUP_PASSWORD "$ENV_FILE")"
     VM2_TS_IP="$(read_env_var WORKLOAD_TS_IP "$ENV_FILE")"
     BIND_IP="$(read_env_var WORKLOAD_APP_BIND_IP "$ENV_FILE")"
+    MON_TS_IP="$(read_env_var MONITORING_TS_IP "$ENV_FILE")"
 
     require_non_placeholder "WORKLOAD_PG_PASSWORD" "$PG_PASS"
     require_non_placeholder "WORKLOAD_PG_SHOP_PASSWORD" "$PG_SHOP_PASS"
@@ -232,6 +233,7 @@ case "$ROLE" in
     require_non_placeholder "WORKLOAD_PG_BACKUP_PASSWORD" "$PG_BK_PASS"
     check_local_bind_ip "WORKLOAD_TS_IP" "$VM2_TS_IP" 0
     check_local_bind_ip "WORKLOAD_APP_BIND_IP" "$BIND_IP" 0
+    require_non_placeholder "MONITORING_TS_IP" "$MON_TS_IP"
     ;;
 
   ec2)
@@ -241,6 +243,7 @@ case "$ROLE" in
     ADMIN_IP="$(read_env_var CLOUD_ADMIN_BIND_IP "$ENV_FILE")"
     FAULT_EN="$(read_env_var CLOUD_FAULT_ENABLED "$ENV_FILE")"
     FAULT_TOK="$(read_env_var CLOUD_FAULT_TOKEN "$ENV_FILE")"
+    MON_TS_IP="$(read_env_var MONITORING_TS_IP "$ENV_FILE")"
 
     check_local_bind_ip "CLOUD_TAILSCALE_IP" "$TS_IP" 0
     if [[ ! "$TS_IP" =~ ^100\. ]]; then
@@ -248,6 +251,7 @@ case "$ROLE" in
     fi
     require_non_placeholder "WORKLOAD_TS_IP" "$VM2_TS_IP"
     require_non_placeholder "WORKLOAD_PG_SHOP_PASSWORD" "$PG_SHOP_PASS"
+    require_non_placeholder "MONITORING_TS_IP" "$MON_TS_IP"
     check_local_bind_ip "CLOUD_ADMIN_BIND_IP" "${ADMIN_IP:-127.0.0.1}" 1
     if [[ "${FAULT_EN:-0}" == "1" && -z "$FAULT_TOK" ]]; then
       fail "${ENV_FILE}: CLOUD_FAULT_ENABLED=1 requires a non-empty CLOUD_FAULT_TOKEN."
