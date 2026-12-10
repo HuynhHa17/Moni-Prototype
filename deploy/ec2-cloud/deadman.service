@@ -8,8 +8,8 @@ Type=simple
 User=deadman
 Group=deadman
 EnvironmentFile=/etc/moni-deadman/deadman.env
-# Optional MON-03 external heartbeat credential (0600 file owned by root; '-' ignores if absent)
-LoadCredential=hb-b:/etc/moni-deadman/hb-b.curl
+# MON-03 hb-b credential is NOT loaded here: a missing file would stop the unit
+# from starting. Install deadman-hb-b.conf as a drop-in once the URL file exists.
 ExecStart=/usr/bin/python3 /opt/moni-deadman/deadman.py
 Restart=always
 RestartSec=5

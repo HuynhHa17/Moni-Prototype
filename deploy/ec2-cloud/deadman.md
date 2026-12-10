@@ -25,9 +25,23 @@ sudo cp deploy/ec2-cloud/deadman.env.example /etc/moni-deadman/deadman.env
 sudo nano /etc/moni-deadman/deadman.env        # điền TELEGRAM_CHAT_ID
 sudo chown -R root:deadman /etc/moni-deadman
 sudo sh -c 'chmod 750 /etc/moni-deadman && chmod 640 /etc/moni-deadman/*'
-sudo cp deploy/ec2-cloud/moni-deadman.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now moni-deadman
+sudo cp deploy/ec2-cloud/deadman.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now deadman
 ```
+
+### Nhịp tim ngoài `hb-b` (MON-03, tuỳ chọn)
+
+Chỉ cài drop-in **sau khi** đã có file URL. Thiếu file thì `systemd` không cho `deadman` khởi động.
+
+```bash
+printf 'url = "https://hc-ping.com/<uuid-hb-b>"\n' | sudo tee /etc/moni-deadman/hb-b.curl > /dev/null
+sudo chown root:root /etc/moni-deadman/hb-b.curl && sudo chmod 600 /etc/moni-deadman/hb-b.curl
+sudo install -D -m 644 deploy/ec2-cloud/deadman-hb-b.conf /etc/systemd/system/deadman.service.d/hb-b.conf
+sudo systemctl daemon-reload && sudo systemctl restart deadman
+journalctl -u deadman -n 20    # không có "external heartbeat: no hb-b URL" hay "external heartbeat failed"
+```
+
+`deadman.py` tự đọc `$CREDENTIALS_DIRECTORY/hb-b`, nên không phụ thuộc tên unit.
 
 Cho `Caddy` chuyển HTTPS công cộng vào `127.0.0.1:9097`, ví dụ:
 

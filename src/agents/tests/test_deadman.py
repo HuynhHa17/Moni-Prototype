@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 
 class DeadmanTests(unittest.TestCase):
@@ -90,6 +91,12 @@ class DeadmanTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_mon03_hb_b_path_follows_systemd_credentials_directory(self):
+        with mock.patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": "/x"}):
+            self.assertEqual(self.dm._default_hc_url_file(), os.path.join("/x", "hb-b"))
+        with mock.patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": ""}):
+            self.assertEqual(self.dm._default_hc_url_file(), "")
 
     def test_mon03_external_heartbeat_sends_zero_body_head_from_0600_credential_file(self):
         with tempfile.TemporaryDirectory() as tmp:

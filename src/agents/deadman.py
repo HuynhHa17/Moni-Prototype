@@ -29,7 +29,15 @@ TOKEN = _read_secret_file(os.environ["DEADMAN_TOKEN_FILE"])
 BOT = _read_secret_file(os.environ["TELEGRAM_BOT_TOKEN_FILE"])
 CHAT = os.environ["TELEGRAM_CHAT_ID"]
 PROBE_URL = os.environ.get("DEADMAN_PROBE_URL", "").strip()
-HC_URL_FILE = os.environ.get("DEADMAN_HC_URL_FILE", "").strip()
+
+
+def _default_hc_url_file() -> str:
+    """systemd LoadCredential= puts the file in $CREDENTIALS_DIRECTORY/<name>, whatever the unit is called."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    return os.path.join(cred_dir, "hb-b") if cred_dir else ""
+
+
+HC_URL_FILE = os.environ.get("DEADMAN_HC_URL_FILE", "").strip() or _default_hc_url_file()
 HC_INTERVAL = float(os.environ.get("DEADMAN_HC_INTERVAL", "60"))
 
 DOWN_TEXT = "🔴 Lõi giám sát im lặng: không nhận được Watchdog từ VM1 quá {:.0f} giây."
@@ -176,10 +184,15 @@ def watch():
 
 
 def heartbeat_loop():
+    warned = False
     while True:
         url = load_secret_url(HC_URL_FILE)
         if url:
             ping_external_heartbeat(url)
+            warned = False
+        elif not warned:
+            print(f"external heartbeat: no hb-b URL in {HC_URL_FILE}, skipping", flush=True)
+            warned = True
         time.sleep(max(15.0, HC_INTERVAL))
 
 
@@ -187,5 +200,7 @@ if __name__ == "__main__":
     threading.Thread(target=watch, daemon=True).start()
     if HC_URL_FILE:
         threading.Thread(target=heartbeat_loop, daemon=True).start()
+    else:
+        print("external heartbeat: disabled (no hb-b credential loaded)", flush=True)
     addr = (os.environ.get("DEADMAN_LISTEN", "127.0.0.1"), int(os.environ.get("DEADMAN_PORT", "9097")))
     http.server.ThreadingHTTPServer(addr, Handler).serve_forever()
