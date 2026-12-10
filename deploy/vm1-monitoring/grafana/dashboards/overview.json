@@ -46,7 +46,7 @@
     {
       "title": "05 · Máy chủ",
       "type": "link",
-      "url": "/d/moni-vm2/?${__url_time_range}",
+      "url": "/d/moni-host/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
@@ -58,9 +58,16 @@
       "includeVars": false
     },
     {
-      "title": "07 · DC (Mô phỏng)",
+      "title": "07 · GPU",
       "type": "link",
-      "url": "/d/moni-dc/?${__url_time_range}",
+      "url": "/d/moni-gpu/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "08 · Log",
+      "type": "link",
+      "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     }
@@ -467,7 +474,7 @@
                 "value": [
                   {
                     "title": "Xem Máy chủ",
-                    "url": "/d/moni-vm2/?var-host=${__value.raw}&${__url_time_range}"
+                    "url": "/d/moni-host/?var-host=${__value.raw}&${__url_time_range}"
                   },
                   {
                     "title": "Xem Dịch vụ",
@@ -508,7 +515,7 @@
                 "value": [
                   {
                     "title": "Xem Máy chủ",
-                    "url": "/d/moni-vm2/?var-host=${__data.fields.Host}&${__url_time_range}"
+                    "url": "/d/moni-host/?var-host=${__data.fields.Host}&${__url_time_range}"
                   }
                 ]
               }
@@ -689,7 +696,7 @@
         },
         {
           "refId": "F",
-          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=~\"shop-api|items-api\"} == 1))",
+          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=\"shop-api\"} == 1))",
           "format": "table",
           "instant": true,
           "range": false
@@ -770,7 +777,7 @@
                 "value": [
                   {
                     "title": "Xem Host",
-                    "url": "/d/moni-vm2/?var-host=${__value.raw}&${__url_time_range}"
+                    "url": "/d/moni-host/?var-host=${__value.raw}&${__url_time_range}"
                   },
                   {
                     "title": "Xem Container",
@@ -1327,7 +1334,7 @@
                 "value": [
                   {
                     "title": "Xem Host",
-                    "url": "/d/moni-vm2/?var-host=${__value.raw}&${__url_time_range}"
+                    "url": "/d/moni-host/?var-host=${__value.raw}&${__url_time_range}"
                   }
                 ]
               }
@@ -1470,6 +1477,858 @@
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "title": "Tự giám sát Moni",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 31,
+      "title": "Engine sẵn sàng",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "moni_engine_ready: 1 = Engine nối được PostgreSQL và đang xử lý.",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(moni_engine_ready{job=\"webhook\"})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "title": "Độ trễ xử lý Engine",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Giây kể từ lần Engine xử lý gần nhất. EngineLagging bắn khi > 300 s.",
+      "gridPos": {
+        "x": 3,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 120
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - max(engine_last_processed_timestamp_seconds{job=\"webhook\"})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "title": "Sự cố đang hồi phục",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Số sự cố ở trạng thái RECOVERING (ENG-07).",
+      "gridPos": {
+        "x": 6,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(moni_engine_incidents_recovering{job=\"webhook\"})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "title": "Hệ quả bị chặn (24h)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Episode hệ quả còn sót sau khi sự cố đóng, không mở thẻ mới (ENG-07), trong 24 giờ.",
+      "gridPos": {
+        "x": 9,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(moni_engine_residual_suppressed_total{job=\"webhook\"}[24h]))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "title": "Lỗi gửi Telegram (24h)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Số lần Notifier gọi Telegram thất bại trong 24 giờ.",
+      "gridPos": {
+        "x": 12,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(moni_engine_telegram_errors_total{job=\"webhook\"}[24h]))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "title": "Lỗi DB Engine (24h)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Số lỗi PostgreSQL Engine gặp trong 24 giờ.",
+      "gridPos": {
+        "x": 15,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(moni_webhook_db_errors_total{job=\"webhook\"}[24h]))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "title": "Alertmanager gửi lỗi (24h)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "alertmanager_notifications_failed_total trong 24 giờ (mọi receiver).",
+      "gridPos": {
+        "x": 18,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(alertmanager_notifications_failed_total{job=\"alertmanager\"}[24h]))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "title": "TSDB / 5 GB",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Dung lượng TSDB so với trần 5 GB. PrometheusTSDBNearCap bắn khi > 85 %.",
+      "gridPos": {
+        "x": 21,
+        "y": 29,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.85
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(max(prometheus_tsdb_storage_blocks_bytes{job=\"prometheus\"}) + max(prometheus_tsdb_wal_storage_size_bytes{job=\"prometheus\"})) / (5 * 1024 * 1024 * 1024)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "title": "Lỗi đánh giá rule và dòng log Loki nhận",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Lỗi đánh giá rule của Prometheus (5 phút) và số dòng log Loki nhận mỗi phút. Metric Loki không có nhãn host nên chỉ hiện tổng; theo host xem dashboard Log.",
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(prometheus_rule_evaluation_failures_total{job=\"prometheus\"}[5m]))",
+          "legendFormat": "lỗi đánh giá rule / 5m"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(loki_distributor_lines_received_total{job=\"loki\"}[5m])) * 60",
+          "legendFormat": "dòng log Loki / phút"
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "title": "GPU On-Prem (VM2, giả lập dcgm)",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 41,
+      "title": "gpu-0 thu thập",
+      "description": "1 = Prometheus đang thu được exporter GPU trên VM2; 0 = mất thu thập; -1 = không có target gpu.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 6,
+        "h": 4
+      },
+      "links": [
+        {
+          "title": "Dashboard GPU",
+          "url": "/d/moni-gpu/?${__url_time_range}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                },
+                "0": {
+                  "text": "ĐỨT VPN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "THÔNG HẦM",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(up{job=\"gpu\"}) or on() vector(-1)",
+          "legendFormat": "Hầm VPN (vpn-tunnel)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "title": "Nhiệt độ GPU cao nhất",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "°C, từ DCGM_FI_DEV_GPU_TEMP. Không có số liệu thì để trống, không thay bằng 0.",
+      "gridPos": {
+        "x": 6,
+        "y": 41,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(DCGM_FI_DEV_GPU_TEMP{job=\"gpu\"})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "title": "Cảnh báo GPU đang bật",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Tổng số cảnh báo thực tế đang firing (đã loại trừ nhịp tim nội bộ Watchdog).",
+      "gridPos": {
+        "x": 12,
+        "y": 41,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "last"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(ALERTS{alertstate=\"firing\",alertname=~\"Gpu.*\"}) or on() vector(0)",
+          "legendFormat": "{{host}}",
+          "instant": true,
+          "range": false
         }
       ]
     }

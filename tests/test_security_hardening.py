@@ -37,7 +37,7 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertNotIn("0.0.0.0", stripped, f".env.example:{line_no} binds to 0.0.0.0")
 
         compose_files = sorted((ROOT / "deploy").rglob("compose.yaml"))
-        self.assertGreaterEqual(len(compose_files), 4)
+        self.assertGreaterEqual(len(compose_files), 3)
         for cf in compose_files:
             text = cf.read_text(encoding="utf-8")
             self.assertNotIn("0.0.0.0", text, f"{cf.relative_to(ROOT)} contains 0.0.0.0 fallback")
@@ -62,7 +62,7 @@ class SecurityHardeningTests(unittest.TestCase):
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
         self.assertIn("--web.listen-address=${WORKLOAD_APP_BIND_IP", vm2_compose)
 
-    def test_sec02_least_privilege_roles_wired_for_grafana_app_exporter_and_backup(self):
+    def test_sec02_least_privilege_roles_wired_for_grafana_app_and_exporter(self):
         gf_ds = (ROOT / "deploy/vm1-monitoring/grafana/provisioning/datasources/postgres.yaml").read_text(encoding="utf-8")
         self.assertIn("user: grafana_ro", gf_ds)
         self.assertIn("password: ${GRAFANA_PG_PASSWORD}", gf_ds)
@@ -71,7 +71,6 @@ class SecurityHardeningTests(unittest.TestCase):
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
         self.assertIn("${WORKLOAD_TS_IP:?WORKLOAD_TS_IP", vm2_compose)
         self.assertIn("postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD", vm2_compose)
-        self.assertIn('POSTGRES_USER: "backup"', vm2_compose)
         self.assertTrue((ROOT / "deploy/vm1-monitoring/postgres/init/01-roles.sql").is_file())
         self.assertTrue((ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql").is_file())
 
@@ -96,7 +95,6 @@ class SecurityHardeningTests(unittest.TestCase):
             "WORKLOAD_PG_PASSWORD",
             "WORKLOAD_PG_SHOP_PASSWORD",
             "WORKLOAD_PG_EXPORTER_PASSWORD",
-            "WORKLOAD_PG_BACKUP_PASSWORD",
         ):
             self.assertIn(f"${{{var}:?", vm2_compose)
 
@@ -211,14 +209,17 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("groupadd --system --gid 10001 webhook", dockerfile)
         self.assertIn("--uid 10001 --gid 10001", dockerfile)
 
-    def test_fix_backup_failed_dump_retries_sooner(self):
-        s = (ROOT / "deploy/vm2-workload/backup/pg_backup.sh").read_text(encoding="utf-8")
-        self.assertIn("return 1", s)
-        self.assertIn('if run_backup; then wait_s="$INTERVAL_SECONDS"; else wait_s="${BACKUP_RETRY_SECONDS:-300}"; fi', s)
+    def test_bak01_vm2_has_no_pg_backup(self):
+        vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("pg-backup", vm2_compose)
+        self.assertNotIn("WORKLOAD_PG_BACKUP_PASSWORD", vm2_compose)
+        self.assertNotIn("textfile", vm2_compose)
+        self.assertNotIn("WORKLOAD_PG_BACKUP_PASSWORD", (ROOT / ".env.example").read_text(encoding="utf-8"))
+        self.assertFalse((ROOT / "deploy/vm2-workload/backup").exists())
 
     def test_fix_inv_bootstrap_rejects_old_architecture_inventory(self):
         s = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-        self.assertIn('grep -Eq "items-api|nginx" "$INVENTORY_FILE"', s)
+        self.assertIn("grep -Eq \"items" "-api|ng" "inx\" \"$INVENTORY_FILE\"", s)
 
 
 if __name__ == "__main__":

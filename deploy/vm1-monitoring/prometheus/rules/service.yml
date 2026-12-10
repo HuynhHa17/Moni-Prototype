@@ -4,32 +4,32 @@ groups:
       - record: slo:http_requests:rate5m
         expr: |
           sum by (job, instance, host, service, role, environment, site, rack, team) (
-            rate(http_requests_total{job=~"shop-api|items-api"}[5m])
+            rate(http_requests_total{job="shop-api"}[5m])
           )
 
       - record: slo:http_requests:rate30m
         expr: |
           sum by (job, instance, host, service, role, environment, site, rack, team) (
-            rate(http_requests_total{job=~"shop-api|items-api"}[30m])
+            rate(http_requests_total{job="shop-api"}[30m])
           )
 
       - record: slo:http_requests:rate1h
         expr: |
           sum by (job, instance, host, service, role, environment, site, rack, team) (
-            rate(http_requests_total{job=~"shop-api|items-api"}[1h])
+            rate(http_requests_total{job="shop-api"}[1h])
           )
 
       - record: slo:http_requests:rate6h
         expr: |
           sum by (job, instance, host, service, role, environment, site, rack, team) (
-            rate(http_requests_total{job=~"shop-api|items-api"}[6h])
+            rate(http_requests_total{job="shop-api"}[6h])
           )
 
       - record: slo:http_error_ratio:rate5m
         expr: |
           (
             sum by (job, instance, host, service, role, environment, site, rack, team) (
-              rate(http_requests_total{job=~"shop-api|items-api", status=~"5.."}[5m])
+              rate(http_requests_total{job="shop-api", status=~"5.."}[5m])
             )
             /
             (slo:http_requests:rate5m > 0)
@@ -41,7 +41,7 @@ groups:
         expr: |
           (
             sum by (job, instance, host, service, role, environment, site, rack, team) (
-              rate(http_requests_total{job=~"shop-api|items-api", status=~"5.."}[30m])
+              rate(http_requests_total{job="shop-api", status=~"5.."}[30m])
             )
             /
             (slo:http_requests:rate30m > 0)
@@ -53,7 +53,7 @@ groups:
         expr: |
           (
             sum by (job, instance, host, service, role, environment, site, rack, team) (
-              rate(http_requests_total{job=~"shop-api|items-api", status=~"5.."}[1h])
+              rate(http_requests_total{job="shop-api", status=~"5.."}[1h])
             )
             /
             (slo:http_requests:rate1h > 0)
@@ -65,7 +65,7 @@ groups:
         expr: |
           (
             sum by (job, instance, host, service, role, environment, site, rack, team) (
-              rate(http_requests_total{job=~"shop-api|items-api", status=~"5.."}[6h])
+              rate(http_requests_total{job="shop-api", status=~"5.."}[6h])
             )
             /
             (slo:http_requests:rate6h > 0)
@@ -85,9 +85,9 @@ groups:
             (slo:http_requests:rate5m > 0.2)
           )
           and on(job, instance, host)
-          (up{job=~"shop-api|items-api"} == 1)
+          (up{job="shop-api"} == 1)
           unless on(job, instance, host)
-          (up{job=~"shop-api|items-api"} == 0)
+          (up{job="shop-api"} == 0)
         for: 2m
         labels:
           severity: critical
@@ -110,9 +110,9 @@ groups:
             (slo:http_requests:rate30m > 0.2)
           )
           and on(job, instance, host)
-          (up{job=~"shop-api|items-api"} == 1)
+          (up{job="shop-api"} == 1)
           unless on(job, instance, host)
-          (up{job=~"shop-api|items-api"} == 0)
+          (up{job="shop-api"} == 0)
         for: 15m
         labels:
           severity: warning

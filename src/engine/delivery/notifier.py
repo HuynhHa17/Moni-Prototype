@@ -37,6 +37,7 @@ from storage import store
 log = logging.getLogger("notifier")
 
 CHANNEL = "telegram"
+SEND_LOG_MAX = 1000  # rows kept in memory while the database is unreachable
 COALESCE_QUIET = 3.0   # an edit waits this long after the latest change...
 COALESCE_MAX = 5.0     # ...but never longer than this after the first one
 MAX_ATTEMPTS = 5
@@ -482,6 +483,59 @@ class Notifier:
     def __post_init__(self):
         self._lock = threading.RLock()
         self._inflight_new: dict[int, tuple[str, str]] = {}
+        self._send_log: deque = deque(maxlen=SEND_LOG_MAX)
+
+    # -- C1: notification_log ----------------------------------------------------
+
+    def _tg(self, action: str, incident_id, text: str, call):
+        """Run one Telegram call and remember its outcome for ``notification_log``."""
+        try:
+            result = call()
+        except TelegramError as exc:
+            self._note(action, incident_id, text, False, f"{type(exc).__name__}: {str(exc)[:200]}")
+            raise
+        self._note(action, incident_id, text, True, None)
+        return result
+
+    def _note(self, action, incident_id, text, ok, error) -> None:
+        channel = CHANNEL if getattr(self.telegram, "real", True) else f"{CHANNEL}-logonly"
+        with self._lock:
+            self._send_log.append((incident_id, channel, action, ok, error,
+                                   _stamp(self.clock), text_hash(text)))
+
+    def save_send_log(self, conn) -> None:
+        """Write remembered calls. A database error is only logged: it must never
+        stop a card from being sent, and the rows are kept for the next try."""
+        if conn is None:
+            return
+        with self._lock:
+            rows = list(self._send_log)
+            self._send_log.clear()
+        if not rows:
+            return
+        for done, row in enumerate(rows):
+            try:
+                store.insert_notification_log(conn, [row])
+            except Exception as exc:
+                left = rows[done:]
+                log.warning("không ghi được %d dòng notification_log, giữ lại thử sau: %s",
+                            len(left), type(exc).__name__)
+                with self._lock:
+                    self._send_log.extendleft(reversed(left))
+                return
+
+    def _save_send_log_with(self, conn_factory) -> None:
+        if conn_factory is None or not self._send_log:
+            return
+        try:
+            conn = conn_factory()
+        except Exception as exc:
+            log.warning("không mở được DB để ghi notification_log: %s", type(exc).__name__)
+            return
+        try:
+            self.save_send_log(conn)
+        finally:
+            conn.close()
 
     # -- lookups --------------------------------------------------------------
 
@@ -614,7 +668,11 @@ class Notifier:
                     self._inflight_new[incident_id] = (text, severity)
                 deferred_sends.append(("new", incident_id, text, severity, None))
                 return "deferred"
-            message_id = self.telegram.send(self.chat_id, text)
+            try:
+                message_id = self._tg("send", incident_id, text,
+                                      lambda: self.telegram.send(self.chat_id, text))
+            finally:
+                self.save_send_log(conn)
             self.sent += 1
             card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity)
             with self._lock:
@@ -631,7 +689,11 @@ class Notifier:
                 if deferred_sends is not None:
                     deferred_sends.append(("reply", incident_id, reply_text, severity, card.message_id))
                 else:
-                    self.telegram.send(self.chat_id, reply_text, reply_to=card.message_id)
+                    try:
+                        self._tg("send", incident_id, reply_text,
+                                 lambda: self.telegram.send(self.chat_id, reply_text, reply_to=card.message_id))
+                    finally:
+                        self.save_send_log(conn)
                     self.replies += 1
             card.severity = severity
             severity_changed = True
@@ -663,7 +725,8 @@ class Notifier:
         for kind, incident_id, text, severity, reply_to in sends:
             try:
                 if kind == "new":
-                    message_id = self.telegram.send(self.chat_id, text)
+                    message_id = self._tg("send", incident_id, text,
+                                          lambda: self.telegram.send(self.chat_id, text))
                     self.sent += 1
                     card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity, persisted=False)
                     with self._lock:
@@ -671,7 +734,8 @@ class Notifier:
                         self._inflight_new.pop(incident_id, None)
                     sent_cards.append((incident_id, card))
                 else:
-                    self.telegram.send(self.chat_id, text, reply_to=reply_to)
+                    self._tg("send", incident_id, text,
+                             lambda: self.telegram.send(self.chat_id, text, reply_to=reply_to))
                     self.replies += 1
             except TelegramError as exc:
                 if kind == "new":
@@ -688,13 +752,17 @@ class Notifier:
         if sent_cards:
             conn = conn_factory()
             try:
+                self.save_send_log(conn)
                 for incident_id, card in sent_cards:
                     self._persist(conn, incident_id, card)
             finally:
                 conn.close()
+        else:
+            self._save_send_log_with(conn_factory)
 
-    def _edit_now(self, card: Card, text: str) -> None:
-        self.telegram.edit(self.chat_id, card.message_id, text)
+    def _edit_now(self, card: Card, text: str, incident_id=None) -> None:
+        self._tg("edit", incident_id, text,
+                 lambda: self.telegram.edit(self.chat_id, card.message_id, text))
         self.edits += 1
         card.sent_hash = text_hash(text)
 
@@ -718,7 +786,7 @@ class Notifier:
             if text_hash(edit.text) == card.sent_hash:
                 continue
             try:
-                self._edit_now(card, edit.text)
+                self._edit_now(card, edit.text, incident_id)
                 card.persisted = False
                 done += 1
             except TelegramError as exc:
@@ -726,6 +794,7 @@ class Notifier:
                 with self._lock:
                     self.pending.setdefault(incident_id, PendingEdit(edit.text, now, now + self.quiet,
                                                                      edit.severity))
+        self._save_send_log_with(conn_factory)
         self._save_unpersisted(conn_factory)
         return done
 

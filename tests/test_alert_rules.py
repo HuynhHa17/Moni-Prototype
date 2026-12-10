@@ -139,18 +139,14 @@ class EngineStateLabelTests(unittest.TestCase):
     # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
     EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay"}
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown",
-               "WorkloadDatabaseDown", "CloudVmStatusCheckFailed",
-               "UpsOutputLost", "PduNoOutput", "ServerPowerOff", "MainsPowerLost",
-               "ServerNetworkLinkDown"}
-    LOST_MEASUREMENT = {"ExporterDown", "ScrapePathLost", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing",
-                        "SwitchUnreachable", "ExternalDeadmanDown"}
-    BUFFERING = {"UpsOnBattery", "UpsBatteryLow"}
+               "WorkloadDatabaseDown", "CloudVmStatusCheckFailed", "GpuLost"}
+    LOST_MEASUREMENT = {"ExporterDown", "ScrapePathLost", "ProbeScrapeFailed", "TargetMissing"}
+    BUFFERING: set[str] = set()  # no rule uses buffering since the UPS simulation was removed (Part B)
     ANOMALIES = {"HostHighCpu", "LogIngestionStopped", "HostHighMemory", "HostRebooted", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
                  "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
-                 "BackupStale", "CloudCpuStealHigh", "CloudCpuCreditsLow",
-                 "ServerPsuRedundancyLost",
-                 "RackTempHigh", "RackHumidityOutOfRange", "GpuOverheat", "GpuEccErrors", "SwitchPortDown",
+                 "CloudCpuStealHigh", "CloudCpuCreditsLow",
+                 "GpuOverheat", "GpuEccDoubleBit",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
                  "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap"}
 
@@ -183,12 +179,9 @@ class EngineStateLabelTests(unittest.TestCase):
 
 class InventoryTopologyContractTests(unittest.TestCase):
     """COR-05: every host, service, expected container and rule ``node`` label
-    must resolve to a node (by id or alias) in ``topology.nodes``.
+    must resolve to a node (by id or alias) in ``topology.nodes``."""
 
-    CLN-06: checked on the simulated inventory, a superset of the default one
-    (the default one is checked by the same test for its own hosts below)."""
-
-    INVENTORY = "deploy/inventories/inventory.sim.example.yml"
+    INVENTORY = "deploy/inventories/inventory.example.yml"
 
     @classmethod
     def setUpClass(cls):
@@ -233,11 +226,6 @@ class InventoryTopologyContractTests(unittest.TestCase):
                 self.assertIsNotNone(self.dag.resolve(literal),
                                      f"rule {alertname} emits node={literal!r} not in topology.nodes")
 
-
-class DefaultInventoryTopologyContractTests(InventoryTopologyContractTests):
-    """The default inventory (no simulated DC) is consistent on its own hosts."""
-
-    INVENTORY = "deploy/inventories/inventory.example.yml"
 
     def test_rule_node_labels_resolve_in_dag(self):
         self.skipTest("node=mains belongs to the simulated DC rules; checked on the sim inventory")

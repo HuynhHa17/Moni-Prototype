@@ -150,11 +150,11 @@ class ServiceDashboardTests(unittest.TestCase):
     def test_uid_and_host_and_role_variables(self):
         self.assertEqual(self.dashboard["uid"], "moni-service")
         host_var = self.dashboard["templating"]["list"][0]
-        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|shop-api|items-api|postgres"}, host)')
+        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|shop-api|postgres"}, host)')
         self.assertEqual(host_var["query"]["query"], host_var["definition"])
         role_var = self.dashboard["templating"]["list"][1]
         self.assertEqual(role_var["name"], "role")
-        self.assertEqual(role_var["definition"], 'label_values(up{job=~"shop-api|items-api",host="$host"}, role)')
+        self.assertEqual(role_var["definition"], 'label_values(up{job="shop-api",host="$host"}, role)')
         self.assertTrue(role_var["includeAll"])
 
     def test_collection_panels_tell_missing_target_from_not_installed(self):
@@ -239,8 +239,8 @@ class ContainerDashboardTests(unittest.TestCase):
 
 
 class AllDashboardsSuiteTests(unittest.TestCase):
-    FILES = ("overview.json", "host.json", "container.json", "service.json", "cloud.json", "dc.json")
-    EXPECTED_UIDS = {"moni-overview", "moni-vm2", "moni-container", "moni-service", "moni-cloud", "moni-dc"}
+    FILES = ("overview.json", "host.json", "container.json", "service.json", "cloud.json", "gpu.json")
+    EXPECTED_UIDS = {"moni-overview", "moni-host", "moni-container", "moni-service", "moni-cloud", "moni-gpu"}
 
     def setUp(self):
         dash_dir = ROOT / "deploy/vm1-monitoring/grafana/dashboards"
@@ -251,7 +251,7 @@ class AllDashboardsSuiteTests(unittest.TestCase):
 
     def test_six_prometheus_dashboards_have_expected_uids_and_unified_nav_links(self):
         self.assertEqual({d["uid"] for d in self.dashboards.values()}, self.EXPECTED_UIDS)
-        all_nav_uids = {"moni-overview", "moni-incidents", "moni-cloud", "moni-service", "moni-vm2", "moni-container", "moni-dc"}
+        all_nav_uids = {"moni-overview", "moni-incidents", "moni-cloud", "moni-service", "moni-host", "moni-container", "moni-gpu", "moni-logs"}
         for name, doc in self.dashboards.items():
             with self.subTest(dashboard=name):
                 urls = [link["url"] for link in doc.get("links", [])]
@@ -266,15 +266,14 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         self.assertIn('path="public",module="http_app"', panels[4]["targets"][0]["expr"])
         self.assertIn('mode="steal"', panels[13]["targets"][0]["expr"])
 
-    def test_dc_dashboard_keeps_no_data_explicit_and_covers_power_env_gpu(self):
-        dc = self.dashboards["dc.json"]
-        panels = {p["id"]: p for p in dc["panels"]}
-        for pid in (1, 2, 4, 5, 6, 7):
+    def test_gpu_dashboard_uses_dcgm_metrics_and_lists_gpu_alerts(self):
+        gpu = self.dashboards["gpu.json"]
+        panels = {p["id"]: p for p in gpu["panels"]}
+        for pid, metric in ((1, "DCGM_FI_DEV_GPU_TEMP"), (5, "DCGM_FI_DEV_ECC_DBE_VOL_TOTAL"), (6, "DCGM_FI_DEV_XID_ERRORS")):
             expr = panels[pid]["targets"][0]["expr"]
-            self.assertIn("vector(-1)", expr, f"dc.json panel {pid} must distinguish missing telemetry")
-        self.assertIn("ups_battery_runtime_seconds", panels[9]["targets"][0]["expr"])
-        self.assertIn("rack_temperature_celsius", panels[10]["targets"][0]["expr"])
-        self.assertIn("redfish_gpu_temperature_celsius", panels[12]["targets"][0]["expr"])
+            self.assertIn(metric, expr)
+            self.assertIn('job="gpu"', expr)
+        self.assertIn('alertname=~"Gpu.*"', panels[21]["targets"][0]["expr"])
 
     def test_all_dashboards_respect_grid_legend_and_null_rules(self):
         for name, doc in self.dashboards.items():
@@ -296,7 +295,7 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         overview_panels = {p["id"]: p for p in self.dashboards["overview.json"]["panels"]}
         self.assertEqual(overview_panels[7]["targets"][0]["expr"], 'ALERTS{alertstate="firing",alertname!="Watchdog"}')
         matrix_json = json.dumps(overview_panels[8])
-        self.assertIn("/d/moni-vm2/?var-host=", matrix_json)
+        self.assertIn("/d/moni-host/?var-host=", matrix_json)
         self.assertIn("/d/moni-service/?var-host=", matrix_json)
         self.assertIn("${__url_time_range}", matrix_json)
         # DSH-01 Hybrid row on Overview: VPN, On-Prem DB, catalog-api, order-api, payment-mock
@@ -328,13 +327,14 @@ def sql_targets(dashboard):
             if "rawSql" in target:
                 yield panel["title"], target["rawSql"]
     for variable in dashboard["templating"]["list"]:
-        yield f"variable {variable['name']}", variable["query"]
+        if variable.get("type") == "query":
+            yield f"variable {variable['name']}", variable["query"]
 
 
-def expand_macros(sql, incident="900001"):
-    """What Grafana sends to PostgreSQL for a 7-day range and a chosen incident."""
+def expand_macros(sql, incident="900001", loai="real"):
+    """What Grafana sends to PostgreSQL for a 7-day range, a chosen incident and type filter."""
     sql = re.sub(r"\$__timeFilter\(([^)]+)\)", r"\1 BETWEEN now() - interval '7 days' AND now()", sql)
-    return sql.replace("${incident}", incident)
+    return sql.replace("${incident}", incident).replace("${loai}", loai)
 
 
 class IncidentsDashboardTests(unittest.TestCase):
@@ -354,7 +354,8 @@ class IncidentsDashboardTests(unittest.TestCase):
                 for target in panel["targets"]:
                     self.assertEqual(target["datasource"]["uid"], "postgres-history")
                     self.assertTrue(target["rawQuery"])
-        self.assertEqual(self.dashboard["templating"]["list"][0]["datasource"]["uid"], "postgres-history")
+        variables = {v["name"]: v for v in self.dashboard["templating"]["list"]}
+        self.assertEqual(variables["incident"]["datasource"]["uid"], "postgres-history")
         urls = [link["url"] for link in self.dashboard["links"]]
         self.assertTrue(any("/d/moni-overview/" in u for u in urls))
         overview = json.loads((ROOT / "deploy/vm1-monitoring/grafana/dashboards/overview.json").read_text(encoding="utf-8"))
@@ -413,6 +414,22 @@ class IncidentsDashboardTests(unittest.TestCase):
         self.assertEqual(sql.count("'—') AS"), 4, "IMPACTED/DEGRADED/AT_RISK/UNKNOWN show — when empty")
         self.assertNotIn("ELSE '' END AS", sql, "no blank strings that look like missing data")
 
+    def test_test_incident_filter_applies_to_every_query(self):
+        """E1: "Loại sự cố" (Thật/Thử nghiệm/Tất cả) filters every query through incidents_labeled."""
+        variables = {v["name"]: v for v in self.dashboard["templating"]["list"]}
+        self.assertEqual(variables["loai"]["current"]["value"], "real")
+        self.assertEqual([o["value"] for o in variables["loai"]["options"]], ["real", "test", "all"])
+        queries = [variables["incident"]["query"]] + [
+            t["rawSql"] for p in self.dashboard["panels"] if p["type"] != "row" for t in p["targets"]]
+        for sql in queries:
+            with self.subTest(sql=sql[:60]):
+                # Per-incident panels follow ${incident}, whose list is already filtered.
+                self.assertTrue("${loai}" in sql or "${incident}" in sql)
+                self.assertNotRegex(sql, r"FROM incidents\b(?!_labeled)")
+        self.assertIn('AS "Lần thử"', self.panels[10]["targets"][0]["rawSql"])
+        sql = " ".join(t["rawSql"] for t in self.panels[15]["targets"])
+        self.assertIn("notification_log", sql)
+
     def test_seed_follows_foreign_key_order_and_covers_every_case(self):
         seed = SEED.read_text(encoding="utf-8")
         order = [seed.index(f"INSERT INTO {table} ")
@@ -450,7 +467,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         cls.run_sql(SCHEMA_PG.read_text(encoding="utf-8"))
         cls.run_sql(SEED.read_text(encoding="utf-8"))
         cls.run_sql(SEED.read_text(encoding="utf-8"))  # loading twice is harmless
-        # SEC-02: provision least-privilege grafana_ro (VM1) and app_rw/exporter/backup (VM2)
+        # SEC-02: provision least-privilege grafana_ro (VM1) and shop_app/exporter (VM2)
         # on the real PostgreSQL 16 test database, and execute dashboard queries as grafana_ro.
         from urllib.parse import urlparse, urlunparse
         parsed = urlparse(cls.dsn)
@@ -465,7 +482,6 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
                 "db_name": db_name,
                 "shop_pw": "ci_shop_pw",
                 "exp_pw": "ci_exp_pw",
-                "bk_pw": "ci_bk_pw",
             },
         )
         cls.run_sql(
@@ -476,7 +492,6 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         host_port = f"{parsed.hostname or 'localhost'}:{parsed.port or 5432}"
         cls.ro_dsn = urlunparse((parsed.scheme, f"grafana_ro:ci_gf_ro_pw@{host_port}", parsed.path, "", "", ""))
         cls.shop_dsn = urlunparse((parsed.scheme, f"shop_app:ci_shop_pw@{host_port}", parsed.path, "", "", ""))
-        cls.backup_dsn = urlunparse((parsed.scheme, f"backup:ci_bk_pw@{host_port}", parsed.path, "", "", ""))
         cls.dashboard = json.loads(INCIDENTS.read_text(encoding="utf-8"))
 
     @classmethod
@@ -512,7 +527,8 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
     def test_every_query_runs(self):
         for title, sql in sql_targets(self.dashboard):
             with self.subTest(panel=title):
-                self.run_sql(expand_macros(sql), dsn=self.ro_dsn)
+                for loai in ("real", "test", "all"):
+                    self.run_sql(expand_macros(sql, loai=loai), dsn=self.ro_dsn)
                 self.run_sql(expand_macros(sql, incident=""), dsn=self.ro_dsn)  # no incident chosen yet
 
     def test_sec02_least_privilege_roles_forbid_copy_program_and_writes(self):
@@ -535,12 +551,6 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             self.run_sql("CREATE TABLE public.shop_app_probe (id int);", search_path=False, dsn=self.shop_dsn)
         self.assertIn("permission denied", str(create_err.exception).lower())
 
-        # backup can SELECT all public tables, but cannot DELETE or COPY PROGRAM
-        cnt = self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.backup_dsn)
-        self.assertGreaterEqual(int(cnt[0][0]), 1)
-        with self.assertRaises(AssertionError):
-            self.run_sql("DELETE FROM public.orders;", search_path=False, dsn=self.backup_dsn)
-
         # grafana_ro can SELECT incidents, but cannot mutate or run COPY PROGRAM
         with self.assertRaises(AssertionError):
             self.run_sql("DELETE FROM incidents;", dsn=self.ro_dsn)
@@ -558,7 +568,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             cls.run_sql(SCHEMA_PG.read_text(encoding="utf-8"))
             cls.run_sql("INSERT INTO dag_snapshots VALUES ('real', '{}', now());"
                         " INSERT INTO incidents (root_cause, dag_version, t0, created_at, updated_at)"
-                        " VALUES ('moni-nginx', 'real', now(), now(), now());")
+                        " VALUES ('moni-proxy', 'real', now(), now(), now());")
             seed = SEED.read_text(encoding="utf-8")
             with self.assertRaises(AssertionError) as refused:
                 cls.run_sql(seed)
@@ -569,7 +579,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             self.assertEqual(cls.run_sql("SELECT count(*) FROM incidents"), [["8"]])
 
             cls.run_sql((SEED.parent / "unseed_incidents.sql").read_text(encoding="utf-8"))
-            self.assertEqual(cls.run_sql("SELECT id, root_cause FROM incidents"), [["1", "moni-nginx"]])
+            self.assertEqual(cls.run_sql("SELECT id, root_cause FROM incidents"), [["1", "moni-proxy"]])
             self.assertEqual(cls.run_sql("SELECT count(*) FROM episodes"), [["0"]])
             self.assertEqual(cls.run_sql("SELECT dag_version FROM dag_snapshots"), [["real"]])
         finally:
@@ -587,7 +597,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         rows = {row[0]: row for row in self.query("Sự cố (đang mở và trong khoảng thời gian)")}
         self.assertEqual(list(rows)[:4], ["900006", "900003", "900002", "900001"], "open first, newest first")
         impacted, degraded, at_risk, unknown = 6, 7, 8, 9
-        self.assertEqual(rows["900001"][impacted], "items-api")
+        self.assertEqual(rows["900001"][impacted], "inventory-api")
         self.assertEqual(rows["900002"][degraded], "dc01-srv01")
         self.assertEqual(rows["900003"][at_risk], "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)")
         self.assertEqual(rows["900004"][unknown], "cadvisor, node-exporter")
@@ -604,9 +614,9 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
                                   ["UNKNOWN", "0", "—"]])
         episodes = self.query("Cảnh báo thành phần của sự cố #${incident}", incident="900001")
         self.assertEqual([(r[0], r[1], r[2], r[4]) for r in episodes],
-                         [("root", "ServiceHttpDown", "moni-nginx", "down"),
-                          ("symptom", "ServiceHttpDown", "items-api", "down"),
-                          ("symptom", "ServiceSloFastBurn", "items-api", "anomaly")])
+                         [("root", "ServiceHttpDown", "moni-proxy", "down"),
+                          ("symptom", "ServiceHttpDown", "inventory-api", "down"),
+                          ("symptom", "ServiceSloFastBurn", "inventory-api", "anomaly")])
         self.assertEqual(self.query("Cảnh báo thành phần của sự cố #${incident}", incident=""), [])
 
 

@@ -81,7 +81,7 @@ class StoreTest(unittest.TestCase):
         gk, alerts = alerts_of("firing.json")
         store.record_alerts(self.conn, gk, alerts)
         labels = json.loads(self.conn.execute("SELECT labels_json FROM episodes").fetchone()[0])
-        self.assertEqual(labels["service"], "moni-nginx")
+        self.assertEqual(labels["service"], "moni-proxy")
 
 
 class IncidentStoreTest(unittest.TestCase):
@@ -173,6 +173,49 @@ class IncidentStoreTest(unittest.TestCase):
             for table in ("dag_snapshots", "incidents", "incident_episodes", "notifications"):
                 self.assertIn(f"CREATE TABLE IF NOT EXISTS {table} (", text, f"{path.name}: {table}")
         self.assertIn("PRIMARY KEY (incident_id, channel)", store.SCHEMA_PG.read_text(encoding="utf-8"))
+
+
+class IncidentsLabeledViewTest(unittest.TestCase):
+    """E1: incidents_labeled marks test incidents from test_windows (Engine never writes it)."""
+
+    START = "2026-12-10T09:00:00.000Z"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = store.connect(str(pathlib.Path(self.tmp.name) / "test.db"))
+        self.version = store.save_dag_snapshot(self.conn, {"dag_version": "v1", "order": [], "nodes": []})
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def window(self, ended_at):
+        self.conn.execute("INSERT INTO test_windows (run_id, scenario, trial, started_at, ended_at)"
+                          " VALUES ('run-1', 'db-down', 1, ?, ?)", (self.START, ended_at))
+
+    def label(self, t0):
+        inc = store.open_incident(self.conn, f"node-{t0}", self.version, t0)  # one root per case
+        return self.conn.execute("SELECT is_test, test_run_id FROM incidents_labeled WHERE id = ?",
+                                 (inc,)).fetchone()
+
+    def test_inside_outside_and_edges_of_a_closed_window(self):
+        self.window("2026-12-10T09:10:00.000Z")
+        self.assertEqual(self.label("2026-12-10T09:05:00.000Z"), (1, "run-1"))
+        self.assertEqual(self.label("2026-12-10T08:59:30.000Z"), (1, "run-1"))   # start - 30 s
+        self.assertEqual(self.label("2026-12-10T08:59:29.000Z"), (0, None))
+        self.assertEqual(self.label("2026-12-10T09:25:00.000Z"), (1, "run-1"))   # end + 900 s
+        self.assertEqual(self.label("2026-12-10T09:25:01.000Z"), (0, None))
+
+    def test_open_window_counts_until_two_hours_after_start(self):
+        self.window(None)
+        self.assertEqual(self.label("2026-12-10T11:15:00.000Z"), (1, "run-1"))   # +2 h + 900 s
+        self.assertEqual(self.label("2026-12-10T11:15:01.000Z"), (0, None))
+
+    def test_postgres_view_uses_the_same_bounds(self):
+        pg = store.SCHEMA_PG.read_text(encoding="utf-8")
+        self.assertIn("CREATE VIEW incidents_labeled", pg)
+        self.assertIn("started_at - INTERVAL '30 seconds' AS lo", pg)
+        self.assertIn("COALESCE(ended_at, started_at + INTERVAL '2 hours') + INTERVAL '900 seconds' AS hi", pg)
 
 
 if __name__ == "__main__":

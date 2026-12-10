@@ -64,7 +64,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((code, body["outcomes"]), (200, ["new"]))
         text = "\n".join(logs.output)
         self.assertIn("fingerprint=ffba5f3489ed0334", text)
-        self.assertNotIn("Kiểm tra Nginx", text)  # không in nội dung annotations
+        self.assertNotIn("Kiểm tra Caddy", text)  # không in nội dung annotations
         self.assertNotIn("IP-LAB", text)  # không in instance/URL đích
 
     def test_metrics_endpoint_exposes_prometheus_counters(self):

@@ -70,5 +70,5 @@ groups:
           summary: "Host {{ $labels.host }} không phản hồi kiểm tra reachability (ICMP)"
           description: "Kiểm tra ICMP tới {{ $labels.instance }} thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả từ Blackbox (up = 1). Host có thể đã tắt, mất mạng hoặc bị tường lửa chặn ICMP; chưa kết luận chỉ từ node_exporter."
           action: "Kiểm tra trạng thái nguồn máy chủ {{ $labels.host }}, đường mạng từ VM1 tới {{ $labels.instance }} và quy tắc tường lửa ICMP."
-          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#hostdown"

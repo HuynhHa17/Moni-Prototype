@@ -1,26 +1,35 @@
 name: moni-workload
 
-# INF-01: VM2 On-Prem Data Tier + Simulated Data Center (profile: sim).
+# INF-01: VM2 On-Prem Data Tier + one simulated GPU (gpu-sim, Part B).
 # Compute services (catalog-api, order-api, payment-mock) run on AWS EC2 t4g.micro and connect
 # to PostgreSQL 16 over Tailscale on ${WORKLOAD_TS_IP}:5432 with scram-sha-256 & least-privilege roles.
+
+# F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
+# container; Loki keeps 14 days, so local json-file logs only need to be short.
+# Log options apply only to new containers: deploy with up -d --force-recreate.
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
 
 services:
   node-exporter:
     image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
     restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
     network_mode: host
     pid: host
     command:
       - --path.rootfs=/host
-      - --collector.textfile.directory=/textfile
       - --web.listen-address=${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:9100
     volumes:
       - /:/host:ro,rslave
-      - workload-textfile:/textfile:ro
 
   cadvisor:
     image: ghcr.io/google/cadvisor:0.55.1@sha256:e02855207ec07bb45ee41f720645945251f093f24c28f8c29cf718490f784922
     restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
     privileged: true
     devices:
       - /dev/kmsg
@@ -43,6 +52,7 @@ services:
     image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     restart: unless-stopped
     mem_limit: 256m
+    logging: *default-logging
     cpus: "0.5"
     ports:
       - "${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432:5432"
@@ -52,7 +62,6 @@ services:
       POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:?WORKLOAD_PG_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_SHOP_PASSWORD: "${WORKLOAD_PG_SHOP_PASSWORD:?WORKLOAD_PG_SHOP_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_EXPORTER_PASSWORD: "${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}"
-      WORKLOAD_PG_BACKUP_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-shop_admin} -d ${WORKLOAD_PG_DB:-shop_db}"]
@@ -61,7 +70,6 @@ services:
       retries: 5
     volumes:
       - workload-pg-data:/var/lib/postgresql/data
-      - workload-pg-backups:/backups:ro
       - ./postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
       - ./postgres/init/01-roles.sql:/etc/moni-pg-init/01-roles.sql:ro
 
@@ -69,6 +77,7 @@ services:
     image: prometheuscommunity/postgres-exporter:v0.17.1@sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17
     restart: unless-stopped
     mem_limit: 64m
+    logging: *default-logging
     cpus: "0.2"
     depends_on:
       postgres:
@@ -78,34 +87,13 @@ services:
     ports:
       - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
 
-  pg-backup:
-    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
-    restart: unless-stopped
-    mem_limit: 64m
-    cpus: "0.2"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      PGHOST: postgres
-      PGPORT: "5432"
-      POSTGRES_DB: "${WORKLOAD_PG_DB:-shop_db}"
-      POSTGRES_USER: "backup"
-      POSTGRES_PASSWORD: "${WORKLOAD_PG_BACKUP_PASSWORD:?WORKLOAD_PG_BACKUP_PASSWORD chưa đặt trong .env}"
-      BACKUP_KEEP_COUNT: "${BACKUP_KEEP_COUNT:-7}"
-      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-86400}"
-    entrypoint: ["/bin/sh", "/usr/local/bin/pg_backup.sh"]
-    volumes:
-      - ./backup/pg_backup.sh:/usr/local/bin/pg_backup.sh:ro
-      - workload-pg-backups:/backups
-      - workload-textfile:/textfile
-
   # LOG-02: ships container logs (and deadman/caddy journald on EC2) to Loki on VM1.
   # Reads docker.sock (root-equivalent on this host): accepted for the lab, like cAdvisor.
   alloy:
     image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
     restart: unless-stopped
     mem_limit: 128m
+    logging: *default-logging
     cpus: "0.25"
     command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
     environment:
@@ -119,15 +107,27 @@ services:
       - /etc/machine-id:/etc/machine-id:ro
       - alloy-data:/var/lib/alloy/data
 
-  # DC-01/DC-05: simulated Data Center defined in deploy/dc-sim/compose.yaml.
-  dc-sim:
-    extends:
-      file: ../dc-sim/compose.yaml
-      service: dc-sim
-    profiles: ["sim"]
+  # Part B: one simulated GPU with NVIDIA dcgm-exporter metric names on :9400. Rules and
+  # dashboards work unchanged on a real GPU server by swapping this for nvidia/dcgm-exporter.
+  gpu-sim:
+    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    restart: unless-stopped
+    mem_limit: 48m
+    logging: *default-logging
+    cpus: "0.1"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      GPU_SIM_HOSTNAME: "workload-vm2"
+      GPU_SIM_TZ_OFFSET_HOURS: "${GPU_SIM_TZ_OFFSET_HOURS:-7.0}"
+      GPU_FAULT_TOKEN: "${GPU_FAULT_TOKEN:-}"
+    command: ["python", "/app/gpu_sim.py"]
+    ports:
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${GPU_SIM_PORT:-9400}:9400"
+    volumes:
+      - ../../src/agents/gpu_sim.py:/app/gpu_sim.py:ro
 
 volumes:
   workload-pg-data:
-  workload-pg-backups:
-  workload-textfile:
   alloy-data:

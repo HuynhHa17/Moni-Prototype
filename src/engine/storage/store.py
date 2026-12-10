@@ -502,6 +502,16 @@ def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updat
          (incident_id, channel, str(message_id), sent_hash, updated_at or utc_now(), severity))
 
 
+def insert_notification_log(conn, rows) -> None:
+    """C1: rows of (incident_id, channel, action, ok, error, sent_at, text_hash)."""
+    pg = _is_pg_conn(conn)
+    for incident_id, channel, action, ok, error, sent_at, digest in rows:
+        _run(conn,
+             "INSERT INTO notification_log (incident_id, channel, action, ok, error, sent_at, text_hash)"
+             " VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (incident_id, channel, action, bool(ok) if pg else int(bool(ok)), error, sent_at, digest))
+
+
 def set_pending_notification(conn, incident_id, channel, severity, pending_text, pending_first,
                              pending_due, pending_severity, updated_at=None) -> None:
     _run(conn,

@@ -68,18 +68,16 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 Moni-Prototype/
 ├── deploy/                      # Cấu hình hạ tầng & script vận hành, chia theo từng máy
 │   ├── vm1-monitoring/          # [Miền 1 — VM1] compose.yaml, prometheus/, alertmanager/, grafana/, blackbox/, loki/
-│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, postgres/, backup/, chaos/ (cpu-load, disktest, mem-load)
+│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, postgres/, chaos/ (cpu-load, disktest, mem-load), gpu-sim
 │   ├── ec2-cloud/               # [Miền 3 — EC2] compose.yaml, Caddyfile, cloudwatch-exporter.yml, deadman.service
-│   ├── dc-sim/                  # [Mô phỏng] compose.yaml (--profile sim), snmp/snmp.yml, state/
-│   └── inventories/             # deploy/inventories/inventory.example.yml, deploy/inventories/inventory.sim.example.yml
+│   └── inventories/             # deploy/inventories/inventory.example.yml
 ├── src/                         # Toàn bộ mã nguồn Python, tách biệt theo từng thành phần
 │   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
-│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py & tests/
-│   ├── dcsim/                   # Bộ mô phỏng DC (SNMP/Redfish, simctl) + redfish_exporter.py & tests/ (MÔ PHỎNG)
-│   └── tools/                   # Công cụ CLI: render_targets.py, extract_baseline.py, eval_benchmark.py, backup_restore_bench.py
+│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py, gpu_sim.py (giả lập dcgm-exporter) & tests/
+│   └── tools/                   # Công cụ CLI: render_targets.py, extract_baseline.py, eval_benchmark.py
 ├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark, hygiene)
-├── docs/                        # Runbook xử lý cảnh báo (alerts.md) và tài nguyên hình ảnh (assets/)
-├── evidence/                    # Thư mục lưu CSV thực nghiệm (baseline.md, eval_live.csv, restore_rto.csv) & ảnh thẻ Telegram
+├── docs/                        # Runbook cảnh báo (alerts.md), kế hoạch benchmark (benchmark.md), ảnh (assets/)
+├── evidence/                    # Thư mục lưu CSV thực nghiệm (baseline.md, eval_live.csv) & ảnh thẻ Telegram
 ├── bootstrap.sh                 # Công cụ kiểm tra preflight (CHANGE_ME, bind IP, secret) & dựng idempotent theo máy
 ├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 17 kịch bản lỗi
 └── README.md
@@ -105,7 +103,6 @@ cp deploy/inventories/inventory.example.yml inventory.yml
 python3 src/tools/render_targets.py --inventory-file inventory.yml
 ```
 
-*(Vẫn tương thích ngược với chế độ `.env`: `python3 src/tools/render_targets.py --env-file .env`.)*
 
 ### 2. Khởi chạy stack `VM2` (Workload) và `VM1` (Monitoring)
 
@@ -116,6 +113,8 @@ docker compose --env-file .env -f deploy/vm2-workload/compose.yaml up -d
 # Trên VM1 (Monitoring)
 docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d
 ```
+
+Mỗi container giữ tối đa 3 file log × 10MB (khối `x-logging` trong từng file compose). Máy đã chạy bản cũ phải thêm `--force-recreate` vào lệnh `up -d` một lần, vì giới hạn log chỉ áp dụng cho container tạo mới.
 
 ### 3. Kiểm tra sức khỏe & truy vấn lịch sử sự cố
 
@@ -178,7 +177,6 @@ sudo bash deploy/vm2-workload/chaos/disktest.sh clean
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s src/engine/tests -v
 python3 -m unittest discover -s src/agents/tests -v
-python3 -m unittest discover -s src/dcsim/tests -v
 
 # Kiểm thử cú pháp và kịch bản PromQL bằng promtool
 docker run --rm --entrypoint sh \

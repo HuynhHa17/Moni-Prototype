@@ -6,19 +6,19 @@ tests:
   - name: ContainerDown stays one alert while its condition toggles every 30 s for 5 minutes
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x44'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '1x8 0 0 1 1 0 0 1 1 0 0 1 1 0 0 1 1 0 0 1 1 1x16'
-      # nginx is back from 7m: a fresh observation every scrape.
-      - series: 'container_last_seen{job="cadvisor",host="alpha",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      # postgres is back from 7m: a fresh observation every scrape.
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="postgres",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '_x28 420+15x16'
     promql_expr_test:
       # activeAt never moves: the same alert, never resolved in between.
       - expr: 'ALERTS_FOR_STATE{alertname="ContainerDown"}'
         eval_time: 2m
         exp_samples:
-          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down",type="service"}'
+          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres",severity="warning",moni_state="down",type="service"}'
             value: 0
       - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'
         eval_time: 2m30s
@@ -68,18 +68,18 @@ tests:
       - expr: 'ALERTS_FOR_STATE{alertname="ContainerDown"}'
         eval_time: 6m45s
         exp_samples:
-          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx",severity="warning",moni_state="down",type="service"}'
+          - labels: 'ALERTS_FOR_STATE{alertname="ContainerDown",host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres",severity="warning",moni_state="down",type="service"}'
             value: 0
 
   - name: ContainerDown resolves keep_firing_for after the condition ends
     interval: 15s
     input_series:
-      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      - series: 'moni:container_expected{host="alpha",environment="lab",site="test",rack="rack-1",team="app",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '1x24'
       - series: 'up{job="cadvisor",host="alpha"}'
         values: '1x24'
-      # nginx is back from 3m; the condition is false from the 3m evaluation on.
-      - series: 'container_last_seen{job="cadvisor",host="alpha",name="nginx",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="nginx"}'
+      # postgres is back from 3m; the condition is false from the 3m evaluation on.
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="postgres",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
         values: '_x12 180+15x12'
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="ContainerDown",alertstate="firing"})'

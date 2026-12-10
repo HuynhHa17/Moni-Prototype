@@ -46,7 +46,7 @@
     {
       "title": "05 · Máy chủ",
       "type": "link",
-      "url": "/d/moni-vm2/?var-host=${host}&${__url_time_range}",
+      "url": "/d/moni-host/?var-host=${host}&${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
@@ -58,9 +58,16 @@
       "includeVars": false
     },
     {
-      "title": "07 · DC (Mô phỏng)",
+      "title": "07 · GPU",
       "type": "link",
-      "url": "/d/moni-dc/?${__url_time_range}",
+      "url": "/d/moni-gpu/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "08 · Log",
+      "type": "link",
+      "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     }
@@ -289,7 +296,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(slo:http_requests:rate5m{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1))",
+          "expr": "sum(slo:http_requests:rate5m{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=\"shop-api\",host=\"$host\"} == 1))",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -366,7 +373,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1))",
+          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=\"shop-api\",host=\"$host\"} == 1))",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -443,7 +450,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "clamp_min(100 * (1 - (max(slo:http_error_ratio:rate1h{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1)) / 0.001)), 0)",
+          "expr": "clamp_min(100 * (1 - (max(slo:http_error_ratio:rate1h{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=\"shop-api\",host=\"$host\"} == 1)) / 0.001)), 0)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -520,7 +527,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"shop-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -635,7 +642,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{host=\"$host\",alertname=~\"ServiceHttpDown|ServiceSloFastBurn|ServiceSloSlowBurn|ScrapePathLost|ProbeScrapeFailed|WorkloadDatabaseDown|BackupStale|HttpTrafficAnomaly|HttpLatencyAnomaly\"}",
+          "expr": "ALERTS{host=\"$host\",alertname=~\"ServiceHttpDown|ServiceSloFastBurn|ServiceSloSlowBurn|ScrapePathLost|ProbeScrapeFailed|WorkloadDatabaseDown|HttpTrafficAnomaly|HttpLatencyAnomaly\"}",
           "format": "table",
           "instant": true,
           "range": false
@@ -848,21 +855,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(http_requests_total{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\",status=~\"2..\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "sum(rate(http_requests_total{job=\"shop-api\",host=\"$host\",role=~\"$role\",status=~\"2..\"}[$__rate_interval])) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "2xx",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "sum(rate(http_requests_total{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\",status=~\"4..\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "sum(rate(http_requests_total{job=\"shop-api\",host=\"$host\",role=~\"$role\",status=~\"4..\"}[$__rate_interval])) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "4xx",
           "instant": false,
           "range": true
         },
         {
           "refId": "C",
-          "expr": "sum(rate(http_requests_total{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\",status=~\"5..\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "sum(rate(http_requests_total{job=\"shop-api\",host=\"$host\",role=~\"$role\",status=~\"5..\"}[$__rate_interval])) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "5xx",
           "instant": false,
           "range": true
@@ -930,14 +937,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1))",
+          "expr": "100 * max(slo:http_error_ratio:rate5m{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=\"shop-api\",host=\"$host\"} == 1))",
           "legendFormat": "Cửa sổ 5m",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "100 * max(slo:http_error_ratio:rate1h{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1))",
+          "expr": "100 * max(slo:http_error_ratio:rate1h{host=\"$host\",role=~\"$role\"} and on(job, instance, host) (up{job=\"shop-api\",host=\"$host\"} == 1))",
           "legendFormat": "Cửa sổ 1h",
           "instant": false,
           "range": true
@@ -985,21 +992,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"shop-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "p50",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"shop-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "p95",
           "instant": false,
           "range": true
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}) == 1)",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"shop-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=\"shop-api\",host=\"$host\",role=~\"$role\"}) == 1)",
           "legendFormat": "p99",
           "instant": false,
           "range": true
@@ -1060,7 +1067,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (upstream, code) (rate(app_upstream_requests_total{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}[$__rate_interval])) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\"}) == 1)",
+          "expr": "sum by (upstream, code) (rate(app_upstream_requests_total{job=\"shop-api\",host=\"$host\",role=~\"$role\"}[$__rate_interval])) and on() (max(up{job=\"shop-api\",host=\"$host\"}) == 1)",
           "legendFormat": "order → {{upstream}} ({{code}})",
           "instant": false,
           "range": true
@@ -1108,7 +1115,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, upstream) (rate(app_upstream_duration_seconds_bucket{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=~\"shop-api|items-api\",host=\"$host\"}) == 1)",
+          "expr": "histogram_quantile(0.95, sum by (le, upstream) (rate(app_upstream_duration_seconds_bucket{job=\"shop-api\",host=\"$host\",role=~\"$role\"}[5m]))) and on() (max(up{job=\"shop-api\",host=\"$host\"}) == 1)",
           "legendFormat": "order → {{upstream}} (p95)",
           "instant": false,
           "range": true
@@ -1422,7 +1429,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(app_fault_active{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"} and on(job, instance) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1)) or on() vector(-1)",
+          "expr": "max(app_fault_active{job=\"shop-api\",host=\"$host\",role=~\"$role\"} and on(job, instance) (up{job=\"shop-api\",host=\"$host\"} == 1)) or on() vector(-1)",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -1472,7 +1479,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (version, backend, role) (app_build_info{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"} and on(job, instance) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1))",
+          "expr": "max by (version, backend, role) (app_build_info{job=\"shop-api\",host=\"$host\",role=~\"$role\"} and on(job, instance) (up{job=\"shop-api\",host=\"$host\"} == 1))",
           "legendFormat": "v{{version}} · {{role}} ({{backend}})",
           "instant": true,
           "range": false
@@ -1522,7 +1529,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (role, type) (app_fault_active{job=~\"shop-api|items-api\",host=\"$host\",role=~\"$role\"} and on(job, instance) (up{job=~\"shop-api|items-api\",host=\"$host\"} == 1))",
+          "expr": "max by (role, type) (app_fault_active{job=\"shop-api\",host=\"$host\",role=~\"$role\"} and on(job, instance) (up{job=\"shop-api\",host=\"$host\"} == 1))",
           "legendFormat": "{{role}} · {{type}}",
           "instant": false,
           "range": true
@@ -1540,9 +1547,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(up{job=~\"http|shop-api|items-api|postgres\"}, host)",
+        "definition": "label_values(up{job=~\"http|shop-api|postgres\"}, host)",
         "query": {
-          "query": "label_values(up{job=~\"http|shop-api|items-api|postgres\"}, host)",
+          "query": "label_values(up{job=~\"http|shop-api|postgres\"}, host)",
           "refId": "HostVariable"
         },
         "refresh": 1,
@@ -1559,9 +1566,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(up{job=~\"shop-api|items-api\",host=\"$host\"}, role)",
+        "definition": "label_values(up{job=\"shop-api\",host=\"$host\"}, role)",
         "query": {
-          "query": "label_values(up{job=~\"shop-api|items-api\",host=\"$host\"}, role)",
+          "query": "label_values(up{job=\"shop-api\",host=\"$host\"}, role)",
           "refId": "RoleVariable"
         },
         "refresh": 1,

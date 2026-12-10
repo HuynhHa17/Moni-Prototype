@@ -3,7 +3,7 @@ groups:
     rules:
       - alert: ExporterDown
         expr: |
-          (up{job=~"node|ec2-node-public|cadvisor|shop-api|items-api|blackbox-exporter"} == 0)
+          (up{job=~"node|cadvisor|shop-api|blackbox-exporter|cloud-api"} == 0)
           unless on(host, service)
           (
             max by (host, service) (
@@ -18,23 +18,23 @@ groups:
           severity: warning
           moni_state: unknown
           type: collection
-          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if or (eq $labels.job "shop-api") (eq $labels.job "items-api") }}{{ $labels.service }}{{ end }}'
+          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if eq $labels.job "shop-api" }}{{ $labels.service }}{{ end }}'
         annotations:
           summary: "Prometheus không thu thập được {{ $labels.job }} tại {{ $labels.instance }}"
           description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
           action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
-          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#exporterdown"
 
       - alert: ScrapePathLost
         expr: |
           (
-            (up{job=~"shop-api|items-api"} == 0)
+            (up{job="shop-api"} == 0)
             or
             (
-              moni:target_expected{job=~"shop-api|items-api"}
+              moni:target_expected{job="shop-api"}
               unless on(job, host, service)
-              (up{job=~"shop-api|items-api"} == 1)
+              (up{job="shop-api"} == 1)
             )
           )
           and on(host, service)
@@ -71,7 +71,7 @@ groups:
           summary: "Không lấy được kết quả kiểm tra {{ $labels.job }} {{ $labels.instance }} trên {{ $labels.host }}"
           description: "Prometheus không scrape được Blackbox cho probe {{ $labels.job }} này liên tục ít nhất 1 phút. Trạng thái reachability/dịch vụ là chưa xác định; ServiceHttpDown và HostDown không đánh giá khi mất probe."
           action: "Kiểm tra container blackbox trên VM1 và log của nó; nếu ExporterDown của blackbox-exporter cũng firing thì xử lý Blackbox trước."
-          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#probescrapefailed"
 
       - alert: TargetMissing
@@ -85,7 +85,7 @@ groups:
           summary: "Target {{ $labels.job }} ({{ $labels.target_id }}) của {{ $labels.host }} không còn trong Prometheus"
           description: "Inventory kỳ vọng có target này nhưng Prometheus không còn series up (mất khỏi service discovery hoặc bị relabel loại). Không có dữ liệu để đánh giá; các cảnh báo khác của target có thể đã hết firing vì thiếu dữ liệu."
           action: "Chạy lại src/tools/render_targets.py, kiểm tra .runtime/prometheus/targets và trang Targets của Prometheus; ExporterDown không thay được cảnh báo này."
-          dashboard: "/d/moni-vm2/?var-host={{ $labels.host }}"
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#targetmissing"
 
   - name: monitoring_self_health
@@ -101,7 +101,7 @@ groups:
           summary: "Prometheus tải lại cấu hình thất bại trên {{ $labels.instance }}"
           description: "prometheus_config_last_reload_successful = 0 liên tục ít nhất 1 phút. Cấu hình hoặc file rule mới có lỗi cú pháp và chưa được áp dụng."
           action: "Chạy promtool check config và promtool check rules, xem log container prometheus trên VM1 để sửa lỗi cú pháp."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheusconfigreloadfailed"
 
       - alert: PrometheusRuleEvaluationFailures
@@ -115,7 +115,7 @@ groups:
           summary: "Prometheus gặp lỗi khi đánh giá rule trên {{ $labels.instance }}"
           description: "Có {{ $value | printf \"%.0f\" }} lượt đánh giá rule thất bại trong 5 phút gần nhất. Một số cảnh báo hoặc recording rule có thể không được cập nhật."
           action: "Kiểm tra trang Rules của Prometheus và log container prometheus để xác định biểu thức PromQL bị lỗi (như many-to-many)."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheusruleevaluationfailures"
 
       - alert: AlertmanagerNotificationFailed
@@ -129,7 +129,7 @@ groups:
           summary: "Alertmanager gửi thông báo thất bại tới {{ $labels.integration }}"
           description: "Có {{ $value | printf \"%.0f\" }} lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh {{ $labels.integration }}. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
           action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
       - alert: PrometheusTSDBNearCap
@@ -143,7 +143,7 @@ groups:
           summary: "Dung lượng TSDB của Prometheus đã vượt 85% trần 5GB"
           description: "TSDB đang chiếm {{ $value | humanizePercentage }} giới hạn 5GB (--storage.tsdb.retention.size). Prometheus có thể phải cắt bớt dữ liệu sớm hơn 60 ngày."
           action: "Kiểm tra số lượng series (TSDB Status), các label có cardinality cao hoặc tăng dung lượng trần nếu đĩa VM1 còn đủ."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheustsdbnearcap"
 
   - name: engine_self_health
@@ -157,7 +157,7 @@ groups:
           summary: "Watchdog: nhịp tim của chuỗi Prometheus → Alertmanager → Engine và deadman"
           description: "Cảnh báo này luôn firing có chủ đích. Alertmanager gửi nó mỗi phút tới deadman trên EC2 (nếu đặt DEADMAN_URL) và tới Engine; Engine cập nhật engine_last_processed_timestamp_seconds. Mất nhịp này mới là sự cố."
           action: "Không cần xử lý khi nhận được. Nếu deadman báo \"Lõi giám sát im lặng\", kiểm tra VM1, Prometheus, Alertmanager và route Watchdog trong alertmanager.yml."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#watchdog"
 
       - alert: EngineDown
@@ -170,7 +170,7 @@ groups:
           summary: "Correlation Engine (webhook) không được Prometheus thu thập"
           description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
           action: "Trên VM1 chạy docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginedown"
 
       - alert: EngineLagging
@@ -183,14 +183,14 @@ groups:
           summary: "Correlation Engine còn sống nhưng không xử lý Watchdog quá 5 phút"
           description: "Tiến trình webhook vẫn trả /metrics nhưng đã {{ $value | printf \"%.0f\" }} giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
           action: "Xem logs webhook trên VM1; kiểm tra route Watchdog thứ hai (receiver engine) trong alertmanager.yml và AlertmanagerNotificationFailed. Nếu Engine treo, khởi động lại webhook."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginelagging"
 
       - alert: EngineFailOpenRelay
         expr: |
           max without (alertstate) (
             label_replace(
-              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*|ExternalDeadmanDown"},
+              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*"},
               "relayed_alert", "$1", "alertname", "(.*)"
             )
           )
@@ -200,22 +200,8 @@ groups:
           summary: "[FAIL-OPEN] {{ $labels.relayed_alert }} ({{ $labels.host }})"
           description: "Engine không hoạt động hoặc mất kết nối PostgreSQL nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine sẵn sàng trở lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
           action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginefailopenrelay"
-
-      - alert: ExternalDeadmanDown
-        expr: up{job="deadman"} == 0
-        for: 2m
-        labels:
-          severity: critical
-          moni_state: unknown
-          type: collection
-        annotations:
-          summary: "Không liên lạc được trạm canh ngoài miền lỗi deadman trên EC2 ({{ $labels.instance }})"
-          description: "Prometheus trên VM1 không scrape được /healthz của tiến trình deadman ngoài miền lỗi liên tục 2 phút. Kênh báo động dự phòng khi VM1 sập hiện đang mất tác dụng."
-          action: "Kiểm tra dịch vụ moni-deadman và Caddy/Tailscale trên máy EC2; xác nhận VM1 vẫn còn định tuyến ra Internet/Tailscale."
-          dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
-          runbook: "docs/alerts.md#externaldeadmandown"
 
       # LOG-05: Loki received no log line from any host for 10 minutes (Loki down,
       # scrape lost, or every Alloy stopped pushing). "or vector(0)" also fires when

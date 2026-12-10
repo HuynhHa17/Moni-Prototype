@@ -34,7 +34,7 @@ tests:
               summary: "CPU trên alpha vượt 85%"
               description: "CPU dùng 95% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
               action: "Trên alpha chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#hosthighcpu"
 
   # Hysteresis: 95 % (6 min) -> 80 % (6 min) -> 70 %. A single 85 % threshold
@@ -82,7 +82,7 @@ tests:
               summary: "CPU trên alpha vượt 85%"
               description: "CPU dùng 80% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
               action: "Trên alpha chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#hosthighcpu"
 
   - name: Hovering between 75 and 85 percent never turns the alert on
@@ -191,7 +191,7 @@ tests:
               summary: "Filesystem /mnt/moni-disktest trên alpha dùng trên 90%"
               description: "/mnt/moni-disktest (/dev/loop0, ext4) đã dùng 95% theo dung lượng ứng dụng còn ghi được, liên tục ít nhất 2 phút. Chỉ ứng dụng ghi vào mount này mới có thể bị ảnh hưởng."
               action: "Trên alpha chạy df -h /mnt/moni-disktest và du -xh --max-depth=1 /mnt/moni-disktest | sort -h | tail để tìm thư mục lớn; xác nhận mount đúng trước khi xóa dữ liệu."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#filesystemalmostfull"
 
   - name: Filesystem below threshold does not fire
@@ -269,7 +269,7 @@ tests:
               summary: "RAM trên alpha vượt 90%"
               description: "RAM khả dụng còn dưới 10% (đã dùng 95%) liên tục ít nhất 3 phút. Host có nguy cơ kích hoạt OOM killer nếu bộ nhớ tiếp tục tăng."
               action: "Trên alpha chạy free -h và ps -eo pid,comm,%mem --sort=-%mem | head hoặc docker stats --no-stream để xác định tiến trình/container chiếm RAM."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#hosthighmemory"
 
   - name: High inode usage fires FilesystemInodesAlmostFull
@@ -302,7 +302,7 @@ tests:
               summary: "Inode trên /mnt/moni-disktest (alpha) dùng trên 90%"
               description: "/mnt/moni-disktest (/dev/loop0, ext4) đã dùng 96% số inode liên tục ít nhất 2 phút. Ứng dụng có thể báo hết đĩa dù dung lượng byte vẫn còn trống."
               action: "Trên alpha chạy df -i /mnt/moni-disktest và tìm thư mục chứa nhiều file nhỏ bất thường để dọn dẹp an toàn."
-              dashboard: "/d/moni-vm2/?var-host=alpha"
+              dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#filesysteminodesalmostfull"
 
   - name: Sustained container working set above its finite limit fires ContainerHighMemory
@@ -477,7 +477,7 @@ tests:
               summary: "gamma vừa khởi động lại"
               description: "Thời điểm khởi động của máy đã thay đổi trong 15 phút gần nhất: máy đã reboot. Chỉ ghi nhận, không phải bằng chứng dịch vụ đang lỗi."
               action: "Nếu không có lịch bảo trì, trên gamma chạy journalctl -b -1 -p err và last -x reboot | head để tìm nguyên nhân (kernel panic, mất điện, OOM)."
-              dashboard: "/d/moni-vm2/?var-host=gamma"
+              dashboard: "/d/moni-host/?var-host=gamma"
               runbook: "docs/alerts.md#hostrebooted"
       - eval_time: 30m
         alertname: HostRebooted

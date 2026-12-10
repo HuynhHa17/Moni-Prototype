@@ -11,16 +11,18 @@ defaults:
 
 hosts:
   # On-Prem Data Tier VM2: PostgreSQL 16 (published strictly on Tailscale IP :5432),
-  # pg-backup, node-exporter, cAdvisor, and postgres-exporter (INF-01).
+  # node-exporter, cAdvisor, postgres-exporter (INF-01) and gpu-sim, one simulated GPU
+  # exposing dcgm-exporter metric names on :9400 (Part B).
   - host: workload-vm2
     address: CHANGE_ME
     site: onprem-lab
     rack: rack-01
     team: data
-    profiles: [node, cadvisor, postgres, icmp]
+    profiles: [node, cadvisor, postgres, icmp, gpu]
     node_port: 9100
     cadvisor_port: 8081
     postgres_exporter_port: 9187
+    gpu_port: 9400
     expected_containers:
       - project: moni-workload
         service: node-exporter
@@ -31,7 +33,7 @@ hosts:
       - project: moni-workload
         service: postgres-exporter
       - project: moni-workload
-        service: pg-backup
+        service: gpu-sim
 
   # Hybrid Shoe Shop Cloud Compute on AWS EC2 t4g.micro (INF-02, INF-03):
   # - Scraped over Tailscale (`path: tailscale`) for node, icmp, TCP vpn-tunnel, and 3 shop-api roles.
@@ -110,15 +112,18 @@ topology:
       kind: service
       depends_on: [workload-vm2]
       aliases: [postgres, postgres-exporter]
-    - id: pg-backup
-      kind: service
-      depends_on: [workload-vm2, workload-db]
     - id: node-exporter
       kind: exporter
       depends_on: [workload-vm2]
     - id: cadvisor
       kind: exporter
       depends_on: [workload-vm2]
+    # GPU 0 of the simulated GPU server (gpu-sim; nvidia/dcgm-exporter on real hardware).
+    # prometheus.yml job gpu sets service="gpu-<gpu>" so GPU alerts land here, not on workload-vm2.
+    - id: gpu-0
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [gpu-sim]
 
     # Hybrid Cloud Shoe Shop services on EC2 (INF-03):
     # - payment-mock has no DB/VPN dependency; only its metrics scrape crosses vpn-tunnel.

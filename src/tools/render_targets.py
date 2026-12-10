@@ -1,4 +1,4 @@
-"""Build Prometheus file_sd target files from inventory.yml or a lab's private .env.
+"""Build Prometheus file_sd target files and the Engine DAG from inventory.yml.
 
 No network access or deployment is performed. Uses only Python's standard library.
 """
@@ -14,16 +14,10 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[2]
-INVENTORY_KEYS = {
-    "WORKLOAD_IP", "WORKLOAD_HOST", "WORKLOAD_HTTP_PORT", "ENVIRONMENT",
-    "WORKLOAD_CADVISOR_PORT", "DEFAULT_SITE", "DEFAULT_RACK", "DEFAULT_TEAM",
-}
 VALID_PROFILES = {
-    "node", "http", "cadvisor", "items-api", "shop-api",
-    "postgres", "icmp", "snmp", "redfish", "vpn-tcp", "node-public",
+    "node", "http", "cadvisor", "shop-api", "postgres", "icmp", "vpn-tcp", "gpu",
 }
 DAG_MODULE = ROOT / "src/engine/core/dag.py"
 
@@ -48,28 +42,6 @@ def build_dag_from_inventory(inventory: dict) -> dict | None:
         return None
     dag = _load_dag_module().load_topology(topology)
     return dag.to_json()
-
-
-def read_env(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for line_number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, separator, value = line.partition("=")
-        if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key.strip()):
-            raise ValueError(f"{path.name}:{line_number}: expected KEY=value")
-        key, value = key.strip(), value.strip()
-        if key in values:
-            raise ValueError(f"{path.name}:{line_number}: duplicate key {key}")
-        if value.startswith(("'", '"')):
-            if len(value) < 2 or value[-1] != value[0]:
-                raise ValueError(f"{path.name}:{line_number}: unmatched quote")
-            value = value[1:-1]
-        if key in INVENTORY_KEYS and ("$" in value or "`" in value):
-            raise ValueError(f"{key}: use a literal value, without shell expansion")
-        values[key] = value
-    return values
 
 
 def _parse_scalar(raw: str, where: str):
@@ -221,34 +193,6 @@ def validate_port(raw_port, key: str) -> str:
     return port
 
 
-def env_to_inventory(values: dict[str, str]) -> dict:
-    """Convert legacy .env key-value pairs into the structured inventory format."""
-    environment = values.get("ENVIRONMENT", "lab")
-    defaults = {
-        "site": values.get("DEFAULT_SITE", "onprem-lab"),
-        "rack": values.get("DEFAULT_RACK", "rack-01"),
-        "team": values.get("DEFAULT_TEAM", "infra"),
-    }
-    http_port = port_value(values, "WORKLOAD_HTTP_PORT", "8080")
-    cadvisor_port = port_value(values, "WORKLOAD_CADVISOR_PORT", "8081")
-    if cadvisor_port == http_port:
-        raise ValueError("WORKLOAD_CADVISOR_PORT: must differ from WORKLOAD_HTTP_PORT")
-    hosts = [{
-        "host": values.get("WORKLOAD_HOST", "workload-vm2"),
-        "address": values.get("WORKLOAD_IP", ""),
-        "site": defaults["site"],
-        "rack": defaults["rack"],
-        "team": defaults["team"],
-        "profiles": ["node", "http", "cadvisor"],
-        "node_port": "9100",
-        "cadvisor_port": cadvisor_port,
-        "http_probes": [{"service": "moni-nginx", "port": http_port, "path": "/health"}],
-        "_ip_key": "WORKLOAD_IP",
-        "_host_key": "WORKLOAD_HOST",
-    }]
-    return {"environment": environment, "defaults": defaults, "hosts": hosts}
-
-
 def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict]:
     environment = label(str(inventory.get("environment", "lab")), "environment")
     defaults = inventory.get("defaults") or {}
@@ -260,8 +204,8 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
     if not isinstance(raw_hosts, list) or not raw_hosts:
         raise ValueError("inventory.hosts must be a non-empty list")
 
-    nodes, probes, containers, apps, pgs, icmps, snmps, redfishes = [], [], [], [], [], [], [], []
-    shop_apps, vpn_tunnels, public_nodes = [], [], []
+    nodes, probes, containers, pgs, icmps, gpus = [], [], [], [], [], []
+    shop_apps, vpn_tunnels = [], []
     expected_containers = []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
@@ -347,9 +291,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
             })
 
         if "http" in profiles:
-            http_probes = entry.get("http_probes") or [
-                {"service": "moni-nginx", "port": entry.get("http_port", "8080"), "path": "/health"}
-            ]
+            http_probes = entry.get("http_probes")
             if not isinstance(http_probes, list) or not http_probes:
                 raise ValueError(f"hosts[{idx}].http_probes must be a non-empty list")
             used_http_ports: set[str] = set()
@@ -394,17 +336,6 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         else:
             cadvisor_port = None
 
-        if "items-api" in profiles:
-            metrics_port = validate_port(entry.get("items_api_metrics_port", "9797"), f"hosts[{idx}].items_api_metrics_port")
-            if metrics_port in used_http_ports or metrics_port == cadvisor_port:
-                raise ValueError(f"hosts[{idx}].items_api_metrics_port must differ from http and cadvisor ports")
-            default_app_svc = "cloud-items-api" if host == "cloud-workload" else "items-api"
-            app_svc = label(str(entry.get("items_api_service", default_app_svc)), f"hosts[{idx}].items_api_service")
-            apps.append({
-                "targets": [f"{authority}:{metrics_port}"],
-                "labels": register("items-api", f"items-api-{host}", {"service": app_svc}),
-            })
-
         if "shop-api" in profiles:
             raw_services = entry.get("shop_services")
             if not isinstance(raw_services, list) or not raw_services:
@@ -439,25 +370,6 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 }),
             })
 
-        if "node-public" in profiles:
-            raw_pub_url = str(entry.get("public_node_metrics_url", "")).strip()
-            if not raw_pub_url.startswith(("http://", "https://")) or any(ch.isspace() for ch in raw_pub_url):
-                raise ValueError(f"hosts[{idx}].public_node_metrics_url must be a valid http:// or https:// URL")
-            parsed_pub = urllib.parse.urlsplit(raw_pub_url)
-            if not parsed_pub.hostname:
-                raise ValueError(f"hosts[{idx}].public_node_metrics_url missing hostname")
-            pub_port = parsed_pub.port or (443 if parsed_pub.scheme == "https" else 80)
-            pub_host = f"[{parsed_pub.hostname}]" if ":" in parsed_pub.hostname else parsed_pub.hostname
-            pub_path = parsed_pub.path or "/metrics/node"
-            public_nodes.append({
-                "targets": [f"{pub_host}:{pub_port}"],
-                "labels": register("ec2-node-public", f"ec2-node-public-{host}", {
-                    "path": "public",
-                    "url_scheme": parsed_pub.scheme,
-                    "url_path": pub_path,
-                }),
-            })
-
         if "postgres" in profiles:
             pg_port = validate_port(entry.get("postgres_exporter_port", "9187"), f"hosts[{idx}].postgres_exporter_port")
             pgs.append({
@@ -471,39 +383,27 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "labels": register("icmp", f"icmp-{host}"),
             })
 
-        if "snmp" in profiles:
-            snmp_port = validate_port(entry.get("snmp_port", "161"), f"hosts[{idx}].snmp_port")
-            snmp_module = label(str(entry.get("snmp_module", "ups_mib")), f"hosts[{idx}].snmp_module")
-            snmps.append({
-                "targets": [f"{authority}:{snmp_port}"],
-                "labels": register("snmp", f"snmp-{host}", {"snmp_module": snmp_module}),
-            })
-
-        if "redfish" in profiles:
-            redfish_port = validate_port(entry.get("redfish_port", "8000"), f"hosts[{idx}].redfish_port")
-            redfishes.append({
-                "targets": [f"{authority}:{redfish_port}"],
-                "labels": register("redfish", f"redfish-{host}"),
+        if "gpu" in profiles:
+            gpu_port = validate_port(entry.get("gpu_port", "9400"), f"hosts[{idx}].gpu_port")
+            gpus.append({
+                "targets": [f"{authority}:{gpu_port}"],
+                "labels": register("gpu", f"gpu-{host}"),
             })
 
     job_map = [
         ("node", nodes),
-        ("ec2-node-public", public_nodes),
         ("http", probes),
         ("vpn-tunnel", vpn_tunnels),
         ("cadvisor", containers),
-        ("items-api", apps),
         ("shop-api", shop_apps),
         ("postgres", pgs),
         ("icmp", icmps),
-        ("snmp", snmps),
-        ("redfish", redfishes),
+        ("gpu", gpus),
     ]
     result: dict[str, list[dict] | dict] = {
         "node.json": nodes,
         "http.json": probes,
         "cadvisor.json": containers,
-        "items-api.json": apps,
         "icmp.json": icmps,
         "expected.rules.yml": inventory_rules(job_map, expected_containers),
     }
@@ -511,20 +411,11 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         result["shop-api.json"] = shop_apps
     if vpn_tunnels:
         result["vpn-tunnel.json"] = vpn_tunnels
-    if public_nodes:
-        result["ec2-node-public.json"] = public_nodes
     if pgs:
         result["postgres.json"] = pgs
-    if snmps:
-        result["snmp.json"] = snmps
-    if redfishes:
-        result["redfish.json"] = redfishes
+    if gpus:
+        result["gpu.json"] = gpus
     return result
-
-
-def build_targets(values: dict[str, str]) -> dict[str, list[dict] | dict]:
-    """Build target files from a .env dict (backward-compatible entry point)."""
-    return build_targets_from_inventory(env_to_inventory(values))
 
 
 def inventory_rules(
@@ -563,22 +454,17 @@ def write_atomic(path: Path, text: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inventory-file", type=Path, default=None,
-                        help="path to inventory.yml (preferred when present)")
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env",
-                        help="path to .env (legacy fallback when --inventory-file is omitted)")
+    parser.add_argument("--inventory-file", type=Path, default=ROOT / "inventory.yml",
+                        help="path to inventory.yml")
     parser.add_argument("--output-dir", type=Path, default=ROOT / ".runtime/prometheus/targets")
     parser.add_argument("--dag-output", type=Path, default=ROOT / ".runtime/dag.json",
                         help="where to write the compiled topology (only when inventory has topology:)")
     args = parser.parse_args()
     dag = None
     try:
-        if args.inventory_file is not None:
-            inventory = read_inventory(args.inventory_file)
-            targets = build_targets_from_inventory(inventory)
-            dag = build_dag_from_inventory(inventory)
-        else:
-            targets = build_targets(read_env(args.env_file))
+        inventory = read_inventory(args.inventory_file)
+        targets = build_targets_from_inventory(inventory)
+        dag = build_dag_from_inventory(inventory)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(args.output_dir, 0o755)
         for name, entries in targets.items():

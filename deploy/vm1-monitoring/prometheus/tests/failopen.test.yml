@@ -43,13 +43,13 @@ tests:
               summary: "[FAIL-OPEN] HostDown (vm2)"
               description: "Engine không hoạt động hoặc mất kết nối PostgreSQL nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine sẵn sàng trở lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
               action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginefailopenrelay"
 
   - name: Webhook series absent counts as down
     interval: 15s
     input_series:
-      - series: 'ALERTS{alertname="ContainerDown",alertstate="firing",severity="critical",host="vm2",moni_state="down",container="nginx"}'
+      - series: 'ALERTS{alertname="ContainerDown",alertstate="firing",severity="critical",host="vm2",moni_state="down",container="postgres"}'
         values: '1x12'
     alert_rule_test:
       - eval_time: 2m
@@ -60,10 +60,10 @@ tests:
               severity: critical
               host: vm2
               moni_state: down
-              container: nginx
+              container: postgres
             exp_annotations:
               summary: "[FAIL-OPEN] ContainerDown (vm2)"
               description: "Engine không hoạt động hoặc mất kết nối PostgreSQL nên cảnh báo này được Prometheus chuyển thẳng, chưa được tương quan. Khi Engine sẵn sàng trở lại, Alertmanager gửi lại và Engine tạo thẻ sự cố như thường."
               action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
-              dashboard: "/d/moni-vm2/?var-host=monitoring-vm1"
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginefailopenrelay"
