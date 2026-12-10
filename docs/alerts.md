@@ -60,7 +60,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job=~"shop-api\|items-api"} == 1` | 10m | host, service, role, instance |
 | HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job=~"shop-api\|items-api"} == 1` | 10m | host, service, role, instance |
 | WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
-| BackupStale | `service` | warning | `(time() - moni_pg_backup_last_success_timestamp_seconds > 26h) or (moni_pg_backup_last_status == 0)`, `up{job="node"} == 1` | 5m | host, instance |
+| BackupStale | `service` | warning | `(time() - moni_pg_backup_last_success_timestamp_seconds > 26h) or (moni_pg_backup_last_status == 0)`, `up{job="node"} == 1` | 5m | host, instance, service=pg-backup |
 | VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
 | CloudCpuStealHigh | `noise` | warning | `CPU steal` trên Cloud (`path="tailscale"`) > 10% | 3m | host, environment |
 | CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
@@ -640,6 +640,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Quan sát:** bản sao lưu `pg_dump` gần nhất trên `VM2` đã cũ hơn **26 giờ** (`time() - moni_pg_backup_last_success_timestamp_seconds > 93600`) hoặc lần chạy gần nhất thất bại (`moni_pg_backup_last_status == 0`), liên tục 5 phút trong khi `up{job="node"} == 1` (`moni_state: anomaly`).
 - **Kiểm tra đầu tiên:** xem nhật ký `docker compose -f deploy/vm2-workload/compose.yaml logs pg-backup`, kiểm tra dung lượng đĩa và danh sách 7 file `.dump` trong volume `workload-pg-backups` cùng file metric `/textfile/pg_backup.prom`.
 - **Không kết luận:** cơ sở dữ liệu chính đang sập — dịch vụ vẫn chạy, nhưng giới hạn mất dữ liệu tối đa (RPO 24h) không còn được đảm bảo nếu xảy ra sự cố đĩa.
+- **Engine:** nhãn `service: pg-backup` đưa cảnh báo vào nút `pg-backup` của DAG (phụ thuộc `workload-db`). DB đang sập thì `BackupStale` là triệu chứng trong sự cố `workload-db`; DB vẫn sống thì ra thẻ riêng "Bất thường tại: pg-backup".
 - **Hết cảnh báo:** khi `pg-backup` hoàn tất một bản `pg_dump -Fc` mới và vượt qua bước kiểm tra `pg_restore --list` (`moni_pg_backup_last_status = 1`).
 - **Cơ sở tham số:** > 26 h hoặc lần cuối lỗi — **S**: 26 h = chu kỳ `BACKUP_INTERVAL_SECONDS` 24 h + 2 h ân hạn. `for: 5m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 

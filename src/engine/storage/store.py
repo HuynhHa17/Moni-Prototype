@@ -409,6 +409,20 @@ def link_episode(conn, incident_id, episode_id, role, linked_at=None) -> None:
          (incident_id, episode_id, role, linked_at or utc_now()))
 
 
+def unlink_episode(conn, incident_id, episode_id) -> None:
+    """Detach an episode from an incident (ENG-05: moving it to another open incident)."""
+    _run(conn, "DELETE FROM incident_episodes WHERE incident_id = ? AND episode_id = ?",
+         (incident_id, episode_id))
+
+
+def open_incidents_of_episode(conn, episode_id) -> list[int]:
+    rows = _run(conn,
+                "SELECT ie.incident_id FROM incident_episodes ie JOIN incidents i ON i.id = ie.incident_id"
+                " WHERE ie.episode_id = ? AND i.status = 'open' ORDER BY ie.incident_id",
+                (episode_id,), fetch="all")
+    return [int(r[0]) for r in rows]
+
+
 def episodes_of_incident(conn, incident_id) -> list[tuple[int, str]]:
     rows = _run(conn,
                 "SELECT episode_id, role FROM incident_episodes WHERE incident_id = ? ORDER BY episode_id",

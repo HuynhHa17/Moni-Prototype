@@ -763,26 +763,65 @@ class Engine:
 
         waiting = {root for root in roots if waiting_out_grace(root, by_node.get(root, []))}
 
-        # An anomaly keeps its own open card if it has one; otherwise it joins the
-        # first root (by id order of the DAG walk) whose branch covers its node.
+        # ENG-05: an anomaly episode whose node lies in the branch of a DOWN root is
+        # a symptom of that root when it is new (started at or after the DOWN
+        # incident's t0 minus anomaly_chain_skew), even if its node has a card of
+        # its own. An older episode stays in the open incident that already holds
+        # it; with no such incident it joins the DOWN root only if its node has no
+        # anomaly card. The first root (DAG walk order) whose branch covers the node wins.
+        def root_t0(root) -> float | None:
+            eps_root = by_node.get(root, [])
+            if eps_root:
+                return min(parse_time(ep["starts_at"]) for ep in eps_root)
+            inc = by_root.get(root)
+            return parse_time(inc["t0"]) if inc else None
+
+        open_owner: dict[int, int] = {}
+        links_at_start: dict[int, set] = {}
+        for inc in open_incs.values():
+            links_at_start[inc["id"]] = {ep_id for ep_id, _ in store.episodes_of_incident(conn, inc["id"])}
+            for ep_id in links_at_start[inc["id"]]:
+                open_owner.setdefault(ep_id, inc["id"])
+
         anomaly_home: dict[str, str] = {}
+        home_eps: dict[str, list] = {}
+        rem_anomalies: dict[str, list] = {}
         for node in sorted(anomalies):
-            if ANOMALY_PREFIX + node in by_root:
-                continue
+            home = None
             for root in roots:
                 if root in waiting:
                     continue  # skipped this round: the anomaly must not vanish with it
                 affected = {n for n, _ in attribution.impact[root]}
                 if node in self._anomaly_scope(root, affected):
-                    anomaly_home[node] = root
+                    home = root
                     break
+            if home is None:
+                rem_anomalies[node] = anomalies[node]
+                continue
+            t_home = root_t0(home)
+            home_inc = by_root.get(home)
+            has_card = ANOMALY_PREFIX + node in by_root
+            to_home, stay = [], []
+            for ep in anomalies[node]:
+                owner = open_owner.get(ep["id"])
+                new = t_home is None or parse_time(ep["starts_at"]) >= t_home - self.anomaly_chain_skew
+                if new or (home_inc is not None and owner == home_inc["id"]):
+                    to_home.append(ep)
+                elif owner is None and not has_card:
+                    to_home.append(ep)
+                else:
+                    stay.append(ep)
+            if to_home:
+                anomaly_home[node] = home
+                home_eps[node] = to_home
+            if stay:
+                rem_anomalies[node] = stay
 
         # ENG-01: among anomalies not absorbed by a DOWN root, fold a child anomaly
         # as a symptom into an ancestor's open anomaly on the DAG when the ancestor
         # started before the child within self.anomaly_chain_window (default 180 s),
         # or after it by at most self.anomaly_chain_skew (default 30 s).
         anomaly_parent: dict[str, str] = {}
-        rem_anomalies = {n: eps for n, eps in anomalies.items() if n not in anomaly_home}
         anom_t0 = {
             n: min(parse_time(ep["starts_at"]) for ep in eps)
             for n, eps in rem_anomalies.items()
@@ -820,10 +859,12 @@ class Engine:
                                      + ([inc["severity"]] if held_eps else []))
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
-            for ep in eps_root:
-                store.link_episode(conn, inc_id, ep["id"], "root", stamp)
-            for ep in symptoms:
-                store.link_episode(conn, inc_id, ep["id"], "symptom", stamp)
+            for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:
+                # ENG-05 invariant: an episode sits in at most one open incident.
+                for other in store.open_incidents_of_episode(conn, ep["id"]):
+                    if other != inc_id:
+                        store.unlink_episode(conn, other, ep["id"])
+                store.link_episode(conn, inc_id, ep["id"], role, stamp)
             view = IncidentView(
                 incident_id=inc_id, root_cause=root, root_node=node, t0=inc["t0"],
                 severity=severity, blast_radius=radius,
@@ -858,8 +899,8 @@ class Engine:
             eps_root = by_node.get(root, [])
             symptoms = [ep for n in sorted(affected | watched_symptoms | folded_observers)
                         for ep in by_node.get(n, [])]
-            symptoms += [ep for n in sorted(anomalies) if anomaly_home.get(n) == root
-                         for ep in anomalies[n]]
+            symptoms += [ep for n in sorted(home_eps) if anomaly_home[n] == root
+                         for ep in home_eps[n]]
             if eps_root:
                 t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
             else:  # held (ENG-09): only an open incident can be held
@@ -889,18 +930,18 @@ class Engine:
             view.created = inc_id in created
             view.relocated_from = relocated_from
 
-        for node in sorted(anomalies):
-            if node in anomaly_home or node in anomaly_parent:
+        for node in sorted(rem_anomalies):
+            if node in anomaly_parent:
                 continue
             root = ANOMALY_PREFIX + node
-            eps = anomalies[node]
+            eps = rem_anomalies[node]
             if waiting_out_grace(root, eps):
                 continue  # was a symptom of a root that just recovered: recovery stagger
             chained_symptoms = [
                 ep
                 for child, parent in sorted(anomaly_parent.items())
                 if parent == node
-                for ep in anomalies[child]
+                for ep in rem_anomalies[child]
             ]
             t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps))
             inc = by_root.get(root)
@@ -954,9 +995,13 @@ class Engine:
                 continue  # locked: its root stays, even though it now sits under another root
             # ENG-04: an incident whose alerts still fire under another incident
             # (new dag_version, re-rooting) is replaced, not RESOLVED.
+            # ENG-06: only a root-locked incident (or one from an older DAG version,
+            # ENG-04) is announced as replaced; an unlocked one losing its root
+            # mid re-rooting closes quietly.
             successor = None
-            if not still_abnormal:
-                live = {eid for eid, _ in store.episodes_of_incident(conn, inc["id"])} & firing_ids
+            if not still_abnormal and (inc["root_locked_at"] is not None
+                                       or inc["dag_version"] != self.dag.version):
+                live = links_at_start.get(inc["id"], set()) & firing_ids
                 successor = next((v for v in views.values()
                                   if v.incident_id != inc["id"] and v.status == "open"
                                   and live & set(v.episode_ids)), None)

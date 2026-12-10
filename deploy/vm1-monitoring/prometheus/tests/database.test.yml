@@ -48,6 +48,7 @@ tests:
               severity: warning
               moni_state: anomaly
               type: service
+              service: pg-backup
               job: node
               instance: vm2:9100
               host: workload-vm2
@@ -79,6 +80,7 @@ tests:
               severity: warning
               moni_state: anomaly
               type: service
+              service: pg-backup
               job: node
               instance: vm2:9100
               host: workload-vm2

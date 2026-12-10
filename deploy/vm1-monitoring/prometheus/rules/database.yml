@@ -30,6 +30,7 @@ groups:
           severity: warning
           moni_state: anomaly
           type: service
+          service: pg-backup
         annotations:
           summary: "Bản sao lưu pg_dump trên {{ $labels.host }} bị lỗi hoặc cũ hơn 26 giờ"
           description: "Job pg-backup trên {{ $labels.host }} báo lỗi (status = 0) hoặc bản sao lưu thành công gần nhất đã quá 26 giờ. Khả năng khôi phục dữ liệu (RPO 24h) đang bị đe dọa."
