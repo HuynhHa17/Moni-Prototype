@@ -383,7 +383,7 @@ case "$CMD" in
     if [[ "$ACTION" == "start" ]]; then
       hold_s="${VPN_CUT_SECONDS:-180}"
       run_ec2 "nohup bash -c 'exec -a moni_vpn_cut_guard bash -c \"trap \\\"sudo tailscale up >/dev/null 2>&1 || true\\\" EXIT INT TERM; sudo tailscale down; sleep ${hold_s}; sudo tailscale up\"' >/dev/null 2>&1 </dev/null &"
-      print_eta "VpnTunnelDown (1 thẻ duy nhất — gốc: vpn-tunnel, IMPACTED: catalog-api, order-api; payment-mock & ec2-node-public vẫn UP; tự nối lại sau ${hold_s}s tránh khoá SSH) dự kiến bật sau 60–75 giây."
+      print_eta "VpnTunnelDown (1 thẻ duy nhất — gốc: vpn-tunnel, IMPACTED: catalog-api, order-api; payment-mock (probe public) vẫn UP; tự nối lại sau ${hold_s}s tránh khoá SSH) dự kiến bật sau 60–75 giây."
     else
       run_ec2 "pkill -f moni_vpn_cut_guard 2>/dev/null || true; sudo tailscale up"
     fi

@@ -22,7 +22,6 @@ services:
         bind:
           create_host_path: false
       - ./prometheus/rules:/etc/prometheus/rules:ro
-      - ./prometheus/secrets:/etc/prometheus/secrets:ro
       - prometheus-data:/prometheus
 
   blackbox:

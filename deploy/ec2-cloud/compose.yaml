@@ -1,12 +1,14 @@
 name: moni-cloud
 
-# Hybrid Shoe Shop compute stack on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM) — INF-02 & MON-01:
+# Hybrid Shoe Shop compute stack on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM) — INF-02:
 # - catalog-api, order-api, payment-mock: 3 roles from single multi-arch image v2.0.0 (mem_limit: 96m each)
 # - catalog-api & order-api connect over Tailscale to PostgreSQL 16 on VM2 (${WORKLOAD_TS_IP}:5432)
-#   reading DB passwords from mounted read-only secret files (never embedded in DATABASE_URL).
+#   as the single least-privilege role shop_app, reading its password from the mounted read-only
+#   secret file ./secrets/shop_db_password (never embedded in DATABASE_URL).
 # - payment-mock is stateless (zero DB / zero VPN dependency).
-# - node-exporter listens ONLY on 127.0.0.1:9100 (for Caddy HTTPS basic-auth /metrics/node)
-#   and ${CLOUD_TAILSCALE_IP}:9100 (for Tailscale node scrape & TCP vpn-tunnel probe).
+# - node-exporter listens ONLY on ${CLOUD_TAILSCALE_IP}:9100 (Tailscale node scrape & TCP vpn-tunnel probe);
+#   it is never published through Caddy. "EC2 alive while the VPN is cut" is shown by the public
+#   HTTPS probe /payment/readyz.
 # Estimated RSS: 3 × ~45 MiB + node-exporter ~20 MiB + Caddy ~35 MiB + deadman ~15 MiB + OS ~180 MiB ≈ 385-450 MiB (< 600 MiB).
 
 services:
@@ -20,7 +22,6 @@ services:
     command:
       - --path.rootfs=/host
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
-      - --web.listen-address=127.0.0.1:9100
       - --web.listen-address=${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9100
     volumes:
       - /:/host:ro,rslave
@@ -33,8 +34,8 @@ services:
     environment:
       SERVICE_ROLE: "catalog"
       STORAGE_BACKEND: "postgres"
-      DATABASE_URL: "postgresql://catalog_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
-      POSTGRES_PASSWORD_FILE: "/run/secrets/catalog_db_password"
+      DATABASE_URL: "postgresql://shop_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
+      POSTGRES_PASSWORD_FILE: "/run/secrets/shop_db_password"
       DB_POOL_MIN: "1"
       DB_POOL_MAX: "4"
       APP_PORT: "9898"
@@ -45,7 +46,7 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     volumes:
-      - ./secrets/catalog_db_password:/run/secrets/catalog_db_password:ro
+      - ./secrets/shop_db_password:/run/secrets/shop_db_password:ro
     ports:
       - "127.0.0.1:9891:9898"
       - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9791:9797"
@@ -91,8 +92,8 @@ services:
     environment:
       SERVICE_ROLE: "order"
       STORAGE_BACKEND: "postgres"
-      DATABASE_URL: "postgresql://order_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
-      POSTGRES_PASSWORD_FILE: "/run/secrets/order_db_password"
+      DATABASE_URL: "postgresql://shop_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
+      POSTGRES_PASSWORD_FILE: "/run/secrets/shop_db_password"
       DB_POOL_MIN: "1"
       DB_POOL_MAX: "4"
       CATALOG_URL: "http://catalog-api:9898"
@@ -106,7 +107,7 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     volumes:
-      - ./secrets/order_db_password:/run/secrets/order_db_password:ro
+      - ./secrets/shop_db_password:/run/secrets/shop_db_password:ro
     ports:
       - "127.0.0.1:9892:9898"
       - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9792:9797"

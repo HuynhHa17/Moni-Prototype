@@ -33,21 +33,20 @@ hosts:
       - project: moni-workload
         service: pg-backup
 
-  # Hybrid Shoe Shop Cloud Compute on AWS EC2 t4g.micro (INF-02, INF-03, MON-01):
+  # Hybrid Shoe Shop Cloud Compute on AWS EC2 t4g.micro (INF-02, INF-03):
   # - Scraped over Tailscale (`path: tailscale`) for node, icmp, TCP vpn-tunnel, and 3 shop-api roles.
   # - Simultaneously observed over public Internet (`path: public`) via Caddy HTTPS /{role}/readyz
-  #   and basic-auth /metrics/node so Engine distinguishes VPN cut from real Cloud or DB failure.
+  #   so Engine distinguishes VPN cut from real Cloud or DB failure.
   - host: cloud-workload
     address: 100.64.0.10
     site: cloud-ap
     rack: cloud
     team: app
     path: tailscale
-    profiles: [node, http, shop-api, icmp, vpn-tcp, node-public]
+    profiles: [node, http, shop-api, icmp, vpn-tcp]
     node_port: 9100
     vpn_tcp_port: 9100
     vpn_node: vpn-tunnel
-    public_node_metrics_url: https://cloud.example.com/metrics/node
     shop_services:
       - service: catalog-api
         role: catalog

@@ -61,25 +61,6 @@ scrape_configs:
           - /etc/prometheus/targets/node.json
         refresh_interval: 15s
 
-  # MON-01: second non-VPN public HTTPS node-exporter path on EC2 Caddy (/metrics/node)
-  - job_name: ec2-node-public
-    scheme: https
-    metrics_path: /metrics/node
-    basic_auth:
-      username: moni_prom
-      password_file: /etc/prometheus/secrets/ec2_node_basic_auth_password
-    file_sd_configs:
-      - files:
-          - /etc/prometheus/targets/ec2-node-public*.json
-        refresh_interval: 15s
-    relabel_configs:
-      - source_labels: [url_scheme]
-        regex: (https?)
-        target_label: __scheme__
-      - source_labels: [url_path]
-        regex: (/.*)
-        target_label: __metrics_path__
-
   - job_name: cadvisor
     file_sd_configs:
       - files:

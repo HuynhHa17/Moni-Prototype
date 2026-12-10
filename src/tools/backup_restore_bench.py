@@ -96,8 +96,8 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
     exec_pg(
         "postgres",
         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 '
-        '-c "ALTER ROLE catalog_app NOLOGIN; ALTER ROLE order_app NOLOGIN; '
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ('catalog_app', 'order_app');\"",
+        '-c "ALTER ROLE shop_app NOLOGIN; '
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ('shop_app');\"",
     )
     try:
         rows_before = int(exec_pg(
@@ -131,7 +131,7 @@ def run_live_restore(compose_file: Path, env_file: Path, readyz_url: str) -> Res
         exec_pg(
             "postgres",
             'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 '
-            '-c "ALTER ROLE catalog_app LOGIN; ALTER ROLE order_app LOGIN;"',
+            '-c "ALTER ROLE shop_app LOGIN;"',
         )
 
     if readyz_url and readyz_url.lower() != "none":

@@ -74,18 +74,10 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn('POSTGRES_USER: "backup"', vm2_compose)
         self.assertTrue((ROOT / "deploy/vm1-monitoring/postgres/init/01-roles.sql").is_file())
         self.assertTrue((ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql").is_file())
-        self.assertTrue((ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").is_file())
 
         ec2_compose = (ROOT / "deploy/ec2-cloud/compose.yaml").read_text(encoding="utf-8")
-        self.assertIn("postgresql://catalog_app@${WORKLOAD_TS_IP", ec2_compose)
-        self.assertIn("postgresql://order_app@${WORKLOAD_TS_IP", ec2_compose)
-        self.assertIn('POSTGRES_PASSWORD_FILE: "/run/secrets/catalog_db_password"', ec2_compose)
-        self.assertIn('POSTGRES_PASSWORD_FILE: "/run/secrets/order_db_password"', ec2_compose)
-
-        hba_wrap = (ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").read_text(encoding="utf-8")
-        self.assertIn("catalog_app,order_app", hba_wrap)
-        self.assertIn("scram-sha-256", hba_wrap)
-        self.assertNotIn("0.0.0.0/0", hba_wrap)
+        self.assertEqual(ec2_compose.count("postgresql://shop_app@${WORKLOAD_TS_IP"), 2)
+        self.assertEqual(ec2_compose.count('POSTGRES_PASSWORD_FILE: "/run/secrets/shop_db_password"'), 2)
 
     def test_sec03_compose_secrets_fail_closed_without_change_me_fallbacks(self):
         for cf in sorted((ROOT / "deploy").rglob("compose.yaml")):
@@ -101,10 +93,8 @@ class SecurityHardeningTests(unittest.TestCase):
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
         for var in (
             "WORKLOAD_TS_IP",
-            "CLOUD_TAILSCALE_IP",
             "WORKLOAD_PG_PASSWORD",
-            "WORKLOAD_PG_CATALOG_PASSWORD",
-            "WORKLOAD_PG_ORDER_PASSWORD",
+            "WORKLOAD_PG_SHOP_PASSWORD",
             "WORKLOAD_PG_EXPORTER_PASSWORD",
             "WORKLOAD_PG_BACKUP_PASSWORD",
         ):
@@ -206,12 +196,29 @@ class SecurityHardeningTests(unittest.TestCase):
                 self.assertIn("@sha256:", img, f"{cf.relative_to(ROOT)}:{line_no} image not pinned by digest: {img}")
 
 
-    def test_inf01_pg_hba_not_written_to_tmp(self):
+    def test_simp01_vm2_postgres_uses_stock_entrypoint(self):
         compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
-        wrap = (ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").read_text(encoding="utf-8")
-        self.assertNotIn("/tmp/moni_pg_hba.conf", compose + wrap)
-        self.assertIn("hba_file=/run/moni-pg/pg_hba.conf", compose)
-        self.assertIn('rm -f "$HBA_PATH"', wrap)
+        self.assertNotIn("entrypoint-wrap", compose)
+        self.assertNotIn("hba_file", compose)
+        self.assertFalse((ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").exists())
+        # Port stays on the VM2 Tailscale IP only, and auth stays scram-sha-256.
+        self.assertIn('"${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432:5432"', compose)
+        self.assertIn('POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"', compose)
+
+
+    def test_fix_gid_engine_user_has_fixed_gid_10001(self):
+        dockerfile = (ROOT / "src/engine/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("groupadd --system --gid 10001 webhook", dockerfile)
+        self.assertIn("--uid 10001 --gid 10001", dockerfile)
+
+    def test_fix_backup_failed_dump_retries_sooner(self):
+        s = (ROOT / "deploy/vm2-workload/backup/pg_backup.sh").read_text(encoding="utf-8")
+        self.assertIn("return 1", s)
+        self.assertIn('if run_backup; then wait_s="$INTERVAL_SECONDS"; else wait_s="${BACKUP_RETRY_SECONDS:-300}"; fi', s)
+
+    def test_fix_inv_bootstrap_rejects_old_architecture_inventory(self):
+        s = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
+        self.assertIn('grep -Eq "items-api|nginx" "$INVENTORY_FILE"', s)
 
 
 if __name__ == "__main__":

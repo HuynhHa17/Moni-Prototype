@@ -64,7 +64,7 @@
   <rect x="42" y="202" width="294" height="66" class="box-hl"/>
   <text x="56" y="223" class="btitle">Prometheus v3.5 + Blackbox Exporter</text>
   <text x="56" y="241" class="bmeta">46 rules (type=service|collection|noise)</text>
-  <text x="56" y="256" class="bmeta">TCP vpn-tunnel · HTTPS /{role}/readyz &amp; /metrics/node</text>
+  <text x="56" y="256" class="bmeta">TCP vpn-tunnel · HTTPS /{role}/readyz</text>
 
   <rect x="42" y="280" width="294" height="54" class="box"/>
   <text x="56" y="301" class="btitle">Alertmanager v0.28 + Timer hb-a</text>
@@ -86,7 +86,7 @@
 
   <rect x="422" y="136" width="310" height="58" class="box"/>
   <text x="436" y="157" class="btitle">Caddy HTTPS Reverse Proxy (TLS tự động)</text>
-  <text x="436" y="175" class="bmeta">/api/* · /{role}/readyz · /metrics/node (bcrypt) · /ping (4KB)</text>
+  <text x="436" y="175" class="bmeta">/api/* · /{role}/readyz · /ping (16KB)</text>
 
   <rect x="422" y="210" width="148" height="74" class="box-svc"/>
   <text x="434" y="231" class="btitle">catalog-api</text>
@@ -126,7 +126,7 @@
   <rect x="816" y="140" width="262" height="92" class="box-db"/>
   <text x="830" y="162" class="btitle">PostgreSQL 16 (shop_db)</text>
   <text x="830" y="180" class="bmeta">pg_hba: chỉ &lt;EC2_TS_IP&gt;/32 scram-sha-256</text>
-  <text x="830" y="196" class="bmeta">catalog_app · order_app (LIMIT 4, 5s)</text>
+  <text x="830" y="196" class="bmeta">shop_app (LIMIT 8, 5s)</text>
   <text x="830" y="212" class="bmeta">exporter (pg_monitor) · backup (SELECT)</text>
 
   <rect x="816" y="248" width="262" height="58" class="box"/>
@@ -177,7 +177,7 @@
   <!-- Legend / 5 Hybrid Scenarios Footer -->
   <rect x="24" y="518" width="1072" height="76" class="pill"/>
   <text x="42" y="541" class="btitle">5 Kịch bản Tương quan Hybrid Trọng tâm (Mỗi kịch bản → ĐÚNG 1 THẺ Telegram duy nhất, không bão cảnh báo):</text>
-  <text x="42" y="561" class="bmeta">1. vpn-cut (tailscale down EC2) → Gốc: vpn-tunnel | IMPACTED: catalog-api, order-api (payment-mock &amp; /metrics/node vẫn UP)</text>
+  <text x="42" y="561" class="bmeta">1. vpn-cut (tailscale down EC2) → Gốc: vpn-tunnel | IMPACTED: catalog-api, order-api (payment-mock probe public vẫn UP)</text>
   <text x="42" y="579" class="bmeta">2. db-down (stop postgres VM2) → Gốc: workload-db | IMPACTED: catalog-api, order-api, pg-backup   ·   3. wan-slow (300ms tailscale0) → 1 thẻ anomaly:catalog-api</text>
   <text x="640" y="561" class="bmeta">4. payment-fault (5xx :9993) → 1 thẻ anomaly:payment-mock (catalog vẫn khoẻ)</text>
   <text x="640" y="579" class="bmeta">5. catalog-slow (650ms :9991) → 1 thẻ anomaly:catalog-api (gom order-api qua ENG-01)</text>
