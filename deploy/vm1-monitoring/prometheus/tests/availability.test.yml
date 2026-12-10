@@ -73,7 +73,7 @@ tests:
             exp_annotations:
               summary: "Dịch vụ moni-nginx trên alpha không đạt kiểm tra HTTP"
               description: "Kiểm tra http://alpha/health thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả probe (up = 1). Người dùng gọi endpoint này có thể đang nhận lỗi; nguyên nhân chưa xác định."
-              action: "Kiểm tra Nginx, log container, cổng trong URL instance và đường mạng từ VM1 tới host đích."
+              action: "Trên EC2 kiểm tra Caddy (systemctl status caddy) và route của URL instance trong Caddyfile, container catalog-api / order-api / payment-mock (docker compose ps), xem log trên dashboard moni-logs và đường mạng từ VM1 tới host đích."
               dashboard: "/d/moni-service/?var-host=alpha"
               runbook: "docs/alerts.md#servicehttpdown"
   - name: Only the stale expected container on a healthy host fires

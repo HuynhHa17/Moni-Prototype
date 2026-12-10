@@ -67,8 +67,8 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 ```text
 Moni-Prototype/
 ├── deploy/                      # Cấu hình hạ tầng & script vận hành, chia theo từng máy
-│   ├── vm1-monitoring/          # [Miền 1 — VM1] compose.yaml, prometheus/, alertmanager/, grafana/, blackbox/
-│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, nginx/, backup/, chaos/ (cpu-load, disktest, mem-load)
+│   ├── vm1-monitoring/          # [Miền 1 — VM1] compose.yaml, prometheus/, alertmanager/, grafana/, blackbox/, loki/
+│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, postgres/, backup/, chaos/ (cpu-load, disktest, mem-load)
 │   ├── ec2-cloud/               # [Miền 3 — EC2] compose.yaml, Caddyfile, cloudwatch-exporter.yml, deadman.service
 │   ├── dc-sim/                  # [Mô phỏng] compose.yaml (--profile sim), snmp/snmp.yml, state/
 │   └── inventories/             # deploy/inventories/inventory.example.yml, deploy/inventories/inventory.sim.example.yml
@@ -135,11 +135,11 @@ Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành ph�
 <summary><strong>Sự cố dịch vụ HTTP — <code>ServiceHttpDown</code> (Critical · for: 1m)</strong></summary>
 
 ```bash
-# Gây lỗi trên VM2
-docker compose --env-file .env -f deploy/vm2-workload/compose.yaml stop nginx
+# Gây lỗi trên EC2
+docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop payment-mock
 
-# Khôi phục trên VM2
-docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start nginx
+# Khôi phục trên EC2
+docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start payment-mock
 ```
 Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` mới trong PostgreSQL và tự chuyển `resolved` kèm thời lượng khi bật lại.
 
