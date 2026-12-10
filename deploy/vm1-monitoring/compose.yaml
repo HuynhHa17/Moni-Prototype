@@ -156,6 +156,19 @@ services:
         bind:
           create_host_path: false
 
+  # LOG-01: central log store. VM2/EC2 Alloy push over Tailscale only.
+  loki:
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    ports:
+      - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:3100:3100"
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+
   # User-perspective background traffic generator on VM1: calls Nginx on VM2
   # and Caddy HTTPS on EC2 so SLO & anomaly rules have continuous live baselines.
   traffic-gen:
@@ -211,3 +224,4 @@ volumes:
   alertmanager-data:
   webhook-data:
   postgres-data:
+  loki-data:
