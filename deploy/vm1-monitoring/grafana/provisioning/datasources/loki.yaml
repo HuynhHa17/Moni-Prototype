@@ -1,0 +1,12 @@
+apiVersion: 1
+
+# LOG-03: central logs (Loki on VM1, same compose network).
+datasources:
+  - name: Loki
+    uid: moni-loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 1000

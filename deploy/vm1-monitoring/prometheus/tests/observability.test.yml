@@ -391,3 +391,55 @@ tests:
         alertname: ExporterDown
         exp_alerts: []
 
+  - name: LogIngestionStopped stays silent while lines arrive and fires after 10m of zero
+    interval: 1m
+    input_series:
+      - series: 'loki_distributor_lines_received_total{job="loki",instance="loki:3100",tenant="fake"}'
+        values: '0+60x15 900x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LogIngestionStopped
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LogIngestionStopped
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LogIngestionStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: collection
+              host: monitoring-vm1
+              service: loki
+            exp_annotations:
+              summary: "Loki không nhận được dòng log nào trong 10 phút"
+              description: "Tổng tốc độ loki_distributor_lines_received_total bằng 0 (hoặc không có số liệu) liên tục ít nhất 10 phút. Log tập trung đang mất, link Log trên thẻ sự cố sẽ không có dữ liệu mới; đây không phải bằng chứng dịch vụ đang lỗi."
+              action: "Trên VM1 chạy docker compose ps loki alloy và docker compose logs --tail 50 loki; trên VM2/EC2 xem docker compose logs --tail 50 alloy và kiểm tra cổng 3100 của VM1 qua Tailscale."
+              dashboard: "/d/moni-logs/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#logingestionstopped"
+
+  - name: LogIngestionStopped fires when Loki exposes no counter at all (Loki stopped)
+    interval: 1m
+    input_series:
+      - series: 'up{job="loki",instance="loki:3100",host="monitoring-vm1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LogIngestionStopped
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LogIngestionStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: collection
+              host: monitoring-vm1
+              service: loki
+            exp_annotations:
+              summary: "Loki không nhận được dòng log nào trong 10 phút"
+              description: "Tổng tốc độ loki_distributor_lines_received_total bằng 0 (hoặc không có số liệu) liên tục ít nhất 10 phút. Log tập trung đang mất, link Log trên thẻ sự cố sẽ không có dữ liệu mới; đây không phải bằng chứng dịch vụ đang lỗi."
+              action: "Trên VM1 chạy docker compose ps loki alloy và docker compose logs --tail 50 loki; trên VM2/EC2 xem docker compose logs --tail 50 alloy và kiểm tra cổng 3100 của VM1 qua Tailscale."
+              dashboard: "/d/moni-logs/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#logingestionstopped"
