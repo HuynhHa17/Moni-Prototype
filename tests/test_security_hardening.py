@@ -206,5 +206,13 @@ class SecurityHardeningTests(unittest.TestCase):
                 self.assertIn("@sha256:", img, f"{cf.relative_to(ROOT)}:{line_no} image not pinned by digest: {img}")
 
 
+    def test_inf01_pg_hba_not_written_to_tmp(self):
+        compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
+        wrap = (ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").read_text(encoding="utf-8")
+        self.assertNotIn("/tmp/moni_pg_hba.conf", compose + wrap)
+        self.assertIn("hba_file=/run/moni-pg/pg_hba.conf", compose)
+        self.assertIn('rm -f "$HBA_PATH"', wrap)
+
+
 if __name__ == "__main__":
     unittest.main()
