@@ -146,6 +146,8 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       # Telemetry sources the watermark waits for: prometheus, plus oob with DC-01.
       ENGINE_SOURCES: ${ENGINE_SOURCES:-prometheus}
+      # LOG-04: base URL for the "Log" link on each card (Grafana as seen from the on-call phone).
+      GRAFANA_URL: "${GRAFANA_URL:-http://${MONITORING_BIND_IP}:${GRAFANA_PORT:-3000}}"
     volumes:
       - webhook-data:/data
       - ./alertmanager/telegram_bot_token:/run/secrets/telegram_bot_token:ro

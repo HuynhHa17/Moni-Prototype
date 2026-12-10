@@ -25,7 +25,9 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import os
 import threading
+import urllib.parse
 import urllib.error
 import urllib.request
 
@@ -279,6 +281,48 @@ def _format_vn_time(iso_str: str | None) -> str:
         return str(iso_str)
 
 
+# ---------------------------------------------------------------------------
+# LOG-04: "Log" link to the central Logs dashboard (Grafana uid moni-logs)
+
+LOG_DASHBOARD = "/d/moni-logs/logs"
+LOG_LOOKBACK_S = 300                        # open the window 5 min before t0
+# DAG node -> Loki label. Host nodes filter by host; the tunnel has no logs of
+# its own, so it opens the EC2 side; workload-db's container is "postgres".
+LOG_HOST_NODES = {"workload-vm2": "workload-vm2", "cloud-workload": "cloud-workload",
+                  "monitoring-vm1": "monitoring-vm1", "vpn-tunnel": "cloud-workload"}
+LOG_SERVICE_OF = {"workload-db": "postgres"}
+
+
+def log_link(card: dict, grafana_url: str | None = None) -> str | None:
+    """Grafana link to the logs of the card's root and impacted services.
+
+    None when GRAFANA_URL is unset, the root is an unmapped alert, or t0 is unknown.
+    """
+    base = (os.environ.get("GRAFANA_URL", "") if grafana_url is None else grafana_url).strip().rstrip("/")
+    root = str(card.get("root_cause") or "")
+    if not base or not root or root.startswith("alert:"):
+        return None
+    try:
+        start_ms = int((parse_time(card["t0"]) - LOG_LOOKBACK_S) * 1000)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if card.get("kind") == "anomaly":
+        root = root.split(":", 1)[-1]
+    if root in LOG_HOST_NODES:
+        params = [("var-host", LOG_HOST_NODES[root])]
+    else:
+        services = []
+        for node in [root, *((card.get("blast_radius") or {}).get("impacted") or [])]:
+            if node in LOG_HOST_NODES:
+                continue
+            name = LOG_SERVICE_OF.get(node, node)
+            if name not in services:
+                services.append(name)
+        params = [("var-service", s) for s in services]
+    params += [("from", str(start_ms)), ("to", "now")]
+    return f"{base}{LOG_DASHBOARD}?{urllib.parse.urlencode(params)}"
+
+
 def render_card(card: dict) -> str:
     """Plain text of an incident card (compact SRE layout, no empty-row noise)."""
     severity = (card.get("severity") or "warning").lower()
@@ -336,6 +380,9 @@ def render_card(card: dict) -> str:
         lines.append(f"• Trạng thái: {state_txt}")
 
     lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
+    link = log_link(card)
+    if link:
+        lines.append(f"• Log: {link}")
     return "\n".join(lines)
 
 
@@ -356,6 +403,9 @@ def _render_anomaly(card: dict, severity: str) -> str:
         more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
         lines.append(f"• Tín hiệu: {', '.join(shown)}{more}")
     lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
+    link = log_link(card)
+    if link:
+        lines.append(f"• Log: {link}")
     return "\n".join(lines)
 
 
