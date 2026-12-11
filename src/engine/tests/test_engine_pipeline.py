@@ -1201,6 +1201,15 @@ class AnomalyTests(unittest.TestCase):
         self.assertIn("tại: monitoring-vm1", text)
         self.assertNotIn("alert:", text)
 
+    def test_l7_container_alert_names_the_container(self):
+        """L7: lab 11/12 #55 said ContainerHighMemory@workload-vm2 without naming alloy."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("ContainerHighMemory", "fp-mem", at(0), host="workload-vm2", moni_state="anomaly",
+                       container_label_com_docker_compose_project="moni-workload",
+                       container_label_com_docker_compose_service="alloy"))
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("ContainerHighMemory@workload-vm2/alloy", text)
+
     def test_l12_alertmanager_delivery_alert_bypasses_the_engine(self):
         """L12: it is about the path to the Engine, so it goes to telegram-direct only.
         Lab 11/12 #59: the Reconciler pulled it from Alertmanager into a second card."""
