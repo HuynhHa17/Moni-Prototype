@@ -1,9 +1,13 @@
 """Dead man's switch for the monitoring core (CLN-03, SEC-04, MON-03).
 
 Runs on EC2, outside VM1's failure domain. Alertmanager on VM1 POSTs its
-always-firing Watchdog to /ping every minute; when no ping arrives for
-DEADMAN_SILENCE seconds (180 by default) one Telegram message says the core
-went silent, and one more when pings come back. Optionally sends a zero-body
+always-firing Watchdog to /ping every minute over two paths (L11): the public
+one through Caddy (DEADMAN_LISTEN, 127.0.0.1) and Tailscale (DEADMAN_LISTEN_TS,
+the EC2 Tailscale IP, same port and token). Only when neither path has had a
+ping for DEADMAN_SILENCE seconds (180 by default) does one Telegram message say
+the core went silent, and one more when pings come back. One path alone going
+stale sends one warning per change of state (Caddy or Internet down is not
+the lab going silent). Optionally sends a zero-body
 HEAD heartbeat every 60 s to an external check (`hb-b` URL read from a 0600
 credential file). Standard library only.
 """
@@ -44,8 +48,15 @@ DOWN_TEXT = "🔴 Lõi giám sát im lặng: không nhận được Watchdog t�
 DOWN_VM1_ONLY_TEXT = "🔴 Chỉ riêng VM1 giám sát im lặng quá {:.0f} giây (VM2 vẫn phản hồi qua Tailscale)."
 DOWN_LAB_TEXT = "🔴 Cả phòng lab On-Prem im lặng quá {:.0f} giây (VM1 mất nhịp và VM2 không phản hồi)."
 UP_TEXT = "🟢 Lõi giám sát đã có nhịp trở lại."
+PATH_NAMES = {"public": "public (Caddy/Internet)", "tailscale": "Tailscale"}
+PATH_STALE_TEXT = "⚠️ Deadman: không nhận nhịp qua đường {} > {:.0f}s, đường {} vẫn có."
+PATH_BACK_TEXT = "🟢 Deadman: đường {} đã có nhịp trở lại."
 
-state = {"last": time.time(), "silent": False}
+TS_LISTEN = os.environ.get("DEADMAN_LISTEN_TS", "").strip()
+TS_ENABLED = bool(TS_LISTEN)
+
+_now = time.time()
+state = {"last_ping_public": _now, "last_ping_tailscale": _now, "silent": False, "path_stale": set()}
 lock = threading.Lock()
 
 _CURL_URL_RE = re.compile(r'^\s*url\s*=\s*"?([^"\s]+)"?\s*$', re.IGNORECASE)
@@ -101,13 +112,21 @@ def telegram(text):
         print(f"telegram failed: {type(exc).__name__} {getattr(exc, 'code', '')}".rstrip(), flush=True)
 
 
+def _paths():
+    return ("public", "tailscale") if TS_ENABLED else ("public",)
+
+
 def check(now, prober=probe_vm2):
     """Return the message to send, if the silent/alive state just changed."""
     with lock:
-        if not state["silent"] and now - state["last"] > SILENCE:
-            state["silent"] = True
-        else:
+        stale = {p for p in _paths() if now - state[f"last_ping_{p}"] > SILENCE}
+        if stale != set(_paths()):
+            # At least one path still has pings: the lab is not silent.
+            return _path_change(stale)
+        state["path_stale"] = set()
+        if state["silent"]:
             return None
+        state["silent"] = True
     vm2_alive = prober()
     if vm2_alive is True:
         return DOWN_VM1_ONLY_TEXT.format(SILENCE)
@@ -116,17 +135,35 @@ def check(now, prober=probe_vm2):
     return DOWN_TEXT.format(SILENCE)
 
 
-def ping(now):
+def _path_change(stale):
+    """One message when exactly one path goes stale or comes back (caller holds lock)."""
+    before = state["path_stale"]
+    state["path_stale"] = set(stale)
+    if state["silent"]:
+        return None
+    went = sorted(stale - before)
+    if went:
+        other = next(p for p in _paths() if p != went[0])
+        return PATH_STALE_TEXT.format(PATH_NAMES[went[0]], SILENCE, PATH_NAMES[other])
+    back = sorted(before - stale)
+    if back:
+        return PATH_BACK_TEXT.format(PATH_NAMES[back[0]])
+    return None
+
+
+def ping(now, channel="public"):
     with lock:
-        state["last"] = now
+        state[f"last_ping_{channel}"] = now
         if state["silent"]:
             state["silent"] = False
+            state["path_stale"] = {p for p in _paths() if p != channel}
             return UP_TEXT
     return None
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 10
+    channel = "public"
 
     def do_POST(self):
         # SEC-04: verify path and Bearer token BEFORE reading any request body,
@@ -154,14 +191,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._reply(413)
         if length > 0:
             self.rfile.read(length)
-        message = ping(time.time())
+        message = ping(time.time(), self.channel)
         if message:
             telegram(message)
         self._reply(200)
 
     def do_GET(self):
         with lock:
-            body = {"silent": state["silent"], "since_last_ping": round(time.time() - state["last"], 1)}
+            now = time.time()
+            body = {"silent": state["silent"],
+                    "since_last_ping": {p: round(now - state[f"last_ping_{p}"], 1) for p in _paths()}}
         self._reply(200 if self.path == "/healthz" else 404, json.dumps(body).encode())
 
     def _reply(self, code, body=b""):
@@ -174,6 +213,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         return
+
+
+def make_handler(channel):
+    """Handler for one listener; the channel says which path the ping came over."""
+    return type(f"Handler_{channel}", (Handler,), {"channel": channel})
 
 
 def watch():
@@ -203,5 +247,11 @@ if __name__ == "__main__":
         threading.Thread(target=heartbeat_loop, daemon=True).start()
     else:
         print("external heartbeat: disabled (no hb-b credential loaded)", flush=True)
-    addr = (os.environ.get("DEADMAN_LISTEN", "127.0.0.1"), int(os.environ.get("DEADMAN_PORT", "9097")))
-    http.server.ThreadingHTTPServer(addr, Handler).serve_forever()
+    port = int(os.environ.get("DEADMAN_PORT", "9097"))
+    if TS_ENABLED:
+        ts_server = http.server.ThreadingHTTPServer((TS_LISTEN, port), make_handler("tailscale"))
+        threading.Thread(target=ts_server.serve_forever, daemon=True).start()
+    else:
+        print("deadman: DEADMAN_LISTEN_TS not set, only the public path is watched", flush=True)
+    addr = (os.environ.get("DEADMAN_LISTEN", "127.0.0.1"), port)
+    http.server.ThreadingHTTPServer(addr, make_handler("public")).serve_forever()

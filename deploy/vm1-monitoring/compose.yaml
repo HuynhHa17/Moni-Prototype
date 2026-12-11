@@ -120,13 +120,20 @@ services:
     environment:
       AM_TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:--1000000000000}"
       AM_DEADMAN_URL: "${DEADMAN_URL:-}"
+      # L11: second path to the same deadman over Tailscale (http://<EC2 Tailscale IP>:9097).
+      AM_DEADMAN_TS_URL: "${DEADMAN_TS_URL:-}"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         sed "s/chat_id: -1000000000000$$/chat_id: $${AM_TELEGRAM_CHAT_ID:--1000000000000}/" \
           /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
-        if [ -n "$$AM_DEADMAN_URL" ]; then
-          sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:\n      - url: $${AM_DEADMAN_URL%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token|" /tmp/alertmanager.yml
+        dm_hooks=""
+        for dm_url in "$$AM_DEADMAN_URL" "$$AM_DEADMAN_TS_URL"; do
+          [ -n "$$dm_url" ] || continue
+          dm_hooks="$$dm_hooks\n      - url: $${dm_url%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token"
+        done
+        if [ -n "$$dm_hooks" ]; then
+          sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:$$dm_hooks|" /tmp/alertmanager.yml
         else
           sed -i '/# __DEADMAN_WEBHOOK__/d' /tmp/alertmanager.yml
         fi

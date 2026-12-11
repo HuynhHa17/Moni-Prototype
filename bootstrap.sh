@@ -273,6 +273,8 @@ case "$ROLE" in
     GF_PG_PASS="$(read_env_var GRAFANA_PG_PASSWORD "$ENV_FILE")"
     TG_TOKEN="$(read_env_var TELEGRAM_BOT_TOKEN "$ENV_FILE")"
     DEADMAN_URL_VAL="$(read_env_var DEADMAN_URL "$ENV_FILE")"
+    # L11: the Tailscale path to deadman needs the same token file.
+    [[ -n "$DEADMAN_URL_VAL" ]] || DEADMAN_URL_VAL="$(read_env_var DEADMAN_TS_URL "$ENV_FILE")"
 
     require_non_placeholder "WORKLOAD_IP" "$WORKLOAD_IP_VAL"
     check_local_bind_ip "MONITORING_BIND_IP" "$MON_BIND_IP" 0
@@ -327,7 +329,7 @@ case "$ROLE" in
 
     if [[ -n "$DEADMAN_URL_VAL" ]]; then
       if [[ "$DRY_RUN" -eq 0 ]]; then
-        [[ -s "$DM_FILE" ]] || fail "DEADMAN_URL is set in ${ENV_FILE}, but ${DM_FILE} is missing or empty."
+        [[ -s "$DM_FILE" ]] || fail "DEADMAN_URL or DEADMAN_TS_URL is set in ${ENV_FILE}, but ${DM_FILE} is missing or empty."
         sudo_prefix chmod 600 "$DM_FILE" 2>/dev/null || true
         sudo_prefix chown 65534 "$DM_FILE" 2>/dev/null || true
       else
