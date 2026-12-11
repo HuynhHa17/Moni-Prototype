@@ -451,7 +451,7 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         self.assertEqual((outcomes, code), (["new"], 200))
         self.assertEqual(rig.tg.calls, [])
         self.assertEqual(rig.metrics.telegram_errors, 1)
-        self.assertIn("moni_engine_telegram_errors_total 1", rig.metrics.render())
+        self.assertIn('moni_engine_telegram_errors_total{reason="other"} 1', rig.metrics.render())
 
         rig.clock.advance(5)
         rig.engine.tick()
@@ -1187,11 +1187,12 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(roots, ["anomaly:workload-vm2", "workload-vm2"])
 
     def test_anomaly_outside_the_dag_still_gets_an_anomaly_card(self):
-        """Lab 07/12, incident #18: AlertmanagerNotificationFailed on monitoring-vm1
-        (not a DAG node) came out as a red outage card rooted at alert:<fp>."""
+        """Lab 07/12, incident #18: an anomaly on monitoring-vm1 (not a DAG node) came
+        out as a red outage card rooted at alert:<fp>. (Then AlertmanagerNotificationFailed;
+        since L12 that one bypasses the Engine, so another self-monitoring anomaly.)"""
         rig = Rig(self, dag=vm2_topology())
-        rig.send(alert("AlertmanagerNotificationFailed", "fp-am", at(0), severity="critical",
-                       host="monitoring-vm1", integration="webhook", moni_state="anomaly"))
+        rig.send(alert("PrometheusTSDBNearCap", "fp-am", at(0), severity="critical",
+                       host="monitoring-vm1", moni_state="anomaly"))
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["anomaly:monitoring-vm1"])
         self.assertEqual(incidents[0]["blast_radius"], {})
@@ -1199,6 +1200,28 @@ class AnomalyTests(unittest.TestCase):
         self.assertIn("[ANOMALY] Bất thường", text)
         self.assertIn("tại: monitoring-vm1", text)
         self.assertNotIn("alert:", text)
+
+    def test_l7_container_alert_names_the_container(self):
+        """L7: lab 11/12 #55 said ContainerHighMemory@workload-vm2 without naming alloy."""
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("ContainerHighMemory", "fp-mem", at(0), host="workload-vm2", moni_state="anomaly",
+                       container_label_com_docker_compose_project="moni-workload",
+                       container_label_com_docker_compose_service="alloy"))
+        text = rig.tg.of("send")[0][2]
+        self.assertIn("ContainerHighMemory@workload-vm2/alloy", text)
+
+    def test_l12_alertmanager_delivery_alert_bypasses_the_engine(self):
+        """L12: it is about the path to the Engine, so it goes to telegram-direct only.
+        Lab 11/12 #59: the Reconciler pulled it from Alertmanager into a second card."""
+        from storage import reconciler as recmod
+        self.assertIn("AlertmanagerNotificationFailed", app.BYPASS_ALERTS)
+        self.assertIn("AlertmanagerNotificationFailed", recmod.BYPASS_ALERTS)
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("AlertmanagerNotificationFailed", "fp-am", at(0), severity="critical",
+                       host="monitoring-vm1", integration="webhook", receiver_name="engine",
+                       moni_state="anomaly"))
+        self.assertEqual(rig.incidents(), [])
+        self.assertEqual(rig.tg.of("send"), [])
 
     def test_unmapped_outage_still_uses_the_per_alert_card(self):
         rig = Rig(self, dag=vm2_topology())
@@ -2280,3 +2303,154 @@ class RecoveryTransitionRoundTests(unittest.TestCase):
             self.check(rig, card["id"], fast_ids, f"hồi phục {rig.clock.now()}")
         self.assertFalse([c for c in rig.tg.calls if len(c) > 2 and "tăng lên CRITICAL" in str(c[2])
                           and f"#{card['id']} " in str(c[2])], "thẻ anomaly cũ không bị nâng CRITICAL")
+
+
+def gpu_topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "gpu-0", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["gpu-sim"]},
+    ]})
+
+
+def gpu_alert(name, fingerprint, starts, state, severity="critical"):
+    return alert(name, fingerprint, starts, severity=severity, host="workload-vm2",
+                 service="gpu-0", job="gpu", moni_state=state)
+
+
+class ReopenScopeTests(unittest.TestCase):
+    """ENG-10 (lab 11/12, incident #47): a new signal on the root node itself is a new
+    incident; only the same signal flapping reopens the old one, and a reopen rings."""
+
+    run_for = RecoveryPhaseTests.run_for
+
+    def replies(self, rig):
+        return rig.tg.of("reply")
+
+    def close_gpu_lost(self, rig, with_overheat=False):
+        self.lost = gpu_alert("GpuLost", "fp-gpu-lost", at(0), "down")
+        rig.send(self.lost)
+        self.run_for(rig, 60)
+        if with_overheat:
+            self.heat = gpu_alert("GpuOverheat", "fp-gpu-heat", at(60), "anomaly", "warning")
+            rig.send(self.heat)
+            self.run_for(rig, 60)
+        incs = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incs], ["gpu-0"])
+        inc_id = incs[0]["id"]
+        if with_overheat:
+            eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-gpu-heat", at(60))
+            self.assertIn(eid, dict(rig.links(inc_id)), "GpuOverheat nằm trong sự cố A")
+        done = [resolved(self.lost, at(600))] + ([resolved(self.heat, at(600))] if with_overheat else [])
+        rig.clock.advance(600 - (rig.clock.now() - parse_time(at(0))))
+        rig.send(*done)
+        self.run_for(rig, 120)
+        self.assertEqual(rig.incident(inc_id)["status"], "resolved")
+        return inc_id
+
+    def test_t13_new_signal_on_closed_root_opens_a_new_incident(self):
+        rig = Rig(self, dag=gpu_topology(), clock=SimulatedClock(at(0)))
+        a = self.close_gpu_lost(rig)
+        sends = len(rig.tg.of("send"))
+        rig.send(gpu_alert("GpuEccDoubleBit", "fp-gpu-ecc", at(1020), "anomaly"))
+        self.run_for(rig, 60)
+        self.assertEqual(rig.incident(a)["status"], "resolved", "A vẫn đóng")
+        new = [i for i in rig.incidents() if i["id"] != a]
+        self.assertEqual(len(new), 1, "lỗi ECC là sự cố mới B")
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-gpu-ecc", at(1020))
+        self.assertNotIn(eid, dict(rig.links(a)))
+        self.assertEqual(len(rig.tg.of("send")) - sends, 1, "1 sendMessage mới cho B")
+
+    def test_t14_same_signal_flapping_reopens_and_rings(self):
+        rig = Rig(self, dag=gpu_topology(), clock=SimulatedClock(at(0)))
+        a = self.close_gpu_lost(rig, with_overheat=True)
+        rig.send(gpu_alert("GpuOverheat", "fp-gpu-heat", at(1020), "anomaly", "warning"))
+        self.run_for(rig, 60)
+        self.assertEqual([i["id"] for i in rig.incidents()], [a], "không tạo sự cố mới")
+        self.assertEqual(rig.incident(a)["status"], "open", "mở lại A")
+        rings = [c for c in self.replies(rig) if "mở lại" in c[2]]
+        self.assertEqual(len(rings), 1, "1 tin reply reo chuông")
+        self.assertIn(f"#{a}", rings[0][2])
+        self.assertIn("GpuOverheat@gpu-0", rings[0][2])
+
+    def test_t15_consequence_on_another_node_still_joins_closed_db_incident(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        # Same outage as RecoveryPhaseTests.db_outage, then the tail ends and the incident closes.
+        helper = RecoveryPhaseTests("test_t6_db_outage_tail_stays_on_one_incident")
+        helper.assertEqual, helper.assertIsNotNone, helper.assertIsNone = (
+            self.assertEqual, self.assertIsNotNone, self.assertIsNone)
+        inc_id = helper.db_outage(rig)
+        rig.send(resolved(helper.fast_cat, at(600)), resolved(helper.fast_ord, at(600)),
+                 resolved(helper.backup, at(600)))
+        self.run_for(rig, 120)
+        self.assertEqual(rig.incident(inc_id)["status"], "resolved")
+        rig.send(slo("ServiceSloSlowBurn", "fp-ord-slow", at(735), "order-api"))
+        self.run_for(rig, 60)
+        self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "nhập vào sự cố DB như ENG-07")
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-ord-slow", at(735))
+        self.assertEqual(dict(rig.links(inc_id)).get(eid), "symptom")
+        # L4: lab 11/12 #51, #56: a consequence on another node only edits the card.
+        self.assertEqual([c for c in self.replies(rig) if "mở lại" in c[2]], [],
+                         "mở lại vì hệ quả ở nút khác: chỉ sửa thẻ, không reo")
+
+    def test_t16_new_signal_on_recovering_root_is_not_grouped(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        helper = RecoveryPhaseTests("test_t6_db_outage_tail_stays_on_one_incident")
+        helper.assertEqual, helper.assertIsNotNone, helper.assertIsNone = (
+            self.assertEqual, self.assertIsNotNone, self.assertIsNone)
+        inc_id = helper.db_outage(rig)
+        self.run_for(rig, 60)
+        self.assertIsNotNone(rig.incident(inc_id).get("recovering_since"), "đang hồi phục")
+        rig.send(alert("PostgresTooManyConnections", "fp-pg-conn", at(675), severity="warning",
+                       host="workload-vm2", service="postgres", job="postgres", moni_state="anomaly"))
+        self.run_for(rig, 60)
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-pg-conn", at(675))
+        self.assertNotIn(eid, dict(rig.links(inc_id)), "tín hiệu mới trên gốc không bị gom")
+        new = [i for i in rig.incidents() if i["id"] != inc_id]
+        self.assertEqual(len(new), 1, "sự cố mới")
+
+
+def _example_inventory():
+    """inventory.example.yml compiled the way bootstrap does (render_targets)."""
+    import importlib.util
+    root = pathlib.Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location("moni_render", root / "src/tools/render_targets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    inv = mod.read_inventory(root / "deploy/inventories/inventory.example.yml")
+    for i, host in enumerate(inv["hosts"]):
+        if host.get("address") == "CHANGE_ME":
+            host["address"] = f"100.64.0.{20 + i}"
+    return inv, mod.build_targets_from_inventory(inv)
+
+
+def _public_probe_down(labels, starts):
+    keep = {k: v for k, v in labels.items() if k in ("host", "service", "path", "target_id")}
+    return alert("ServiceHttpDown", "fp-" + labels["target_id"], starts, job="http",
+                 severity="critical", moni_state="down", **keep)
+
+
+class IngressTopologyTests(unittest.TestCase):
+    """L10: Caddy is a DAG node; the public probes hang under it and their role."""
+
+    def setUp(self):
+        inv, targets = _example_inventory()
+        self.dag = dagmod.load_topology(inv["topology"])
+        self.public = [t["labels"] for t in targets["http.json"] if t["labels"].get("path") == "public"]
+
+    def test_caddy_down_is_one_incident_rooted_at_cloud_ingress(self):
+        rig = Rig(self, dag=self.dag)
+        rig.send(*[_public_probe_down(lb, at(30)) for lb in self.public])
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["cloud-ingress"])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"],
+                         ["public-catalog", "public-order", "public-payment"])
+
+    def test_catalog_down_roots_at_catalog_api_and_impacts_public_catalog(self):
+        rig = Rig(self, dag=self.dag)
+        rig.send(alert("ExporterDown", "fp-exp-cat", at(30), host="cloud-workload", job="shop-api",
+                       node="catalog-api", path="tailscale", moni_state="unknown"),
+                 *[_public_probe_down(lb, at(30)) for lb in self.public
+                   if lb["target_id"].startswith("http-cloud-catalog")])
+        roots = [i["root_cause"] for i in rig.incidents()]
+        self.assertEqual(roots, ["catalog-api"])
+        self.assertIn("public-catalog", rig.incidents()[0]["blast_radius"]["impacted"])

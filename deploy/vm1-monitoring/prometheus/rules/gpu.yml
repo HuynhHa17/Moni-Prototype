@@ -4,14 +4,16 @@
 groups:
   - name: gpu
     rules:
+      # L3: compared with the inventory (moni:gpu_expected from render_targets, like
+      # moni:container_expected), so a lost GPU stays lost until it comes back.
       - alert: GpuLost
         expr: |
           (
-            max_over_time(DCGM_FI_DEV_GPU_TEMP{job="gpu"}[10m])
-            unless
+            moni:gpu_expected
+            unless on(host, gpu)
             DCGM_FI_DEV_GPU_TEMP{job="gpu"}
           )
-          and on(job, instance)
+          and on(host)
           (up{job="gpu"} == 1)
         for: 1m
         labels:
@@ -20,7 +22,7 @@ groups:
           type: service
         annotations:
           summary: "GPU {{ $labels.gpu }} trên {{ $labels.host }} biến mất khỏi exporter"
-          description: "GPU {{ $labels.gpu }} có số liệu trong 10 phút qua nhưng nay không còn, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
+          description: "GPU {{ $labels.gpu }} có trong inventory (moni:gpu_expected) nhưng exporter không còn trả số liệu của nó, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
           action: "Xem XID gần nhất trên dashboard GPU, nvidia-smi và dmesg trên máy chủ GPU; GPU rớt bus cần reset hoặc khởi động lại máy."
           dashboard: "/d/moni-gpu/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#gpulost"

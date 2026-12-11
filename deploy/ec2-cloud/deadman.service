@@ -1,7 +1,8 @@
 [Unit]
 Description=Moni dead man's switch (CLN-03, SEC-04, MON-03)
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target tailscaled.service
+# L11: DEADMAN_LISTEN_TS binds the Tailscale IP, which exists only once tailscaled is up.
+After=network-online.target tailscaled.service
 
 [Service]
 Type=simple
@@ -11,6 +12,7 @@ EnvironmentFile=/etc/moni-deadman/deadman.env
 # MON-03 hb-b credential is NOT loaded here: a missing file would stop the unit
 # from starting. Install deadman-hb-b.conf as a drop-in once the URL file exists.
 ExecStart=/usr/bin/python3 /opt/moni-deadman/deadman.py
+# Restart until the Tailscale IP is assigned (bind fails with EADDRNOTAVAIL before that).
 Restart=always
 RestartSec=5
 NoNewPrivileges=true

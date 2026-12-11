@@ -62,9 +62,9 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         driver="demo.sh vpn-cut (tailscale down on EC2; payment-mock public probe stays UP)",
         theoretical_limit_s=75.0,
         expected_roots=("vpn-tunnel",),
-        expected_impacted=("catalog-api", "order-api"),
+        expected_impacted=("catalog-api", "order-api", "public-catalog", "public-order"),
         expected_cards=1,
-        raw_alerts_count=6,  # VpnTunnelDown, HostDown(ts), ExporterDown(node), ScrapePathLost(payment), 2x ServiceHttpDown(public)
+        raw_alerts_count=9,  # VpnTunnelDown, HostDown(ts), ExporterDown(node), ScrapePathLost(payment), 3x ServiceHttpDown(tailscale, L10), 2x ServiceHttpDown(public)
         simulated_detect_s=65.0,
         simulated_resolve_s=20.0,
         description="Tailscale VPN cut roots at vpn-tunnel with IMPACTED=[catalog-api, order-api] while payment-mock stays UP",
@@ -86,7 +86,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         driver="demo.sh db-down (docker stop postgres on VM2)",
         theoretical_limit_s=75.0,
         expected_roots=("workload-db",),
-        expected_impacted=("catalog-api", "order-api"),
+        expected_impacted=("catalog-api", "order-api", "public-catalog", "public-order"),
         expected_cards=1,
         raw_alerts_count=4,  # WorkloadDatabaseDown, ContainerDown(postgres), ServiceHttpDown(catalog, order)
         simulated_detect_s=64.0,
@@ -122,19 +122,32 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         driver="demo.sh payment-down (docker stop payment-mock on EC2)",
         theoretical_limit_s=75.0,
         expected_roots=("payment-mock",),
-        expected_impacted=("order-api",),
+        expected_impacted=("order-api", "public-order", "public-payment"),
         expected_cards=1,
-        raw_alerts_count=3,  # ServiceHttpDown(payment livez/readyz) + ServiceSloFastBurn(order-api)
+        raw_alerts_count=4,  # ServiceHttpDown(payment-mock tailscale, public-payment livez/readyz) + ServiceSloFastBurn(order-api)
         simulated_detect_s=63.0,
         simulated_resolve_s=16.0,
         description="Partial blast radius: payment-mock crash impacts order-api while catalog-api remains healthy",
+    ),
+    "caddy_down": ScenarioSpec(
+        name="caddy_down",
+        driver="demo.sh caddy-down (systemctl stop caddy on EC2; services stay UP over Tailscale)",
+        theoretical_limit_s=75.0,
+        expected_roots=("cloud-ingress",),
+        expected_impacted=("public-catalog", "public-order", "public-payment"),
+        expected_cards=1,
+        raw_alerts_count=7,  # ServiceHttpDown: /healthz + /{catalog,order,payment}/{readyz,livez}
+        simulated_detect_s=64.0,
+        simulated_resolve_s=18.0,
+        description="L10: Caddy down roots at cloud-ingress; the 3 public endpoints are IMPACTED, no service card",
     ),
     "vm2_host_outage": ScenarioSpec(
         name="vm2_host_outage",
         driver="VM2 poweroff / network isolate",
         theoretical_limit_s=75.0,
         expected_roots=("workload-vm2",),
-        expected_impacted=("cadvisor", "catalog-api", "gpu-0", "node-exporter", "order-api", "workload-db"),
+        expected_impacted=("cadvisor", "catalog-api", "gpu-0", "node-exporter", "order-api",
+                           "public-catalog", "public-order", "workload-db"),
         expected_cards=1,
         raw_alerts_count=9,  # HostDown + WorkloadDB + 2 ExporterDown + 2 ContainerDown + 2 ServiceHttpDown(public) + SLO(order)
         simulated_detect_s=66.0,
@@ -206,7 +219,8 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         driver="demo.sh vpn-and-cloud-down (tailscale down + EC2 services stop)",
         theoretical_limit_s=75.0,
         expected_roots=("cloud-workload", "vpn-tunnel"),
-        expected_impacted=("catalog-api", "order-api", "payment-mock"),
+        expected_impacted=("catalog-api", "cloud-ingress", "order-api", "payment-mock",
+                           "public-catalog", "public-order", "public-payment"),
         expected_cards=2,
         raw_alerts_count=6,
         simulated_detect_s=66.0,
@@ -364,8 +378,11 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
             ("HostDown", "cld-icmp", {"host": "cloud-workload", "path": "tailscale", "job": "icmp"}, "critical", "down", 0.0),
             ("ExporterDown", "cld-node", {"host": "cloud-workload", "path": "tailscale", "job": "node"}, "warning", "unknown", 0.0),
             ("ScrapePathLost", "spl-pay", {"host": "cloud-workload", "service": "payment-mock", "node": "payment-mock", "path": "tailscale", "job": "shop-api"}, "warning", "unknown", 0.0),
-            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "catalog-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-pub", {"host": "cloud-workload", "service": "order-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "cat-ts", {"host": "cloud-workload", "service": "catalog-api", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "ord-ts", {"host": "cloud-workload", "service": "order-api", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "pay-ts", {"host": "cloud-workload", "service": "payment-mock", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "ord-pub", {"host": "cloud-workload", "service": "public-order", "path": "public", "job": "http"}, "critical", "down", 0.0),
         ]
     elif spec.name in ("wan_slow", "catalog_slow", "http_latency_anomaly"):
         pairs = [
@@ -376,8 +393,8 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
         pairs = [
             ("WorkloadDatabaseDown", "pg", {"host": "workload-vm2", "service": "postgres", "job": "postgres"}, "critical", "down", 0.0),
             ("ContainerDown", "ctr-pg", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres"}, "warning", "down", 0.0),
-            ("ServiceHttpDown", "cat-readyz", {"host": "cloud-workload", "service": "catalog-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-readyz", {"host": "cloud-workload", "service": "order-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "cat-readyz", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "ord-readyz", {"host": "cloud-workload", "service": "public-order", "path": "public", "job": "http"}, "critical", "down", 0.0),
         ]
     elif spec.name == "payment_fault":
         pairs = [
@@ -386,10 +403,16 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
         ]
     elif spec.name == "payment_outage":
         pairs = [
-            ("ServiceHttpDown", "pay-livez", {"host": "cloud-workload", "service": "payment-mock", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "pay-readyz", {"host": "cloud-workload", "service": "payment-mock", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "pay-ts", {"host": "cloud-workload", "service": "payment-mock", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "pay-livez", {"host": "cloud-workload", "service": "public-payment", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "pay-readyz", {"host": "cloud-workload", "service": "public-payment", "path": "public", "job": "http"}, "critical", "down", 0.0),
             ("ServiceSloFastBurn", "slo-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "critical", "anomaly", 0.0),
         ]
+    elif spec.name == "caddy_down":
+        pairs = [("ServiceHttpDown", "ingress", {"host": "cloud-workload", "service": "cloud-ingress", "path": "public", "job": "http"}, "critical", "down", 0.0)]
+        for role in ("catalog", "order", "payment"):
+            for kind in ("readyz", "livez"):
+                pairs.append(("ServiceHttpDown", f"{role}-{kind}", {"host": "cloud-workload", "service": f"public-{role}", "path": "public", "job": "http"}, "critical", "down", 0.0))
     elif spec.name == "vm2_host_outage":
         pairs = [
             ("HostDown", "icmp", {"host": "workload-vm2", "job": "icmp"}, "critical", "down", 0.0),
@@ -398,8 +421,8 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
             ("ExporterDown", "exp-cad", {"host": "workload-vm2", "node": "cadvisor", "job": "cadvisor"}, "warning", "unknown", 0.0),
             ("ContainerDown", "ctr-pg", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres"}, "warning", "down", 0.0),
             ("ContainerDown", "ctr-exp", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres-exporter"}, "warning", "down", 0.0),
-            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "catalog-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-pub", {"host": "cloud-workload", "service": "order-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "ord-pub", {"host": "cloud-workload", "service": "public-order", "path": "public", "job": "http"}, "critical", "down", 0.0),
             ("ServiceSloFastBurn", "slo-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "critical", "anomaly", 0.0),
         ]
     elif spec.name == "disk_almost_full":
@@ -425,8 +448,8 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
             ("CloudVmStatusCheckFailed", "cw-ec2", {"node": "cloud-workload", "dimension_InstanceId": "i-0123456789abcdef0", "path": "public_api"}, "critical", "down", 0.0),
             ("HostDown", "cld-icmp", {"host": "cloud-workload", "path": "tailscale", "job": "icmp"}, "critical", "down", 0.0),
             ("ExporterDown", "cld-node", {"host": "cloud-workload", "path": "tailscale", "job": "node"}, "warning", "unknown", 0.0),
-            ("ServiceHttpDown", "pay-pub", {"host": "cloud-workload", "service": "payment-mock", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "catalog-api", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "pay-pub", {"host": "cloud-workload", "service": "public-payment", "path": "public", "job": "http"}, "critical", "down", 0.0),
+            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
         ]
     elif spec.name == "gpu_lost":
         pairs = [("GpuLost", "gpu-lost", {"host": "workload-vm2", "gpu": "0", "service": "gpu-0", "job": "gpu"}, "critical", "down", 0.0)]
@@ -1018,14 +1041,21 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args, deps: LiveDeps | None =
     )
 
 
-def wait_cooldown(deps: LiveDeps, min_s: float, max_s: float = COOLDOWN_MAX_S) -> int:
+def wait_cooldown(deps: LiveDeps, min_s: float, max_s: float = COOLDOWN_MAX_S,
+                  prev_resolved: float | None = None) -> int:
     """Wait until no incident is open and only Watchdog fires, at least min_s.
 
+    ENG-10: also wait until prev_resolved + RECOVERY_HOLD + 30 s, otherwise the same
+    signal on the same root is grouped into the previous incident as a flap.
     Returns 1 (dirty start) when max_s passes first; the next trial runs anyway.
     """
     start = deps.now()
+    hold_until = prev_resolved + _recovery_hold_s() + 30.0 if prev_resolved is not None else None
     while True:
         elapsed = deps.now() - start
+        if hold_until is not None and deps.now() < hold_until:
+            deps.sleep(min(POLL_S, hold_until - deps.now()))
+            continue
         try:
             clean = (deps.db.open_incident_count() == 0
                      and all(name == "Watchdog" for name in deps.firing_alertnames()))
@@ -1047,7 +1077,8 @@ def run_live_benchmark(selected: list[ScenarioSpec], n: int, args, deps: LiveDep
     first = True
     for spec in selected:
         for trial in range(1, n + 1):
-            dirty = 0 if first else wait_cooldown(deps, args.cooldown)
+            prev = _epoch(records[-1].resolved_at_iso) if records and records[-1].resolved_at_iso not in (NA, ERROR) else None
+            dirty = 0 if first else wait_cooldown(deps, args.cooldown, prev_resolved=prev)
             first = False
             records.append(run_live_trial(spec, trial, args, deps, run_id=run_id, dirty_start=dirty))
     return records

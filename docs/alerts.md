@@ -39,13 +39,13 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | TargetMissing | `collection` | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | `collection` | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
 | PrometheusRuleEvaluationFailures | `collection` | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
-| AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
+| AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0`; `integration="webhook"` im khi `EngineDown`/Engine chưa sẵn sàng/`cloud-ingress` down/`VpnTunnelDown` trong 10m | 2m | integration, reason |
 | PrometheusTSDBNearCap | `collection` | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
 | CpuUsageAnomaly | `noise` | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
 | HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
 | HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
 | WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
-| GpuLost | `service` | critical | series `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` có trong 10 phút qua nhưng nay mất, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
+| GpuLost | `service` | critical | `moni:gpu_expected` (inventory, `gpu_count`) không có `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` tương ứng, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
 | GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
 | GpuOverheat | `service` | warning | `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` | 2m | host, gpu, service=`gpu-<n>` |
 | VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
@@ -56,6 +56,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
+| EngineTelegramSendFailing | `collection` | critical | `increase(moni_engine_telegram_errors_total{job="webhook"}[10m]) > 0` | 5m | job, instance, reason |
 | EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
@@ -77,8 +78,9 @@ sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
 | 🟢 `[RECOVERING]` | Gốc đã ổn, còn cảnh báo hệ quả firing | "Đang hồi phục từ `HH:MM:SS` · gốc đã ổn sau `X` phút · còn `N` cảnh báo hệ quả: …" |
 | ✅ `[RESOLVED]` | Hết hệ quả, hoặc hết thời gian giữ | "Đã đóng `HH:MM:SS`"; nếu hết giờ giữ mà còn hệ quả: "Hệ quả còn đang tự hết (không mở thẻ mới): …" |
 
-- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc gốc hoặc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ServiceSloSlowBurn` bắt đầu sau khi ngân sách lỗi bị đốt). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
-- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ.
+- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ServiceSloSlowBurn` bắt đầu sau khi ngân sách lỗi bị đốt). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
+- ENG-10: trên **chính nút gốc**, chỉ cảnh báo có `alertname` đã nằm trong sự cố (cùng tín hiệu bật lại) mới vào sự cố này. Tín hiệu mới trên nút gốc (ví dụ `GpuEccDoubleBit` sau `GpuLost` ở `gpu-0`) là sự cố mới, thẻ mới.
+- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ. Chỉ khi tín hiệu mở lại nằm **trên chính nút gốc** (lỗi gốc quay lại) mới có thêm tin trả lời vào thẻ `🔁 Sự cố #N mở lại: <alertname>@<nút>` (có chuông); mở lại vì hệ quả ở nút khác (ví dụ đuôi SLO của `order-api` sau `db-down`) chỉ sửa thẻ, không reo (L4). **Cơ sở S:** lỗi gốc quay lại là cảnh báo mới với người trực, mà Telegram không reo khi sửa tin; đuôi hệ quả của một sự cố đã báo thì không cần gọi người dậy lần nữa (lab 11/12, #51 và #56 reo 2 lần vì đuôi SLO).
 - Hết thời gian giữ mà còn cảnh báo `anomaly` firing thì các cảnh báo đó là **residual**: không mở hay tham gia thẻ mới cho tới khi tự resolved. Lần firing mới (`starts_at` mới) xử lý bình thường.
 - Gốc lỗi lại trong lúc hồi phục: thẻ quay về 🔴, không mở sự cố mới.
 - "↪ được thay thế" chỉ còn dùng khi đổi phiên bản DAG (ENG-04).
@@ -125,16 +127,19 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## ServiceHttpDown
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
-  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`, mỗi vai trò hai probe: `/catalog/livez`, `/catalog/readyz`, `/order/livez`, `/order/readyz`, `/payment/livez`, `/payment/readyz`.
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời `ok` (`service: cloud-ingress`, module `http_ingress`), và mỗi vai trò hai probe `/{role}/livez`, `/{role}/readyz` (`service: public-catalog`, `public-order`, `public-payment`; L10).
+  - Qua Tailscale (`path="tailscale"`) tới cổng metrics của từng vai trò `:9791–9793/metrics` (`service: catalog-api`, `order-api`, `payment-mock`; module `http_metrics`, body phải có dòng `# TYPE`; L10b). Container dừng thì chính vai trò đó DOWN, không chỉ UNKNOWN như `ExporterDown`.
   - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana), không dùng `http_app` của shop-api. Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
   - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
 - **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
   - `/livez` đạt (`200`) nhưng `/readyz` của `catalog-api` và `order-api` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `catalog-api` và `order-api` thuộc `IMPACTED`; `payment-mock` không bị ảnh hưởng.
   - Probe của `payment-mock` lỗi khi `pg_up = 1` → gốc là **`payment-mock`**, `order-api` thuộc `IMPACTED`.
-  - Mọi probe của `EC2` cùng lỗi → xem `HostDown` của `cloud-workload` hoặc Caddy trên `EC2`.
+  - `/healthz` và mọi probe public lỗi nhưng probe Tailscale vẫn đạt → gốc **`cloud-ingress`** (Caddy), `public-*` thuộc `IMPACTED`; không có thẻ cho service. Kiểm `systemctl status caddy` trên `EC2`, log Caddy ở journald (`journalctl -u caddy`).
+  - Một vai trò lỗi cả Tailscale lẫn public → gốc là vai trò đó, `public-<role>` thuộc `IMPACTED`.
+  - Mọi probe của `EC2` cùng lỗi → xem `HostDown` của `cloud-workload`.
 - **Kiểm tra đầu tiên:** trên host đích chạy `docker compose ps`, xem log container tương ứng và `curl` tới URL trong nhãn `instance` từ `VM1`.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
-- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp). Topology đường public (`cloud-ingress` → `public-<role>` ← `<role>`) — **S**: mọi request public đi qua Caddy rồi mới tới vai trò, nên endpoint public cần cả hai (gate ALL).
 
 ## ContainerDown
 
@@ -168,6 +173,8 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Quan sát:** cAdvisor working set của một container có Compose labels vượt
   70% memory limit hữu hạn liên tục 2 phút. Đây là ngưỡng provisional cho lab,
   không phải giới hạn hiệu năng đã được thống nhất.
+- **Trên thẻ:** dòng "Tín hiệu" ghi `ContainerHighMemory@<host>/<service Compose>`,
+  ví dụ `ContainerHighMemory@workload-vm2/alloy` (L7), để biết container nào.
 - **Kiểm tra đầu tiên:** trên VM1 đối chiếu
   `container_memory_working_set_bytes` và
   `container_spec_memory_limit_bytes` theo cùng host/project/service/container.
@@ -289,11 +296,17 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## AlertmanagerNotificationFailed
 
-- **Quan sát:** Alertmanager không gửi được thông báo tới kênh tích hợp (`webhook`, `telegram`, ...) trong 5 phút gần nhất.
+- **Quan sát:** Alertmanager không gửi được thông báo tới một kênh trong 5 phút gần nhất. Alertmanager 0.28.1 chỉ xuất nhãn `integration` và `reason`, **không có `receiver_name`** (đã kiểm `/metrics` trên VM1, L12b), nên Engine và deadman cùng là `integration="webhook"`, không tách được bằng metric. Vì vậy lỗi `webhook` bị im khi **nguyên nhân đã có cảnh báo** trong 10 phút gần nhất (L12, L12b):
+  - `EngineDown` bắn hoặc `moni_engine_ready == 0`: Engine tắt, Alertmanager còn gửi lại một lúc sau khi Engine lên;
+  - `probe_success{service="cloud-ingress"} == 0`: Caddy hỏng, đường public tới deadman mất (thẻ `cloud-ingress`, L10);
+  - `VpnTunnelDown`: đường Tailscale tới deadman mất.
+
+  Lỗi của kênh khác (`telegram`, …) luôn bắn. Điểm mù: deadman tự hỏng trong khi Engine, Caddy, VPN đều khoẻ thì rule bắn, nhưng trường hợp đó là lỗi gửi thật.
+- **Đường báo:** chỉ `telegram-direct`, không qua Engine (`BYPASS_ALERTS` của Engine và Reconciler, không vào `EngineFailOpenRelay`), vì nó nói về chính đường gửi tới Engine.
 - **Kiểm tra đầu tiên:** kiểm tra log `alertmanager`, trạng thái `webhook` (`/health`), sức khỏe PostgreSQL hoặc kết nối mạng/token Telegram.
 - **Không kết luận:** sự cố đã được xử lý; người trực hoặc kho lịch sử có thể đang bị thiếu bản ghi.
 - **Hết cảnh báo:** khi không còn lượt gửi thất bại trong cửa sổ 5 phút.
-- **Cơ sở tham số:** `increase[5m] > 0` — **S**: bất kỳ lần gửi lỗi nào cũng là lỗi (ngưỡng 0). `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
+- **Cơ sở tham số:** `increase[5m] > 0` — **S**: bất kỳ lần gửi lỗi nào cũng là lỗi (ngưỡng 0). Cửa sổ loại trừ 10 phút sau `EngineDown` — **S**: dài hơn `repeat_interval` 5m của Alertmanager, đủ để các lượt gửi lại dồn ứ hết. `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## PrometheusTSDBNearCap
 
@@ -390,6 +403,16 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
 - **Cơ sở tham số:** `> 300 s`, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: độ trễ xử lý tối đa thực tế của Engine).
 
+## EngineTelegramSendFailing
+
+- **Quan sát:** Engine gọi Telegram thất bại liên tục ít nhất 5 phút (`moni_engine_telegram_errors_total` tăng trong cửa sổ 10 phút). Nhãn `reason`: `chat_migrated` (nhóm lên supergroup, chat ID đổi), `rate_limited` (429), `other` (bot bị kick, token sai, mạng).
+- **Đường báo:** `telegram-direct`, không qua Engine (`BYPASS_ALERTS`). Nếu chính kênh Telegram hỏng (cùng bot, cùng chat) thì tin này cũng không tới: khi đó hb-a ngừng ping (`moni-hb-a.sh` không ping khi rule này hoặc `AlertmanagerNotificationFailed` đang active) và healthchecks.io báo qua **bot riêng** của nó, kênh duy nhất không dùng chung bot và chat với Moni.
+- **Kiểm tra đầu tiên:** log webhook trên `VM1`. Với `chat_migrated` có dòng ERROR `chat ID đã đổi thành <id>, cập nhật TELEGRAM_CHAT_ID`: sửa `TELEGRAM_CHAT_ID` trong `.env` của `VM1` và `/etc/moni-deadman/deadman.env` trên `EC2`, rồi restart webhook, alertmanager và deadman. Engine **không** tự đổi chat ID: quyết định đó thuộc người vận hành.
+- **Gửi lại (L2):** theo từng sự cố, Telegram từ chối vĩnh viễn (400/401/403) thì Engine chờ 5 s, 10 s, 20 s … tối đa 300 s mới gọi lại; 429 thì chờ đúng `retry_after`; gửi được thì xoá bộ đếm. Những vòng bị bỏ qua vì đang chờ không tính là lỗi. **Cơ sở S:** lỗi vĩnh viễn không tự hết, gửi lại mỗi vòng 5 s chỉ dội Telegram và log (lab 11/12, sự cố #48: 45 lần gửi lỗi trong 4 phút); trần 300 s vẫn giữ bộ đếm lỗi tăng trong cửa sổ 10 phút của rule.
+- **Không kết luận:** sự cố đã được báo; trong lúc rule này bắn, thẻ sự cố mới có thể không tới ai.
+- **Hết cảnh báo:** khi không còn lỗi Telegram mới trong 10 phút.
+- **Cơ sở tham số:** `increase[10m] > 0`, `for: 5m` — **S** (L1, lab 11/12: chat ID đổi, khoảng 30 phút không thẻ nào tới mà không có cảnh báo). Lỗi Telegram của Engine được gửi lại sau vài giây, nên một kênh hỏng làm bộ đếm tăng liên tục; `for: 5m` để một lỗi mạng ngắn tự hết không thành tin. Lưu ý: chỉ một lỗi lẻ cũng giữ `increase[10m] > 0` đủ 10 phút, nên vẫn có thể bắn ở phút thứ 5–10.
+
 ## EngineFailOpenRelay
 
 - **Quan sát:** Engine ngừng được Prometheus thu thập (`up{job="webhook"} != 1`)
@@ -438,12 +461,12 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## GpuLost
 
-- **Quan sát:** GPU có số liệu (`DCGM_FI_DEV_GPU_TEMP{job="gpu"}`) trong 10 phút qua nhưng nay mất, trong khi exporter vẫn trả lời (`up{job="gpu"} == 1`), liên tục 1 phút. Trên lab là `gpu-sim` lỗi `lost` (XID 79 trong 60 giây rồi GPU biến mất); trên máy thật là GPU rớt khỏi bus PCIe.
+- **Quan sát:** một GPU có trong inventory (`moni:gpu_expected{host, gpu, service}`, sinh từ `gpu_count` của host có profile `gpu`, mặc định 1) không có series `DCGM_FI_DEV_GPU_TEMP{job="gpu"}`, trong khi exporter vẫn trả lời (`up{job="gpu"} == 1`), liên tục 1 phút. Cảnh báo giữ suốt thời gian GPU vắng (L3: bản cũ dùng cửa sổ 10 phút nên tự hết sau 10 phút dù GPU vẫn mất, sự cố #48). Trên lab là `gpu-sim` lỗi `lost` (XID 79 trong 60 giây rồi GPU biến mất); trên máy thật là GPU rớt khỏi bus PCIe.
 - **Engine:** nhãn `service="gpu-<n>"` (gắn ở `metric_relabel_configs` của job `gpu`) đưa cảnh báo vào nút `gpu-0` của DAG (`depends_on: workload-vm2`). Gốc `gpu-0`, không có vùng ảnh hưởng; không đánh dấu cả `workload-vm2`.
 - **Không kết luận:** exporter chết — khi đó `up{job="gpu"} == 0` và là việc của `ExporterDown`, rule này không bắn.
 - **Kiểm tra đầu tiên:** XID gần nhất trên dashboard GPU, `nvidia-smi` và `dmesg` trên máy chủ GPU. Lab: `./demo.sh gpu-lost stop`.
 - **Hết cảnh báo:** khi series GPU xuất hiện lại.
-- **Cơ sở tham số:** cửa sổ 10 phút, `for: 1m` — **S**: GPU từng có số liệu trong 10 phút mà nay mất trong khi exporter vẫn sống; 10 phút dài hơn nhiều chu kỳ scrape nên không bắn vì một lần scrape hụt. Biểu thức chỉ dùng metric chuẩn của dcgm-exporter nên dùng được cho GPU thật.
+- **Cơ sở tham số:** so với inventory, `for: 1m` — **S**: inventory nói máy có bao nhiêu GPU (cùng cách với `moni:container_expected`), nên GPU vắng bao lâu thì cảnh báo bấy lâu; `for: 1m` (4 lần scrape) để không bắn vì một lần scrape hụt. Biểu thức chỉ dùng metric chuẩn của dcgm-exporter nên dùng được cho GPU thật; thêm GPU thì tăng `gpu_count`.
 
 ## GpuEccDoubleBit
 
@@ -454,7 +477,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## GpuOverheat
 
-- **Quan sát:** `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` liên tục 2 phút (`moni_state: anomaly`, warning). Lab: `gpu-sim` lỗi `fan` (nhiệt mục tiêu +30 °C, leo dần qua 3–4 phút, SM clock giảm xuống 1000 MHz khi ≥ 87 °C).
+- **Quan sát:** `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` liên tục 2 phút (`moni_state: anomaly`, warning). Lab: `gpu-sim` lỗi `fan` (nhiệt mục tiêu `max(95, bình thường + 30)` °C, leo dần qua 3–4 phút, SM clock giảm xuống 1000 MHz khi ≥ 87 °C). Mức sàn 95 °C (L9) — **S**: quạt hỏng thì GPU quá nhiệt ở mọi mức tải, kể cả lúc nghỉ; bản cũ chỉ +30 °C nên GPU nghỉ đứng ở khoảng 65 °C và không có thẻ.
 - **Kiểm tra đầu tiên:** quạt, luồng gió, nhiệt độ phòng máy và SM clock trên dashboard GPU.
 - **Hết cảnh báo:** khi nhiệt độ về dưới 85 °C.
 - **Cơ sở tham số:** 85 °C, `for: 2m` — **Đ**: gần ngưỡng giảm xung của GPU datacenter; chờ baseline.

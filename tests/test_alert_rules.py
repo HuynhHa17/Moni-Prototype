@@ -137,7 +137,7 @@ class EngineStateLabelTests(unittest.TestCase):
     """
 
     # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
-    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay"}
+    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing"}
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown",
                "WorkloadDatabaseDown", "CloudVmStatusCheckFailed", "GpuLost"}
     LOST_MEASUREMENT = {"ExporterDown", "ScrapePathLost", "ProbeScrapeFailed", "TargetMissing"}
@@ -229,6 +229,17 @@ class InventoryTopologyContractTests(unittest.TestCase):
 
     def test_rule_node_labels_resolve_in_dag(self):
         self.skipTest("node=mains belongs to the simulated DC rules; checked on the sim inventory")
+
+
+class AlertmanagerMetricLabelTests(unittest.TestCase):
+    """L12b: Alertmanager 0.28.1 exports alertmanager_notifications_* with only
+    integration and reason; a receiver_name matcher selects nothing (or everything)."""
+
+    def test_no_rule_matches_receiver_name_on_alertmanager_metrics(self):
+        for path in RULES:
+            for match in re.finditer(r"alertmanager_\w+\{[^}]*\}", path.read_text(encoding="utf-8")):
+                with self.subTest(rule_file=path.name, selector=match.group(0)):
+                    self.assertNotIn("receiver_name", match.group(0))
 
 
 if __name__ == "__main__":

@@ -56,10 +56,25 @@ Kiểm tra nhanh: `curl -s https://deadman.example.com/healthz` trả về `{"si
 ## Nối với VM1
 
 1. Chép cùng token sang `deploy/vm1-monitoring/alertmanager/deadman_token` trên `VM1` (file này được gitignore).
-2. Trong `.env` đặt `DEADMAN_URL=https://deadman.example.com`.
-3. Chạy `docker compose up -d alertmanager`. Khi khởi động, `compose.yaml` chèn `webhook_configs` (`<DEADMAN_URL>/ping`, Bearer token) vào receiver `deadman`.
+2. Trong `.env` đặt `DEADMAN_URL=https://deadman.example.com` (đường public, qua Caddy) và `DEADMAN_TS_URL=http://<IP Tailscale của EC2>:9097` (đường Tailscale, L11).
+3. Chạy `docker compose up -d alertmanager`. Khi khởi động, `compose.yaml` chèn vào receiver `deadman` một `webhook_configs` cho mỗi URL đã đặt (`<URL>/ping`, cùng Bearer token).
 
-Để trống `DEADMAN_URL` thì receiver `deadman` không có đích, `Watchdog` bị bỏ qua lặng lẽ và `alertmanager_notifications_failed_total` vẫn bằng 0.
+Để trống cả hai thì receiver `deadman` không có đích, `Watchdog` bị bỏ qua lặng lẽ và `alertmanager_notifications_failed_total` vẫn bằng 0.
+
+### Hai đường nhận nhịp (L11)
+
+Trên `EC2`, `deadman.env` đặt `DEADMAN_LISTEN_TS=<IP Tailscale của EC2>`: deadman nghe thêm trên IP đó (cùng cổng, cùng token, cùng giới hạn 16 KiB) và ghi riêng `last_ping_public` và `last_ping_tailscale`.
+
+| Đường public | Đường Tailscale | Tin gửi |
+|---|---|---|
+| có nhịp | có nhịp | không |
+| cũ > `DEADMAN_SILENCE` | có nhịp | một tin `⚠️ Deadman: không nhận nhịp qua đường public (Caddy/Internet) …, đường Tailscale vẫn có` |
+| có nhịp | cũ | một tin tương tự cho Tailscale |
+| cũ | cũ | `🔴` lõi giám sát / VM1 / cả lab im lặng (như trước, phân biệt bằng `DEADMAN_PROBE_URL`) |
+
+Mỗi lần đổi trạng thái chỉ một tin, khi đường đó có nhịp lại thì thêm một tin `🟢`. **Cơ sở S:** Caddy hay Internet hỏng không có nghĩa là VM1 im lặng, chỉ khi cả hai đường cùng im mới đúng là lõi giám sát mất nhịp. Thiếu `DEADMAN_LISTEN_TS` thì deadman chỉ canh đường public như trước.
+
+Mở cổng `9097` trên IP Tailscale của `EC2` cho `VM1` (ACL Tailscale hoặc `ufw allow in on tailscale0 to any port 9097`). Kiểm từ `VM1`: `curl -s http://<IP Tailscale của EC2>:9097/healthz`.
 
 ## Ai canh deadman?
 

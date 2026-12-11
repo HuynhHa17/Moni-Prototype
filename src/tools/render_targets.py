@@ -207,6 +207,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
     nodes, probes, containers, pgs, icmps, gpus = [], [], [], [], [], []
     shop_apps, vpn_tunnels = [], []
     expected_containers = []
+    expected_gpus: list[dict] = []
     seen_hosts: set[str] = set()
     seen_node_addrs: set[str] = set()
     seen_target_ids: set[tuple[str, str, str]] = set()
@@ -389,6 +390,17 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "targets": [f"{authority}:{gpu_port}"],
                 "labels": register("gpu", f"gpu-{host}"),
             })
+            # L3: one moni:gpu_expected per GPU, so GpuLost knows a GPU is missing for as
+            # long as it is missing (a range window forgets it after the window).
+            raw_count = entry.get("gpu_count", 1)
+            try:
+                gpu_count = int(raw_count)
+            except (TypeError, ValueError):
+                raise ValueError(f"hosts[{idx}].gpu_count must be an integer") from None
+            if not 1 <= gpu_count <= 64:
+                raise ValueError(f"hosts[{idx}].gpu_count must be between 1 and 64")
+            for gpu_idx in range(gpu_count):
+                expected_gpus.append({"labels": {"host": host, "gpu": str(gpu_idx), "service": f"gpu-{gpu_idx}"}})
 
     job_map = [
         ("node", nodes),
@@ -405,7 +417,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "http.json": probes,
         "cadvisor.json": containers,
         "icmp.json": icmps,
-        "expected.rules.yml": inventory_rules(job_map, expected_containers),
+        "expected.rules.yml": inventory_rules(job_map, expected_containers, expected_gpus),
     }
     if shop_apps:
         result["shop-api.json"] = shop_apps
@@ -421,6 +433,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
 def inventory_rules(
     job_entries: list[tuple[str, list[dict]]],
     expected_containers: list[dict] | None = None,
+    expected_gpus: list[dict] | None = None,
 ) -> dict:
     """Recording rules listing expected targets and container services."""
     rules = []
@@ -436,6 +449,12 @@ def inventory_rules(
             "record": "moni:container_expected",
             "expr": "vector(1)",
             "labels": container["labels"],
+        })
+    for gpu in expected_gpus or []:
+        rules.append({
+            "record": "moni:gpu_expected",
+            "expr": "vector(1)",
+            "labels": gpu["labels"],
         })
     return {"groups": [{"name": "moni_inventory", "rules": rules}]}
 

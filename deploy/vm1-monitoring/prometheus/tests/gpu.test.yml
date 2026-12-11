@@ -2,9 +2,12 @@ rule_files:
   - ../rules/gpu.yml
 evaluation_interval: 15s
 tests:
+  # moni:gpu_expected comes from expected.rules.yml (render_targets, gpu_count of the host).
   - name: GPU series disappear while the exporter is up fires GpuLost
     interval: 15s
     input_series:
+      - series: 'moni:gpu_expected{host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '1x40'
       - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
         values: '1x40'
       - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
@@ -20,14 +23,56 @@ tests:
               severity: critical
               moni_state: down
               type: service
-              job: gpu
-              instance: vm2:9400
               host: workload-vm2
               gpu: "0"
               service: gpu-0
             exp_annotations:
               summary: "GPU 0 trên workload-vm2 biến mất khỏi exporter"
-              description: "GPU 0 có số liệu trong 10 phút qua nhưng nay không còn, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
+              description: "GPU 0 có trong inventory (moni:gpu_expected) nhưng exporter không còn trả số liệu của nó, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
+              action: "Xem XID gần nhất trên dashboard GPU, nvidia-smi và dmesg trên máy chủ GPU; GPU rớt bus cần reset hoặc khởi động lại máy."
+              dashboard: "/d/moni-gpu/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#gpulost"
+
+  # L3: lab 11/12 #48, the alert cleared 10 minutes in although the GPU was still lost.
+  - name: GPU absent for 30 minutes keeps GpuLost firing the whole time
+    interval: 15s
+    input_series:
+      - series: 'moni:gpu_expected{host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '1x160'
+      - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
+        values: '1x160'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '60x8 stale'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GpuLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: down
+              type: service
+              host: workload-vm2
+              gpu: "0"
+              service: gpu-0
+            exp_annotations:
+              summary: "GPU 0 trên workload-vm2 biến mất khỏi exporter"
+              description: "GPU 0 có trong inventory (moni:gpu_expected) nhưng exporter không còn trả số liệu của nó, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
+              action: "Xem XID gần nhất trên dashboard GPU, nvidia-smi và dmesg trên máy chủ GPU; GPU rớt bus cần reset hoặc khởi động lại máy."
+              dashboard: "/d/moni-gpu/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#gpulost"
+      - eval_time: 32m
+        alertname: GpuLost
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: down
+              type: service
+              host: workload-vm2
+              gpu: "0"
+              service: gpu-0
+            exp_annotations:
+              summary: "GPU 0 trên workload-vm2 biến mất khỏi exporter"
+              description: "GPU 0 có trong inventory (moni:gpu_expected) nhưng exporter không còn trả số liệu của nó, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
               action: "Xem XID gần nhất trên dashboard GPU, nvidia-smi và dmesg trên máy chủ GPU; GPU rớt bus cần reset hoặc khởi động lại máy."
               dashboard: "/d/moni-gpu/?var-host=workload-vm2"
               runbook: "docs/alerts.md#gpulost"
@@ -35,6 +80,8 @@ tests:
   - name: Exporter down is ExporterDown territory, not GpuLost
     interval: 15s
     input_series:
+      - series: 'moni:gpu_expected{host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '1x40'
       - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
         values: '1x8 0x32'
       - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'
@@ -47,6 +94,8 @@ tests:
   - name: GPU with steady series does not fire GpuLost
     interval: 15s
     input_series:
+      - series: 'moni:gpu_expected{host="workload-vm2",gpu="0",service="gpu-0"}'
+        values: '1x40'
       - series: 'up{job="gpu",instance="vm2:9400",host="workload-vm2"}'
         values: '1x40'
       - series: 'DCGM_FI_DEV_GPU_TEMP{job="gpu",instance="vm2:9400",host="workload-vm2",gpu="0",service="gpu-0"}'

@@ -54,7 +54,26 @@ def static_targets(block: str):
     return out
 
 
-def rendered_modules() -> set:
+# L10b: healthy body of each rendered HTTP probe, chosen by URL path.
+PATH_BODIES = [
+    (r"/healthz$", "ok"),
+    (r"/metrics$", "# HELP x\n# TYPE x gauge\nx 1"),
+    (r"^/[a-z-]+/readyz$", '{"status":"ready"}'),
+    (r"^/[a-z-]+/livez$", '{"status":"alive"}'),
+    (r"/api/health$", SAMPLE_BODIES["http://grafana:3000/api/health"]),
+]
+
+
+def body_for(url: str):
+    path = re.sub(r"^[a-z]+://[^/]+", "", url)
+    for pattern, body in PATH_BODIES:
+        if re.search(pattern, path):
+            return body
+    return None
+
+
+def rendered_groups() -> list:
+    """(target, labels) of every file_sd group rendered from inventory.example.yml."""
     inventory = (ROOT / "deploy/inventories/inventory.example.yml").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         inv = Path(tmp) / "inventory.yml"
@@ -62,12 +81,16 @@ def rendered_modules() -> set:
         subprocess.run([sys.executable, str(ROOT / "src/tools/render_targets.py"), "--inventory-file", str(inv),
                         "--output-dir", str(Path(tmp) / "targets"), "--dag-output", str(Path(tmp) / "dag.json")],
                        check=True, capture_output=True)
-        found = set()
+        out = []
         for path in (Path(tmp) / "targets").glob("*.json"):
             for group in json.loads(path.read_text(encoding="utf-8")):
-                if "module" in group.get("labels", {}):
-                    found.add(group["labels"]["module"])
-        return found
+                for target in group.get("targets", []):
+                    out.append((path.name, target, group.get("labels", {})))
+        return out
+
+
+def rendered_modules() -> set:
+    return {labels["module"] for _, _, labels in rendered_groups() if "module" in labels}
 
 
 class BlackboxModuleTests(unittest.TestCase):
@@ -95,6 +118,19 @@ class BlackboxModuleTests(unittest.TestCase):
                 self.assertTrue(patterns, f"module {module} checks no body")
                 for pattern in patterns:
                     self.assertRegex(SAMPLE_BODIES[target], pattern, f"module {module}")
+
+    def test_rendered_http_target_body_matches_its_module(self):
+        modules = blackbox_modules()
+        targets = [(t, lb) for name, t, lb in rendered_groups() if name == "http.json"]
+        self.assertTrue(targets)
+        for target, labels in targets:
+            with self.subTest(target=target):
+                body = body_for(target)
+                self.assertIsNotNone(body, "add a sample body for this path to PATH_BODIES")
+                patterns = modules[labels["module"]]
+                self.assertTrue(patterns, f"module {labels['module']} checks no body")
+                for pattern in patterns:
+                    self.assertRegex(body, pattern, f"module {labels['module']}")
 
 
 if __name__ == "__main__":

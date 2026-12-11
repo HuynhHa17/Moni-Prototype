@@ -12,6 +12,7 @@ class Metrics:
         self.db_errors = 0
         self.truncated_alerts = 0
         self.telegram_errors = 0
+        self.telegram_errors_by_reason = Counter({"other": 0})  # L1: reason label
         self.last_processed = 0.0
         self.ready = 1
         self.incidents_recovering = 0
@@ -35,9 +36,12 @@ class Metrics:
             with self._lock:
                 self.truncated_alerts += count
 
-    def inc_telegram_error(self) -> None:
+    def inc_telegram_error(self, reason: str | None = "other") -> None:
+        if reason is None:  # L2: a call skipped while backing off is not an error
+            return
         with self._lock:
             self.telegram_errors += 1
+            self.telegram_errors_by_reason[reason] += 1
 
     def set_last_processed(self, epoch: float) -> None:
         with self._lock:
@@ -82,7 +86,10 @@ class Metrics:
                 f"engine_last_processed_timestamp_seconds {self.last_processed:.3f}",
                 "# HELP moni_engine_telegram_errors_total Telegram calls of the Notifier that failed and are retried later.",
                 "# TYPE moni_engine_telegram_errors_total counter",
-                f"moni_engine_telegram_errors_total {self.telegram_errors}",
+            ])
+            for reason, value in sorted(self.telegram_errors_by_reason.items()):
+                lines.append(f'moni_engine_telegram_errors_total{{reason="{reason}"}} {value}')
+            lines.extend([
                 "# HELP moni_engine_ready 1 when Engine can read/write PostgreSQL, 0 when DB is unreachable (triggers Fail-Open).",
                 "# TYPE moni_engine_ready gauge",
                 f"moni_engine_ready {self.ready}",

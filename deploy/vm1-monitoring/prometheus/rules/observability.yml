@@ -118,8 +118,30 @@ groups:
           dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheusruleevaluationfailures"
 
+      # L12: failures whose cause already has its own alert stay quiet:
+      # - receiver engine while EngineDown fired or the Engine was not ready in the last
+      #   10 minutes (Alertmanager retries for a while after the Engine is back);
+      # - receiver deadman always: deadman itself tells which path (public/Tailscale) is stale (L11).
+      # L12b: Alertmanager 0.28.1 exports this counter with only integration and reason
+      # (no receiver_name), so the Engine and deadman receivers are both
+      # integration="webhook". A webhook failure is therefore silenced by its cause:
+      # it stays quiet while EngineDown / Engine not ready (Engine receiver) or Caddy
+      # cloud-ingress down / VpnTunnelDown (the two deadman paths) was reported in the
+      # last 10 minutes. Failures of any other integration always fire.
       - alert: AlertmanagerNotificationFailed
-        expr: increase(alertmanager_notifications_failed_total[5m]) > 0
+        expr: |
+          (
+            increase(alertmanager_notifications_failed_total{integration="webhook"}[5m]) > 0
+            unless on()
+            (
+              max_over_time(ALERTS{alertname="EngineDown",alertstate="firing"}[10m])
+              or max_over_time((moni_engine_ready{job="webhook"} == 0)[10m:])
+              or max_over_time((probe_success{service="cloud-ingress"} == 0)[10m:])
+              or max_over_time(ALERTS{alertname="VpnTunnelDown",alertstate="firing"}[10m])
+            )
+          )
+          or
+          increase(alertmanager_notifications_failed_total{integration!="webhook"}[5m]) > 0
         for: 2m
         labels:
           severity: critical
@@ -186,11 +208,27 @@ groups:
           dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#enginelagging"
 
+      # L1: the Engine's Telegram calls keep failing (chat migrated, bot kicked, token,
+      # network). Goes to telegram-direct; if that channel is the broken one, hb-a stops
+      # pinging so healthchecks.io reports through its own bot.
+      - alert: EngineTelegramSendFailing
+        expr: increase(moni_engine_telegram_errors_total{job="webhook"}[10m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+          type: collection
+        annotations:
+          summary: "Engine gửi Telegram thất bại liên tục ({{ $labels.reason }})"
+          description: "moni_engine_telegram_errors_total{reason=\"{{ $labels.reason }}\"} tăng liên tục ít nhất 5 phút. Thẻ sự cố không tới được người trực; hb-a ngừng ping nên healthchecks.io báo qua kênh riêng của nó."
+          action: "Xem log webhook trên VM1 (dòng ERROR có chat ID mới khi reason=chat_migrated), kiểm TELEGRAM_CHAT_ID trong .env, token bot và mạng ra api.telegram.org; sửa rồi restart webhook và alertmanager."
+          dashboard: "/d/moni-host/?var-host=monitoring-vm1"
+          runbook: "docs/alerts.md#enginetelegramsendfailing"
+
       - alert: EngineFailOpenRelay
         expr: |
           max without (alertstate) (
             label_replace(
-              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*"},
+              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*|AlertmanagerNotificationFailed"},
               "relayed_alert", "$1", "alertname", "(.*)"
             )
           )

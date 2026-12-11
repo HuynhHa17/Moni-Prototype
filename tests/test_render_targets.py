@@ -102,6 +102,25 @@ class TargetRenderingTests(unittest.TestCase):
         self.assertEqual(expected[0]["expr"], "vector(1)")
         self.assertNotIn("192.0.2", json.dumps(expected))
 
+    def test_gpu_profile_renders_one_expected_gpu_per_gpu_count(self):
+        """L3: GpuLost compares against the inventory, not a 10-minute memory."""
+        def gpus(entry):
+            result = render.build_targets_from_inventory({"hosts": [entry]})
+            return [rule for rule in result["expected.rules.yml"]["groups"][0]["rules"]
+                    if rule["record"] == "moni:gpu_expected"]
+
+        base = {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["gpu"]}
+        default = gpus(base)
+        self.assertEqual([r["labels"] for r in default],
+                         [{"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}])
+        self.assertEqual(default[0]["expr"], "vector(1)")
+        two = gpus({**base, "gpu_count": 2})
+        self.assertEqual([(r["labels"]["gpu"], r["labels"]["service"]) for r in two],
+                         [("0", "gpu-0"), ("1", "gpu-1")])
+        self.assertEqual(gpus({**base, "profiles": ["node"]}), [])
+        with self.assertRaises(ValueError):
+            gpus({**base, "gpu_count": 0})
+
     def test_expected_containers_require_cadvisor_and_unique_valid_services(self):
         base_host = {
             "host": "workload-vm2",
@@ -331,7 +350,10 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertLess(dag["order"].index("payment-mock"), dag["order"].index("order-api"))
 
     def test_every_cloud_service_node_in_dag_has_public_blackbox_probe(self):
-        """INF-03 contract: every cloud service node in DAG must have >= 1 path=public probe."""
+        """INF-03 contract: every cloud role has a /readyz probe over the public path.
+
+        L10: that probe belongs to the endpoint node public-<role> (which depends on the
+        role and on cloud-ingress); the role itself is probed over Tailscale."""
         for inv_name in ("inventory.example.yml",):
             with self.subTest(inventory=inv_name), tempfile.TemporaryDirectory() as raw:
                 inv_path = self.example_inventory(Path(raw), inv_name)
@@ -341,15 +363,25 @@ class TopologyRenderingTests(unittest.TestCase):
                 nodes = nodes_by_id(dag)
                 cloud_services = [
                     nid for nid, node in nodes.items()
-                    if node.get("kind") == "service"
+                    if node.get("kind") == "service" and nid != "cloud-ingress"
                     and any(dep["id"] == "cloud-workload" for dep in node.get("depends_on", []))
                 ]
                 self.assertEqual(sorted(cloud_services), ["catalog-api", "order-api", "payment-mock"])
+                endpoint_of = {
+                    dep["id"]: nid for nid, node in nodes.items() if node.get("kind") == "endpoint"
+                    for dep in node.get("depends_on", []) if dep["id"] != "cloud-ingress"
+                }
                 public_probes_by_svc: dict[str, list[dict]] = {}
+                tailscale_svcs = set()
                 for probe in targets["http.json"]:
                     labels = probe["labels"]
                     if labels.get("path") == "public":
                         public_probes_by_svc.setdefault(labels["service"], []).append(probe)
+                    elif labels.get("path") == "tailscale":
+                        tailscale_svcs.add(labels["service"])
+                self.assertEqual(tailscale_svcs, set(cloud_services))
+                public_probes_by_svc = {svc: public_probes_by_svc.get(endpoint_of.get(svc), [])
+                                        for svc in cloud_services}
                 for svc in cloud_services:
                     self.assertGreaterEqual(
                         len(public_probes_by_svc.get(svc, [])),
@@ -360,6 +392,25 @@ class TopologyRenderingTests(unittest.TestCase):
                         any(p["targets"][0].endswith("/readyz") for p in public_probes_by_svc[svc]),
                         f"{inv_name}: cloud service {svc!r} lacks a /readyz public probe",
                     )
+
+    def test_example_inventory_probes_caddy_healthz_as_cloud_ingress(self):
+        """L10: Caddy answers /healthz itself; public role probes belong to public-<role>."""
+        with tempfile.TemporaryDirectory() as raw:
+            inv = render.read_inventory(self.example_inventory(Path(raw), "inventory.example.yml"))
+        targets = render.build_targets_from_inventory(inv)
+        dag = render.build_dag_from_inventory(inv)
+        public = [t for t in targets["http.json"] if t["labels"].get("path") == "public"]
+        healthz = [t for t in public if t["targets"][0].endswith("/healthz")]
+        self.assertEqual(len(healthz), 1)
+        self.assertEqual(healthz[0]["labels"]["service"], "cloud-ingress")
+        nodes = nodes_by_id(dag)
+        self.assertEqual(nodes["cloud-ingress"]["aliases"], ["caddy"])
+        for role, svc in (("catalog", "catalog-api"), ("order", "order-api"), ("payment", "payment-mock")):
+            probes = [t for t in public if f"/{role}/" in t["targets"][0]]
+            self.assertTrue(probes)
+            self.assertEqual({t["labels"]["service"] for t in probes}, {f"public-{role}"})
+            self.assertEqual(sorted(p["id"] for p in nodes[f"public-{role}"]["depends_on"]),
+                             sorted(["cloud-ingress", svc]))
 
     def test_http_probe_supports_explicit_url_and_path_label_override(self):
         inventory = {

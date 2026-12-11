@@ -50,19 +50,19 @@ Options:
   -h, --help             Show this help message
 
 Hybrid Shoe Shop & Lab Scenarios (aliases in parentheses):
-  vpn-cut             (vpn_tunnel_cut)           Cut Tailscale on EC2 (1 card: root=vpn-tunnel, IMPACTED=catalog-api,order-api; payment-mock UP)
+  vpn-cut             (vpn_tunnel_cut)           Cut Tailscale on EC2 (1 card: root=vpn-tunnel, IMPACTED=catalog-api,order-api,public-catalog,public-order; payment-mock UP)
   wan-slow            (wan_slow)                 Add 300ms netem delay ONLY on tailscale0 of VM2 (1 card: root=anomaly:catalog-api)
-  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api)
+  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api,public-catalog,public-order)
   payment-fault       (payment_fault|slo-5xx)    Inject 40% 5xx on payment-mock :9993 (1 card via ENG-01: root=anomaly:payment-mock)
   catalog-slow        (catalog_slow|latency-high) Inject 650ms latency on catalog-api :9991, refreshed every 10m (1 card via ENG-01: root=anomaly:catalog-api)
-  payment-down        (payment_outage)           Stop payment-mock container on EC2 (1 card: root=payment-mock, IMPACTED=order-api; catalog-api UP)
+  payment-down        (payment_outage)           Stop payment-mock container on EC2 (1 card: root=payment-mock, IMPACTED=order-api,public-order,public-payment; catalog-api UP)
   cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2 for 6 minutes (~4.5-5m to fire)
   cpu-anomaly         (cpu_usage_anomaly)        Moderate CPU ~55-60% (< 85% static) for 20 minutes (~14-15m to fire)
   disk-full           (disk_almost_full)         Fill isolated 256 MiB loopback /mnt/moni-disktest to 95%
   traffic-drop        (http_traffic_anomaly)     Stop traffic-gen on VM1 for ~20 minutes (~14-15m to fire)
   exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
   vpn-and-cloud-down  (vpn_cut_with_cloud_down)  Stop EC2 services + cut Tailscale (2 cards: vpn-tunnel & cloud-workload)
-  caddy-down                                     Stop public Caddy reverse proxy on EC2
+  caddy-down          (caddy_down)               Stop public Caddy on EC2 (1 card: root=cloud-ingress, IMPACTED=public-catalog,public-order,public-payment)
   engine-down                                    Stop Engine webhook on VM1 (triggers EngineFailOpenRelay)
   engine-db-down                                 Stop Engine PostgreSQL on VM1 (moni_engine_ready=0 -> Fail-Open)
   gpu-overheat        (gpu_overheat)             gpu-sim fan fault on GPU 0: temperature climbs past 85 degC (1 anomaly card at gpu-0)
@@ -310,13 +310,32 @@ start_traffic_auto_resume_timer() {
 # socket (--auth-local=scram-sha-256): it is taken from the container's own environment,
 # never from the host command line; -w and PGCONNECT_TIMEOUT make it fail fast instead of
 # prompting. SQL comes on stdin. Extra psql flags go in "$@".
+# L13: right after `start postgres` the socket is not there yet ("No such file or
+# directory"); wait up to 60 s for pg_isready before any SQL.
+moni_pg_wait() {
+  local i
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][LOCAL] wait pg_isready (up to 60 s)\n' >&2
+    return 0
+  fi
+  for i in $(seq 60); do
+    sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
+      sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  echo "[WARNING] PostgreSQL trên VM1 chưa sẵn sàng sau 60 giây." >&2
+  return 1
+}
+
 moni_psql() {
   local sql
   sql="$(cat)"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][LOCAL] psql <<< %s\n' "$sql"
+    moni_pg_wait
+    printf '[DRY-RUN][LOCAL] psql <<< %s\n' "$sql" >&2
     return 0
   fi
+  moni_pg_wait || return 1
   sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"' sh "$@" <<< "$sql"
 }
@@ -383,7 +402,7 @@ do_reset() {
   clear_fault "${ADMIN_URL:-$PAYMENT_ADMIN_URL}" || true
   run_vm2 "pkill -f moni_wan_slow_guard 2>/dev/null || true; sudo tc qdisc del dev tailscale0 root 2>/dev/null || true"
   run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
-  run_vm2 "cd ~/Moni-Prototype && if [ -d /mnt/moni-disktest ]; then sudo bash deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
+  run_vm2 "if [ -d /mnt/moni-disktest ]; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
   run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter >/dev/null 2>&1 || true"
   if [[ -n "${GPU_FAULT_TOKEN:-}" || "$DRY_RUN" -eq 1 ]]; then gpu_fault clear stop || true; fi
   if [[ -n "$EC2_SSH" ]]; then
@@ -517,10 +536,12 @@ case "$CMD" in
 
   disk-full|disk_almost_full)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh setup && sudo bash deploy/vm2-workload/chaos/disktest.sh fill 95"
+      # L5: the narrow sudoers rule on VM2 names the absolute path; ~ is expanded by VM2's shell.
+      # L6: an image left unmounted (VM2 rebooted mid-trial) blocks setup: tear it down first.
+      run_vm2 "if [ -e /var/lib/moni-disktest/disk.img ] && ! mountpoint -q /mnt/moni-disktest; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh teardown; fi; sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh setup && sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh fill 95"
       print_eta "FilesystemAlmostFull dự kiến bật sau khoảng 2–2.5 phút (for: 2m trên loopback /mnt/moni-disktest)."
     else
-      run_vm2 "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh clean"
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean"
     fi
     ;;
 
@@ -556,10 +577,10 @@ case "$CMD" in
     fi
     ;;
 
-  caddy-down)
+  caddy-down|caddy_down)
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "sudo systemctl stop caddy"
-      print_eta "ServiceHttpDown (path=public trên cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
+      print_eta "ServiceHttpDown (path=public: /healthz và /{role}/*) dự kiến bật sau khoảng 60–75 giây (for: 1m). Kỳ vọng 1 thẻ gốc cloud-ingress, IMPACTED public-catalog, public-order, public-payment."
     else
       run_ec2 "sudo systemctl start caddy"
     fi

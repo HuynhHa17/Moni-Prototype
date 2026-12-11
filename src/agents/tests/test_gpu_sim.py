@@ -69,6 +69,16 @@ class GpuModelTests(unittest.TestCase):
         self.assertGreater(sim.gpu.temp, 85)
         self.assertEqual(metric(sim.render(), "DCGM_FI_DEV_SM_CLOCK"), 1000)
 
+    def test_l9_fan_fault_overheats_an_idle_gpu_within_5_minutes(self):
+        """L9: lab 11/12 17:34, fan fault at util 5% stayed at 65 degC and no card came."""
+        sim = gpu_sim.GpuSim(seed=1, start_epoch=NOON_UTC7)
+        sim.in_job, sim.job_util, sim.phase_left = False, 2.0, 7200
+        run(sim, 900)
+        self.assertLess(sim.gpu.util, 10)
+        sim.fault("fan", "start")
+        run(sim, 300)
+        self.assertGreater(sim.gpu.temp, 85)
+
     def test_ecc_fault_counts_and_never_decreases(self):
         sim = gpu_sim.GpuSim(seed=1, start_epoch=NOON_UTC7)
         sim.fault("ecc", "start")
