@@ -117,6 +117,7 @@ class IncidentView:
     consequences: list = field(default_factory=list)   # ENG-07: still firing while recovering
     residual: list = field(default_factory=list)       # ENG-07: still firing when the hold ran out
     closed_at: str | None = None
+    close_note: str | None = None
 
     @property
     def kind(self) -> str:
@@ -136,6 +137,7 @@ class IncidentView:
             "consequences": list(self.consequences),
             "residual": list(self.residual),
             "closed_at": self.closed_at,
+            "close_note": self.close_note,
         }
 
     def text(self) -> str:
@@ -492,9 +494,11 @@ class Engine:
         return True
 
     def tick(self) -> None:
-        """One timer round: due edits, refresh, due edits again."""
+        """One timer round: due edits, stale-reconcile check, refresh, due edits again."""
         self._try_hydrate()
         self.notifier.flush(self.connect)
+        if self.reconciler is not None:
+            self.reconciler.check_stale()
         self.refresh()
         self.notifier.flush(self.connect)
 
@@ -524,6 +528,8 @@ class Engine:
                     self.notifier.flush(self.connect)
                     if time.monotonic() - last_refresh >= refresh_every:
                         last_refresh = time.monotonic()
+                        if self.reconciler is not None:
+                            self.reconciler.check_stale()
                         self.refresh()
                 except Exception:  # the timer must never die
                     log.exception("lỗi vòng hẹn giờ của Engine")
@@ -1060,12 +1066,18 @@ class Engine:
                 since = None
             store.resolve_incident(conn, inc["id"], stamp)
             self._clocks.pop(inc["id"], None)
+            linked = store.linked_episodes(conn, inc["id"])
+            close_note = next(
+                (ep.get("annotations", {}).get("close_note")
+                 for ep in linked if (ep.get("annotations") or {}).get("close_note")),
+                None,
+            )
             view = IncidentView(
                 incident_id=inc["id"], root_cause=root,
                 root_node=root if root in self.dag.nodes else None, t0=inc["t0"],
                 status="resolved", severity=inc["severity"] or "warning",
                 blast_radius=inc["blast_radius"] or {},
-                alerts=sorted({_alert_name(ep) for ep in store.linked_episodes(conn, inc["id"])}),
+                alerts=sorted({_alert_name(ep) for ep in linked}),
                 root_locked=inc["root_locked_at"] is not None,
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
@@ -1074,6 +1086,7 @@ class Engine:
                 superseded_by=successor.incident_id if successor else None,
                 superseded_root=successor.root_cause if successor else "",
                 recovering_since=since, residual=residual_names, closed_at=stamp,
+                close_note=close_note,
             )
             views[inc["id"]] = view
         simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))

@@ -90,6 +90,23 @@ trong khoảng đó vẫn là **một** cảnh báo, nên Engine không mở/đ�
 tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ thêm đúng bằng
 `keep_firing_for`; khi đo KPI "thời gian ghi nhận phục hồi" phải trừ khoảng này.
 
+**Đối chiếu sau khởi động lại (L16).** Khi Prometheus khởi động lại, cùng một cảnh
+báo có thể mang `startsAt` mới hoặc biến mất hẳn mà không có tin `resolved`.
+- Engine ghép tin `firing`/`resolved` tới theo `fingerprint` vào episode đang mở
+  (không phân biệt `startsAt`), chỉ tạo episode mới khi chưa có episode nào đang
+  mở cùng `fingerprint`.
+- Sau khi khởi động, `Reconciler` đối chiếu với Alertmanager (`/api/v2/alerts`):
+  episode còn trong Alertmanager được giữ nguyên; episode không còn trong
+  Alertmanager chờ `STALE_CLOSE_WAIT` rồi mới đóng (`status = resolved`,
+  `ends_at` = lúc đóng, ghi chú `"đóng do mất trạng thái sau khởi động lại"` và
+  sửa thẻ Telegram thành `RESOLVED` kèm ghi chú đó). Nếu cảnh báo còn `pending`
+  rồi firing lại trong khoảng chờ thì giữ nguyên một episode, không đóng nhầm.
+- **Cơ sở tham số:** `STALE_CLOSE_WAIT` = `660 s` (11 phút) — **S**: suy từ cấu
+  hình `for:` lớn nhất trong `rules/*.yml` (`10m` = `600 s` của `CpuUsageAnomaly`,
+  `LogIngestionStopped`) + `evaluation_interval` (`15 s`) + `scrape_interval`
+  (`15 s`) + `30 s` lề gửi Alertmanager = `660 s`, đảm bảo dài hơn `for:` lớn
+  nhất cộng chu kỳ đánh giá rule.
+
 ## Cách đọc một cảnh báo
 
 - **Thời gian nguồn** là `startsAt`/`endsAt` do Prometheus gửi; Engine lưu
