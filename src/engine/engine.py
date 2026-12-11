@@ -17,7 +17,7 @@ from core.watermark import (
 from delivery.metrics import METRICS
 from delivery.notifier import (
     CHANNEL, LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient,
-    TelegramError, render_card,
+    TelegramError, log_telegram_error, render_card,
 )
 from delivery.payload import normalize_alert
 from storage import store
@@ -69,7 +69,8 @@ SEVERITY_ORDER = ("info", "warning", "critical")
 # Alerts about the Engine itself: Alertmanager sends them straight to Telegram
 # (telegram-direct). They never become incident cards.
 # L12: AlertmanagerNotificationFailed is about the path to the Engine: telegram-direct only.
-BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "AlertmanagerNotificationFailed"})
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing",
+                           "AlertmanagerNotificationFailed"})
 # Recovery stagger: when a root recovers, its former symptoms may still fire
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
@@ -490,8 +491,8 @@ class Engine:
             except Exception as exc:
                 if isinstance(exc, TelegramError):
                     # Telegram, not the database: the episode is stored, the card is retried by tick().
-                    self.metrics.inc_telegram_error()
-                    log.warning("Telegram lỗi ở bước %s (%s), thử lại ở vòng sau", stage, exc)
+                    self.metrics.inc_telegram_error(exc.reason)
+                    log_telegram_error(f"(bước {stage})", exc)
                     return outcomes, 200
                 if is_db_error(exc):
                     self.metrics.inc_db_error()
@@ -1233,9 +1234,8 @@ class Engine:
                                            f"🔁 Sự cố #{view.incident_id} mở lại: {', '.join(signals)}",
                                            view.severity, deferred_sends=deferred_sends)
             except TelegramError as exc:
-                self.metrics.inc_telegram_error()
-                log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s",
-                            view.incident_id, exc)
+                self.metrics.inc_telegram_error(exc.reason)
+                log_telegram_error(view.incident_id, exc)
                 continue
 
     # -- Watermark (side channel, never in front of the Notifier) --------------------------

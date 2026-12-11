@@ -52,6 +52,8 @@ SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
 class TelegramError(Exception):
     """Telegram refused a call for a reason other than rate limiting."""
 
+    reason = "other"  # label of moni_engine_telegram_errors_total
+
 
 def is_telegram_id(message_id) -> bool:
     """True for a real Telegram message_id (an integer).
@@ -74,9 +76,32 @@ def _as_message_id(value, what: str) -> int:
 
 
 class TelegramRetryAfter(TelegramError):
+    reason = "rate_limited"
+
     def __init__(self, retry_after: float, description: str = ""):
         super().__init__(description or f"429 retry after {retry_after}s")
         self.retry_after = float(retry_after)
+
+
+class TelegramChatMigrated(TelegramError):
+    """L1: the group became a supergroup; Telegram names the new chat ID.
+
+    The Engine never switches by itself: the operator updates TELEGRAM_CHAT_ID
+    (Engine, Alertmanager and deadman share it)."""
+
+    reason = "chat_migrated"
+
+    def __init__(self, new_chat_id, description: str = ""):
+        super().__init__(f"chat ID đã đổi thành {new_chat_id}, cập nhật TELEGRAM_CHAT_ID ({description})")
+        self.new_chat_id = new_chat_id
+
+
+def log_telegram_error(incident_id, exc: TelegramError) -> None:
+    """A migrated chat is an ERROR the operator must act on; the rest are retried."""
+    if isinstance(exc, TelegramChatMigrated):
+        log.error("Telegram: %s. Thẻ sự cố #%s chưa gửi được", exc, incident_id)
+    else:
+        log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s", incident_id, exc)
 
 
 class TelegramClient:
@@ -113,9 +138,11 @@ class TelegramClient:
         if body.get("ok"):
             return body.get("result") or {}
         description = str(body.get("description", ""))
+        parameters = body.get("parameters") or {}
         if body.get("error_code") == 429:
-            retry = (body.get("parameters") or {}).get("retry_after", 1)
-            raise TelegramRetryAfter(retry, description)
+            raise TelegramRetryAfter(parameters.get("retry_after", 1), description)
+        if parameters.get("migrate_to_chat_id") is not None:
+            raise TelegramChatMigrated(parameters["migrate_to_chat_id"], description)
         raise TelegramError(f"{method}: {body.get('error_code')} {description}")
 
     def send(self, chat_id: str, text: str, reply_to: str | None = None) -> str:
@@ -762,8 +789,8 @@ class Notifier:
                     with self._lock:
                         self._inflight_new.pop(incident_id, None)
                 if metrics is not None:
-                    metrics.inc_telegram_error()
-                log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s", incident_id, exc)
+                    metrics.inc_telegram_error(exc.reason)
+                log_telegram_error(incident_id, exc)
             except BaseException:
                 if kind == "new":
                     with self._lock:

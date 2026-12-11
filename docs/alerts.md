@@ -56,6 +56,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
+| EngineTelegramSendFailing | `collection` | critical | `increase(moni_engine_telegram_errors_total{job="webhook"}[10m]) > 0` | 5m | job, instance, reason |
 | EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
@@ -396,6 +397,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   hẳn; cần xem cả hai phía.
 - **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
 - **Cơ sở tham số:** `> 300 s`, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: độ trễ xử lý tối đa thực tế của Engine).
+
+## EngineTelegramSendFailing
+
+- **Quan sát:** Engine gọi Telegram thất bại liên tục ít nhất 5 phút (`moni_engine_telegram_errors_total` tăng trong cửa sổ 10 phút). Nhãn `reason`: `chat_migrated` (nhóm lên supergroup, chat ID đổi), `rate_limited` (429), `other` (bot bị kick, token sai, mạng).
+- **Đường báo:** `telegram-direct`, không qua Engine (`BYPASS_ALERTS`). Nếu chính kênh Telegram hỏng (cùng bot, cùng chat) thì tin này cũng không tới: khi đó hb-a ngừng ping (`moni-hb-a.sh` không ping khi rule này hoặc `AlertmanagerNotificationFailed` đang active) và healthchecks.io báo qua **bot riêng** của nó, kênh duy nhất không dùng chung bot và chat với Moni.
+- **Kiểm tra đầu tiên:** log webhook trên `VM1`. Với `chat_migrated` có dòng ERROR `chat ID đã đổi thành <id>, cập nhật TELEGRAM_CHAT_ID`: sửa `TELEGRAM_CHAT_ID` trong `.env` của `VM1` và `/etc/moni-deadman/deadman.env` trên `EC2`, rồi restart webhook, alertmanager và deadman. Engine **không** tự đổi chat ID: quyết định đó thuộc người vận hành.
+- **Không kết luận:** sự cố đã được báo; trong lúc rule này bắn, thẻ sự cố mới có thể không tới ai.
+- **Hết cảnh báo:** khi không còn lỗi Telegram mới trong 10 phút.
+- **Cơ sở tham số:** `increase[10m] > 0`, `for: 5m` — **S** (L1, lab 11/12: chat ID đổi, khoảng 30 phút không thẻ nào tới mà không có cảnh báo). Lỗi Telegram của Engine được gửi lại sau vài giây, nên một kênh hỏng làm bộ đếm tăng liên tục; `for: 5m` để một lỗi mạng ngắn tự hết không thành tin. Lưu ý: chỉ một lỗi lẻ cũng giữ `increase[10m] > 0` đủ 10 phút, nên vẫn có thể bắn ở phút thứ 5–10.
 
 ## EngineFailOpenRelay
 
