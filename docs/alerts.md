@@ -173,6 +173,8 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Quan sát:** cAdvisor working set của một container có Compose labels vượt
   70% memory limit hữu hạn liên tục 2 phút. Đây là ngưỡng provisional cho lab,
   không phải giới hạn hiệu năng đã được thống nhất.
+- **Trên thẻ:** dòng "Tín hiệu" ghi `ContainerHighMemory@<host>/<service Compose>`,
+  ví dụ `ContainerHighMemory@workload-vm2/alloy` (L7), để biết container nào.
 - **Kiểm tra đầu tiên:** trên VM1 đối chiếu
   `container_memory_working_set_bytes` và
   `container_spec_memory_limit_bytes` theo cùng host/project/service/container.

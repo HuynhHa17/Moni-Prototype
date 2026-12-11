@@ -197,8 +197,14 @@ def is_db_error(exc: BaseException) -> bool:
 
 
 def _alert_name(ep: dict) -> str:
-    """``Alert@service``, else ``Alert@host``: two services on one host stay apart."""
+    """``Alert@service``, else ``Alert@host``: two services on one host stay apart.
+
+    L7: a container-level alert (cAdvisor, Compose service label) without a service
+    label reads ``Alert@host/<compose service>``, so the card says which container."""
     where = ep.get("service") or ep.get("host")
+    container = (ep.get("labels") or {}).get("container_label_com_docker_compose_service")
+    if container and not ep.get("service") and ep.get("host"):
+        where = f"{ep['host']}/{container}"
     return f"{ep['alertname']}@{where}" if where else ep["alertname"]
 
 
