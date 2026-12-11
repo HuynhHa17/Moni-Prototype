@@ -121,5 +121,29 @@ class ChatMigratedTests(unittest.TestCase):
         self.assertEqual(rig.engine.notifier.chat_id, CHAT, "the operator changes the chat ID, not the Engine")
 
 
+class NetworkErrorTests(unittest.TestCase):
+    """L15: lab 11/12 21:30, 5 Timeout/URLError in 20 s right after VM1 restarted.
+
+    A network error is labelled ``network`` so the rule can tell it from a refusal,
+    and it is retried at the next round without backoff."""
+
+    def test_l15_client_labels_url_and_timeout_errors_network(self):
+        for exc in (urllib.error.URLError("no route"), TimeoutError("timed out")):
+            def opener(request, timeout=None, exc=exc):
+                raise exc
+            client = notmod.TelegramClient("123:abc", opener=opener)
+            with self.assertRaises(notmod.TelegramError) as ctx:
+                client.send(CHAT, "x")
+            self.assertEqual(ctx.exception.reason, "network")
+            self.assertIsNone(ctx.exception.code)
+            self.assertNotIn("123:abc", str(ctx.exception))
+
+    def test_l15_every_reason_is_exported_from_zero(self):
+        # increase() needs a 0 sample before the first error, or the first one is lost.
+        rendered = Rig(self).metrics.render()
+        for reason in ("chat_migrated", "network", "other", "rate_limited"):
+            self.assertIn(f'moni_engine_telegram_errors_total{{reason="{reason}"}} 0', rendered)
+
+
 if __name__ == "__main__":
     unittest.main()

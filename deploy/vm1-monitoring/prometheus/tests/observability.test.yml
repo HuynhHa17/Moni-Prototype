@@ -310,6 +310,71 @@ tests:
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
+  # L15: lab 11/12 21:30, 5 network errors in 20 s after VM1 restarted, then every send ok.
+  - name: A short network blip does not fire EngineTelegramSendFailing
+    interval: 15s
+    input_series:
+      - series: 'moni_engine_telegram_errors_total{job="webhook",instance="webhook:8080",reason="network"}'
+        values: '0x4 3x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: EngineTelegramSendFailing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: EngineTelegramSendFailing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: EngineTelegramSendFailing
+        exp_alerts: []
+
+  - name: A network outage that lasts fires EngineTelegramSendFailing
+    interval: 15s
+    input_series:
+      - series: 'moni_engine_telegram_errors_total{job="webhook",instance="webhook:8080",reason="network"}'
+        values: '0x4 1+1x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: EngineTelegramSendFailing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: EngineTelegramSendFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              type: collection
+              job: webhook
+              instance: webhook:8080
+              reason: network
+            exp_annotations:
+              summary: "Engine gửi Telegram thất bại liên tục (network)"
+              description: "moni_engine_telegram_errors_total{reason=\"network\"} tăng liên tục ít nhất 5 phút. Thẻ sự cố không tới được người trực; hb-a ngừng ping nên healthchecks.io báo qua kênh riêng của nó."
+              action: "Xem log webhook trên VM1 (dòng ERROR có chat ID mới khi reason=chat_migrated), kiểm TELEGRAM_CHAT_ID trong .env, token bot và mạng ra api.telegram.org; sửa rồi restart webhook và alertmanager."
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginetelegramsendfailing"
+
+  # A refusal (400/401/403) is retried at most every 300 s (L2) and never heals by itself.
+  - name: A permanent refusal backed off to every 300 s still fires EngineTelegramSendFailing
+    interval: 15s
+    input_series:
+      - series: 'moni_engine_telegram_errors_total{job="webhook",instance="webhook:8080",reason="other"}'
+        values: '0x4 1x19 2x19 3x19 4x19 5x19'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: EngineTelegramSendFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              type: collection
+              job: webhook
+              instance: webhook:8080
+              reason: other
+            exp_annotations:
+              summary: "Engine gửi Telegram thất bại liên tục (other)"
+              description: "moni_engine_telegram_errors_total{reason=\"other\"} tăng liên tục ít nhất 5 phút. Thẻ sự cố không tới được người trực; hb-a ngừng ping nên healthchecks.io báo qua kênh riêng của nó."
+              action: "Xem log webhook trên VM1 (dòng ERROR có chat ID mới khi reason=chat_migrated), kiểm TELEGRAM_CHAT_ID trong .env, token bot và mạng ra api.telegram.org; sửa rồi restart webhook và alertmanager."
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginetelegramsendfailing"
+
   # L1: lab 11/12, the chat became a supergroup and ~30 minutes of cards were lost silently.
   - name: Telegram errors of the Engine for 5 minutes fire EngineTelegramSendFailing
     interval: 15s

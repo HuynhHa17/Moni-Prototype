@@ -12,7 +12,9 @@ class Metrics:
         self.db_errors = 0
         self.truncated_alerts = 0
         self.telegram_errors = 0
-        self.telegram_errors_by_reason = Counter({"other": 0})  # L1: reason label
+        # L1/L15: every reason from 0, or increase() misses the first error of a series
+        self.telegram_errors_by_reason = Counter(
+            {"chat_migrated": 0, "network": 0, "other": 0, "rate_limited": 0})
         self.last_processed = 0.0
         self.ready = 1
         self.incidents_recovering = 0
