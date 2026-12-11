@@ -306,6 +306,21 @@ start_traffic_auto_resume_timer() {
   printf '[INFO] traffic-gen auto-resume timer set for 20 minutes (PID %s; call '\''./demo.sh traffic-drop stop'\'' to restore earlier).\n' "$bg_pid"
 }
 
+# psql into the VM1 postgres container. Postgres asks for a password even on the local
+# socket (--auth-local=scram-sha-256): it is taken from the container's own environment,
+# never from the host command line; -w and PGCONNECT_TIMEOUT make it fail fast instead of
+# prompting. SQL comes on stdin. Extra psql flags go in "$@".
+moni_psql() {
+  local sql
+  sql="$(cat)"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][LOCAL] psql <<< %s\n' "$sql"
+    return 0
+  fi
+  sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
+    sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"' sh "$@" <<< "$sql"
+}
+
 do_preflight() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[DRY-RUN] Check Prometheus targets & non-Watchdog alerts at %s\n' "$PROM_URL"
@@ -356,9 +371,7 @@ if shown == 0:
     print(" (none)")
 PY
   echo "=== Recent Incidents in Engine PostgreSQL ==="
-  sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
-    psql -U "${POSTGRES_USER:-moni}" -d "${POSTGRES_DB:-moni_history}" \
-    -c "SELECT id, status, severity, root_cause, t0, resolved_at FROM incidents ORDER BY id DESC LIMIT 8;" || true
+  moni_psql <<< "SELECT id, status, severity, root_cause, t0, resolved_at FROM incidents ORDER BY id DESC LIMIT 8;" || true
 }
 
 do_reset() {
@@ -404,17 +417,13 @@ record_test_window() {
   [[ "$CMD" =~ ^[A-Za-z0-9_-]+$ ]] || return 0
   # Only known scenarios (a case label in this file) get a window.
   grep -Eq "^  ([A-Za-z0-9_-]+\|)*${CMD}(\|[A-Za-z0-9_-]+)*\)$" "${BASH_SOURCE[0]}" || return 0
-  if [[ -z "${POSTGRES_USER:-}" || -z "${POSTGRES_DB:-}" ]]; then
-    echo "[WARNING] POSTGRES_USER/POSTGRES_DB thiếu trong ${ENV_FILE}: không ghi test_windows." >&2
-    return 0
-  fi
   local sql
   if [[ "$action" == "start" ]]; then
     sql="INSERT INTO test_windows (run_id, scenario, trial, started_at) VALUES ('demo-$(date -u +%Y%m%dT%H%M%SZ)', '${CMD}', NULL, now())"
   else
     sql="UPDATE test_windows SET ended_at = now() WHERE id = (SELECT id FROM test_windows WHERE scenario = '${CMD}' AND run_id LIKE 'demo-%' AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1)"
   fi
-  run_local "sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml exec -T postgres psql -U '${POSTGRES_USER}' -d '${POSTGRES_DB}' -v ON_ERROR_STOP=1 -qAtc \"${sql}\" >/dev/null" \
+  moni_psql -qAt <<< "$sql" >/dev/null \
     || echo "[WARNING] Không ghi được test_windows (${action}); sự cố của lần thử này sẽ bị tính là thật." >&2
 }
 
