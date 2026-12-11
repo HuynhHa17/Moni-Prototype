@@ -179,6 +179,23 @@ class PipelineOrderTests(unittest.TestCase):
         self.assertEqual(rig.notification(incident["id"])[0], sends[0][1])
 
 
+class IncidentLifecycleTests(unittest.TestCase):
+    """Open, resolve and reopen of one incident root."""
+
+    def test_reopened_root_gets_a_card_each_time(self):
+        """CLN-01: the Engine does not dampen; keep_firing_for holds the alert at the source."""
+        rig = Rig(self)
+        for index, start in enumerate([at(0), at(60), at(120)]):
+            rig.send(alert("Disk", "fp-disk", start, host="web-1"))
+            rig.clock.advance(30)
+            rig.send(alert("Disk", "fp-disk", start, status="resolved", ends=at(60 * index + 30),
+                           host="web-1"))
+            rig.clock.advance(30)
+            rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual(len(rig.incidents()), 3)
+        self.assertEqual(len(rig.tg.of("send")), 3)
+
+
 class RetroactiveRootTests(unittest.TestCase):
     def test_late_root_moves_the_same_incident_and_edits_the_same_card(self):
         rig = Rig(self)
