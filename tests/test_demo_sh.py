@@ -29,6 +29,13 @@ class DemoShTests(unittest.TestCase):
             with self.subTest(call=call):
                 self.assertTrue(call.startswith(("~/Moni-Prototype/deploy/", "$D")), call)
 
+    def test_l6_disk_full_start_tears_down_a_stale_unmounted_image_first(self):
+        out = dry_run("disk-full", "start")
+        line = next(l for l in out.splitlines() if "disktest.sh" in l and "setup" in l)
+        self.assertIn("teardown", line)
+        self.assertLess(line.index("teardown"), line.index("setup"))
+        self.assertIn("mountpoint -q /mnt/moni-disktest", line, "only an image that is not mounted")
+
 
 if __name__ == "__main__":
     unittest.main()
