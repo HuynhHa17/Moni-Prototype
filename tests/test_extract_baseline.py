@@ -124,16 +124,18 @@ class TestWindowsFromDatabaseTests(unittest.TestCase):
     def test_windows_come_from_the_view(self):
         seen = []
 
-        def run(cmd):
-            seen.append(cmd)
+        def run(cmd, sql):
+            seen.append((cmd, sql))
             return "[[100.0, 200.5], [300, 400]]\n"
         windows = eb.load_test_windows(0, 1000, self.env, run=run)
         self.assertEqual(windows, [(100.0, 200.5), (300.0, 400.0)])
-        self.assertIn("test_window_ranges", seen[0][-1])
-        self.assertIn("moni", seen[0])
+        cmd, sql = seen[0]
+        self.assertIn("test_window_ranges", sql)          # SQL on stdin, not argv
+        self.assertFalse(any("test_window_ranges" in part for part in cmd))
+        self.assertTrue(any('PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w' in part for part in cmd))
 
     def test_database_failure_is_an_error_not_zero_windows(self):
-        def run(cmd):
+        def run(cmd, sql):
             raise OSError("docker missing")
         with self.assertRaises(eb.WindowsError):
             eb.load_test_windows(0, 1000, self.env, run=run)

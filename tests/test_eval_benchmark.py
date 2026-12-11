@@ -264,5 +264,26 @@ class CooldownTests(unittest.TestCase):
         self.assertGreaterEqual(deps.t, T0 + 45 * 60)
 
 
+class LiveDbPsqlTests(unittest.TestCase):
+    """FIX-PSQL: _psql sends SQL on stdin and takes the password inside the container."""
+
+    def test_sql_goes_through_stdin_with_container_password(self):
+        from unittest import mock
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"], seen["kw"] = cmd, kw
+            return mock.Mock(stdout="1\n")
+        db = eval_bench.LiveDb(ROOT / "does-not-exist.env")
+        with mock.patch.object(eval_bench.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(db._psql("SELECT 1"), "1")
+        self.assertEqual(seen["kw"].get("input"), "SELECT 1")
+        self.assertNotIn("SELECT 1", seen["cmd"])
+        i = seen["cmd"].index("sh")
+        self.assertEqual(seen["cmd"][i + 1], "-c")
+        self.assertIn('PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w', seen["cmd"][i + 2])
+        self.assertIn("PGCONNECT_TIMEOUT=5", seen["cmd"])
+
+
 if __name__ == "__main__":
     unittest.main()
