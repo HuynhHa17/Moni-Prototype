@@ -310,13 +310,32 @@ start_traffic_auto_resume_timer() {
 # socket (--auth-local=scram-sha-256): it is taken from the container's own environment,
 # never from the host command line; -w and PGCONNECT_TIMEOUT make it fail fast instead of
 # prompting. SQL comes on stdin. Extra psql flags go in "$@".
+# L13: right after `start postgres` the socket is not there yet ("No such file or
+# directory"); wait up to 60 s for pg_isready before any SQL.
+moni_pg_wait() {
+  local i
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN][LOCAL] wait pg_isready (up to 60 s)\n' >&2
+    return 0
+  fi
+  for i in $(seq 60); do
+    sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
+      sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  echo "[WARNING] PostgreSQL trên VM1 chưa sẵn sàng sau 60 giây." >&2
+  return 1
+}
+
 moni_psql() {
   local sql
   sql="$(cat)"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[DRY-RUN][LOCAL] psql <<< %s\n' "$sql"
+    moni_pg_wait
+    printf '[DRY-RUN][LOCAL] psql <<< %s\n' "$sql" >&2
     return 0
   fi
+  moni_pg_wait || return 1
   sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"' sh "$@" <<< "$sql"
 }
