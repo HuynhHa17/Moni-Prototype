@@ -33,12 +33,16 @@ BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay",
 # L16 (basis S): max rule `for:` (10m = 600s) + evaluation_interval (15s) +
 # scrape_interval (15s) + 30s Alertmanager delivery margin = 660s (11m).
 STALE_CLOSE_WAIT = 660.0
+# L16 (basis S): periodic stale check interval (4 * evaluation_interval 15s = 60s),
+# so episodes lost after a Prometheus-only restart are also discovered and closed.
+RECONCILE_INTERVAL = 60.0
 STALE_CLOSE_NOTE = "đóng do mất trạng thái sau khởi động lại"
 
 
 class Reconciler:
     def __init__(self, engine, normalize, alertmanager_url: str = "", prometheus_url: str = "",
-                 opener=None, timeout: float = 5.0, stale_wait: float = STALE_CLOSE_WAIT):
+                 opener=None, timeout: float = 5.0, stale_wait: float = STALE_CLOSE_WAIT,
+                 reconcile_interval: float = RECONCILE_INTERVAL):
         self.engine = engine
         self.normalize = normalize
         self.alertmanager_url = (alertmanager_url or "").rstrip("/")
@@ -46,10 +50,12 @@ class Reconciler:
         self._open = opener or urllib.request.urlopen
         self.timeout = timeout
         self.stale_wait = float(stale_wait)
+        self.reconcile_interval = float(reconcile_interval)
         self.last_report: dict = {}
         self._lock = threading.Lock()
         self._pending_stale: dict[str, float] = {}  # fingerprint -> first seen missing (epoch s)
         self._needs_startup = False
+        self._last_check: float | None = None
 
     # -- HTTP -----------------------------------------------------------------------
 
@@ -143,20 +149,33 @@ class Reconciler:
         return {"closed": len(closing), "pending": pending}
 
     def check_stale(self) -> dict | None:
-        """Called periodically by Engine.tick()/ticker to close due stale episodes."""
+        """Called periodically by Engine.tick()/ticker to discover and close stale episodes."""
         if not self.alertmanager_url:
             return None
+        now = self.engine.clock.now()
         with self._lock:
             needs_startup = self._needs_startup
-            now = self.engine.clock.now()
-            due = any(now - first_seen >= self.stale_wait for first_seen in self._pending_stale.values())
+            due_pending = any(now - first_seen >= self.stale_wait for first_seen in self._pending_stale.values())
+            due_periodic = self._last_check is None or (now - self._last_check >= self.reconcile_interval)
         if needs_startup:
             return self.startup()
-        if not due:
+        if not due_pending and not due_periodic:
             return None
+        if not due_pending:
+            conn = self.engine.connect()
+            try:
+                has_firing = bool(store.firing_episodes(conn))
+            finally:
+                conn.close()
+            if not has_firing:
+                with self._lock:
+                    self._last_check = now
+                return None
         active = self.active_alerts()
         if active is None:
             return None
+        with self._lock:
+            self._last_check = now
         result = self.close_stale(active)
         if result.get("closed"):
             log.info("reconciler đóng sự cố mất trạng thái: %s", result)
@@ -170,6 +189,8 @@ class Reconciler:
         report["caught_up"] = None if active is None else len(active)
         with self._lock:
             self._needs_startup = active is None and bool(self.alertmanager_url)
+            if active is not None:
+                self._last_check = self.engine.clock.now()
         if active is not None:
             try:
                 report["stale"] = self.close_stale(active)

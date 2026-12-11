@@ -409,7 +409,9 @@ class Engine:
             if alert["alertname"] == WATCHDOG:
                 outcomes[index] = "watchdog"
                 watchdogs.append(alert)
-            elif alert["alertname"] in BYPASS_ALERTS:
+            elif alert["alertname"] in BYPASS_ALERTS and not (
+                group_key == "reconcile-close" and alert["status"] == "resolved"
+            ):
                 outcomes[index] = "bypass"  # telegram-direct's job, not an incident
             else:
                 work.append((index, alert))
