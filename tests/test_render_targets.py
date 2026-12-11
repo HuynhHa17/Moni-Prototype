@@ -331,7 +331,10 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertLess(dag["order"].index("payment-mock"), dag["order"].index("order-api"))
 
     def test_every_cloud_service_node_in_dag_has_public_blackbox_probe(self):
-        """INF-03 contract: every cloud service node in DAG must have >= 1 path=public probe."""
+        """INF-03 contract: every cloud role has a /readyz probe over the public path.
+
+        L10: that probe belongs to the endpoint node public-<role> (which depends on the
+        role and on cloud-ingress); the role itself is probed over Tailscale."""
         for inv_name in ("inventory.example.yml",):
             with self.subTest(inventory=inv_name), tempfile.TemporaryDirectory() as raw:
                 inv_path = self.example_inventory(Path(raw), inv_name)
@@ -341,15 +344,25 @@ class TopologyRenderingTests(unittest.TestCase):
                 nodes = nodes_by_id(dag)
                 cloud_services = [
                     nid for nid, node in nodes.items()
-                    if node.get("kind") == "service"
+                    if node.get("kind") == "service" and nid != "cloud-ingress"
                     and any(dep["id"] == "cloud-workload" for dep in node.get("depends_on", []))
                 ]
                 self.assertEqual(sorted(cloud_services), ["catalog-api", "order-api", "payment-mock"])
+                endpoint_of = {
+                    dep["id"]: nid for nid, node in nodes.items() if node.get("kind") == "endpoint"
+                    for dep in node.get("depends_on", []) if dep["id"] != "cloud-ingress"
+                }
                 public_probes_by_svc: dict[str, list[dict]] = {}
+                tailscale_svcs = set()
                 for probe in targets["http.json"]:
                     labels = probe["labels"]
                     if labels.get("path") == "public":
                         public_probes_by_svc.setdefault(labels["service"], []).append(probe)
+                    elif labels.get("path") == "tailscale":
+                        tailscale_svcs.add(labels["service"])
+                self.assertEqual(tailscale_svcs, set(cloud_services))
+                public_probes_by_svc = {svc: public_probes_by_svc.get(endpoint_of.get(svc), [])
+                                        for svc in cloud_services}
                 for svc in cloud_services:
                     self.assertGreaterEqual(
                         len(public_probes_by_svc.get(svc, [])),

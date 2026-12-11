@@ -50,19 +50,19 @@ Options:
   -h, --help             Show this help message
 
 Hybrid Shoe Shop & Lab Scenarios (aliases in parentheses):
-  vpn-cut             (vpn_tunnel_cut)           Cut Tailscale on EC2 (1 card: root=vpn-tunnel, IMPACTED=catalog-api,order-api; payment-mock UP)
+  vpn-cut             (vpn_tunnel_cut)           Cut Tailscale on EC2 (1 card: root=vpn-tunnel, IMPACTED=catalog-api,order-api,public-catalog,public-order; payment-mock UP)
   wan-slow            (wan_slow)                 Add 300ms netem delay ONLY on tailscale0 of VM2 (1 card: root=anomaly:catalog-api)
-  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api)
+  db-down             (db_outage)                Stop PostgreSQL on VM2 (1 card: root=workload-db, IMPACTED=catalog-api,order-api,public-catalog,public-order)
   payment-fault       (payment_fault|slo-5xx)    Inject 40% 5xx on payment-mock :9993 (1 card via ENG-01: root=anomaly:payment-mock)
   catalog-slow        (catalog_slow|latency-high) Inject 650ms latency on catalog-api :9991, refreshed every 10m (1 card via ENG-01: root=anomaly:catalog-api)
-  payment-down        (payment_outage)           Stop payment-mock container on EC2 (1 card: root=payment-mock, IMPACTED=order-api; catalog-api UP)
+  payment-down        (payment_outage)           Stop payment-mock container on EC2 (1 card: root=payment-mock, IMPACTED=order-api,public-order,public-payment; catalog-api UP)
   cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2 for 6 minutes (~4.5-5m to fire)
   cpu-anomaly         (cpu_usage_anomaly)        Moderate CPU ~55-60% (< 85% static) for 20 minutes (~14-15m to fire)
   disk-full           (disk_almost_full)         Fill isolated 256 MiB loopback /mnt/moni-disktest to 95%
   traffic-drop        (http_traffic_anomaly)     Stop traffic-gen on VM1 for ~20 minutes (~14-15m to fire)
   exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
   vpn-and-cloud-down  (vpn_cut_with_cloud_down)  Stop EC2 services + cut Tailscale (2 cards: vpn-tunnel & cloud-workload)
-  caddy-down                                     Stop public Caddy reverse proxy on EC2
+  caddy-down          (caddy_down)               Stop public Caddy on EC2 (1 card: root=cloud-ingress, IMPACTED=public-catalog,public-order,public-payment)
   engine-down                                    Stop Engine webhook on VM1 (triggers EngineFailOpenRelay)
   engine-db-down                                 Stop Engine PostgreSQL on VM1 (moni_engine_ready=0 -> Fail-Open)
   gpu-overheat        (gpu_overheat)             gpu-sim fan fault on GPU 0: temperature climbs past 85 degC (1 anomaly card at gpu-0)
@@ -556,10 +556,10 @@ case "$CMD" in
     fi
     ;;
 
-  caddy-down)
+  caddy-down|caddy_down)
     if [[ "$ACTION" == "start" ]]; then
       run_ec2 "sudo systemctl stop caddy"
-      print_eta "ServiceHttpDown (path=public trên cloud-workload) dự kiến bật sau khoảng 60–75 giây (for: 1m)."
+      print_eta "ServiceHttpDown (path=public: /healthz và /{role}/*) dự kiến bật sau khoảng 60–75 giây (for: 1m). Kỳ vọng 1 thẻ gốc cloud-ingress, IMPACTED public-catalog, public-order, public-payment."
     else
       run_ec2 "sudo systemctl start caddy"
     fi

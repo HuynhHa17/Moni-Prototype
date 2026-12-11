@@ -126,16 +126,19 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## ServiceHttpDown
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
-  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`, mỗi vai trò hai probe: `/catalog/livez`, `/catalog/readyz`, `/order/livez`, `/order/readyz`, `/payment/livez`, `/payment/readyz`.
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời (`service: cloud-ingress`), và mỗi vai trò hai probe `/{role}/livez`, `/{role}/readyz` (`service: public-catalog`, `public-order`, `public-payment`; L10).
+  - Qua Tailscale (`path="tailscale"`) tới cổng metrics của từng vai trò `:9791–9793/metrics` (`service: catalog-api`, `order-api`, `payment-mock`). Container dừng thì chính vai trò đó DOWN, không chỉ UNKNOWN như `ExporterDown`.
   - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana), không dùng `http_app` của shop-api. Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
   - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
 - **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
   - `/livez` đạt (`200`) nhưng `/readyz` của `catalog-api` và `order-api` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `catalog-api` và `order-api` thuộc `IMPACTED`; `payment-mock` không bị ảnh hưởng.
   - Probe của `payment-mock` lỗi khi `pg_up = 1` → gốc là **`payment-mock`**, `order-api` thuộc `IMPACTED`.
-  - Mọi probe của `EC2` cùng lỗi → xem `HostDown` của `cloud-workload` hoặc Caddy trên `EC2`.
+  - `/healthz` và mọi probe public lỗi nhưng probe Tailscale vẫn đạt → gốc **`cloud-ingress`** (Caddy), `public-*` thuộc `IMPACTED`; không có thẻ cho service. Kiểm `systemctl status caddy` trên `EC2`, log Caddy ở journald (`journalctl -u caddy`).
+  - Một vai trò lỗi cả Tailscale lẫn public → gốc là vai trò đó, `public-<role>` thuộc `IMPACTED`.
+  - Mọi probe của `EC2` cùng lỗi → xem `HostDown` của `cloud-workload`.
 - **Kiểm tra đầu tiên:** trên host đích chạy `docker compose ps`, xem log container tương ứng và `curl` tới URL trong nhãn `instance` từ `VM1`.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
-- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp). Topology đường public (`cloud-ingress` → `public-<role>` ← `<role>`) — **S**: mọi request public đi qua Caddy rồi mới tới vai trò, nên endpoint public cần cả hai (gate ALL).
 
 ## ContainerDown
 

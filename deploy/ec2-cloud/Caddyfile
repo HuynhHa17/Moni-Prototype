@@ -5,6 +5,8 @@
 #   payment over the Docker network (CATALOG_URL, PAYMENT_URL); payment health
 #   is still probed publicly via /payment/readyz.
 # - Exposes per-role health probes (/{role}/readyz, /{role}/livez) for public Blackbox checks.
+# - /healthz is answered by Caddy itself (L10): probes the ingress (DAG node cloud-ingress)
+#   without touching any service, so Caddy down and service down are told apart.
 # - Exposes POST /ping (max_size 16KB) -> deadman :9097 (SEC-04).
 # - Never proxies node-exporter (:9100), service metrics (:9791-9793) or admin fault injection (:9991-9993).
 {
@@ -38,7 +40,12 @@ cloud.example.com {
 		respond "Method Not Allowed" 405
 	}
 
-	# INF-02: per-role Blackbox probes (path=public)
+	# L10: Caddy answers this itself; Blackbox probe service=cloud-ingress.
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# INF-02: per-role Blackbox probes (path=public), service=public-<role>
 	handle /catalog/readyz {
 		rewrite * /readyz
 		reverse_proxy 127.0.0.1:9891
