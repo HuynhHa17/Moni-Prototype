@@ -102,6 +102,25 @@ class TargetRenderingTests(unittest.TestCase):
         self.assertEqual(expected[0]["expr"], "vector(1)")
         self.assertNotIn("192.0.2", json.dumps(expected))
 
+    def test_gpu_profile_renders_one_expected_gpu_per_gpu_count(self):
+        """L3: GpuLost compares against the inventory, not a 10-minute memory."""
+        def gpus(entry):
+            result = render.build_targets_from_inventory({"hosts": [entry]})
+            return [rule for rule in result["expected.rules.yml"]["groups"][0]["rules"]
+                    if rule["record"] == "moni:gpu_expected"]
+
+        base = {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["gpu"]}
+        default = gpus(base)
+        self.assertEqual([r["labels"] for r in default],
+                         [{"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}])
+        self.assertEqual(default[0]["expr"], "vector(1)")
+        two = gpus({**base, "gpu_count": 2})
+        self.assertEqual([(r["labels"]["gpu"], r["labels"]["service"]) for r in two],
+                         [("0", "gpu-0"), ("1", "gpu-1")])
+        self.assertEqual(gpus({**base, "profiles": ["node"]}), [])
+        with self.assertRaises(ValueError):
+            gpus({**base, "gpu_count": 0})
+
     def test_expected_containers_require_cadvisor_and_unique_valid_services(self):
         base_host = {
             "host": "workload-vm2",
