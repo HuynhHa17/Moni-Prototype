@@ -11,6 +11,7 @@ import json
 import pathlib
 import sys
 import unittest
+import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app  # noqa: E402
@@ -214,6 +215,73 @@ class L16ReconcilerStaleCloseTests(unittest.TestCase):
         self.assertEqual(eps[0][3], "firing", "must not be closed after re-firing")
         self.assertEqual(again.incidents()[0]["status"], "open")
         self.assertEqual(len(rig.tg.of("send")), 1, "must not send a second card")
+
+    def test_7_reconciler_skips_closing_when_alertmanager_unreachable(self):
+        rig = Rig(self)
+        rig.send(alert("ExporterDown", "fp-am-err", at(0), host="workload-vm2", service="catalog-api"))
+
+        # Startup sees empty Alertmanager -> fp-am-err enters pending-stale wait.
+        mode = {"error": None}
+
+        def opener(url, timeout=None):
+            if mode["error"] is not None:
+                raise mode["error"]
+            return FakeResponse(b"[]")
+
+        rig.clock.advance(60)
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock)
+        again.engine.reconciler = Reconciler(
+            again.engine, app.normalize_alert,
+            alertmanager_url="http://am:9093", opener=opener,
+        )
+        again.engine.reconciler.startup()
+
+        # Past STALE_CLOSE_WAIT, Alertmanager fails with HTTP 503, timeout, and connection refused.
+        again.clock.advance(WAIT_SECONDS + 60)
+        for err in (
+            urllib.error.HTTPError("http://am:9093/api/v2/alerts", 503, "Service Unavailable", {}, None),
+            TimeoutError("timed out"),
+            ConnectionRefusedError("connection refused"),
+        ):
+            mode["error"] = err
+            again.engine.tick()
+            self.assertEqual(_episodes(rig.db)[0][3], "firing", f"must skip round on {type(err).__name__}")
+            self.assertEqual(again.incidents()[0]["status"], "open")
+
+    def test_8_reconciler_keeps_silenced_and_inhibited_alerts_open(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-silenced", at(0), host="srv-01", severity="critical"))
+
+        requested_urls = []
+        silenced_alert = [{
+            "fingerprint": "fp-silenced", "startsAt": at(0),
+            "labels": {"alertname": "HostDown", "host": "srv-01", "severity": "critical"},
+            "annotations": {},
+            "status": {"state": "suppressed", "silencedBy": ["sil-1"], "inhibitedBy": []},
+        }]
+
+        def opener(url, timeout=None):
+            requested_urls.append(url)
+            return FakeResponse(json.dumps(silenced_alert).encode("utf-8"))
+
+        rig.clock.advance(60)
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock)
+        again.engine.reconciler = Reconciler(
+            again.engine, app.normalize_alert,
+            alertmanager_url="http://am:9093", opener=opener,
+        )
+        again.engine.reconciler.startup()
+
+        self.assertTrue(requested_urls)
+        self.assertIn("silenced=true", requested_urls[0])
+        self.assertIn("inhibited=true", requested_urls[0])
+        self.assertNotIn("silenced=false", requested_urls[0])
+        self.assertNotIn("inhibited=false", requested_urls[0])
+
+        again.clock.advance(WAIT_SECONDS + 60)
+        again.engine.tick()
+        self.assertEqual(_episodes(rig.db)[0][3], "firing", "silenced alert on Alertmanager must not be closed")
+        self.assertEqual(again.incidents()[0]["status"], "open")
 
 
 if __name__ == "__main__":
