@@ -61,6 +61,18 @@ class EvalBenchmarkTests(unittest.TestCase):
             self.assertIn("http_traffic_anomaly", md_text)
             self.assertIn("vpn_cut_with_cloud_down", md_text)
 
+    def test_caddy_down_is_one_card_rooted_at_cloud_ingress(self):
+        """L10: caddy-down is a benchmark scenario; its replay yields 1 card at cloud-ingress."""
+        spec = eval_bench.SCENARIOS["caddy_down"]
+        self.assertEqual(spec.expected_roots, ("cloud-ingress",))
+        self.assertEqual(spec.expected_impacted, ("public-catalog", "public-order", "public-payment"))
+        self.assertEqual(spec.expected_cards, 1)
+        self.assertIn("demo.sh caddy-down", spec.driver)
+        row = eval_bench.summarize(eval_bench.run_replay_benchmark([spec], n=3))[0]
+        self.assertEqual(row["root_accuracy_pct"], 100.0)
+        self.assertEqual(row["impact_accuracy_pct"], 100.0)
+        self.assertEqual(row["cards_accuracy_pct"], 100.0)
+
     def test_cpu_and_anomaly_windows_match_rule_persistence_and_demo_sh(self):
         # HostHighCpu requires rate[2m] > 85% + for: 3m (~5m), so limit & live wait must exceed 300s
         cpu_spec = eval_bench.SCENARIOS["host_high_cpu"]

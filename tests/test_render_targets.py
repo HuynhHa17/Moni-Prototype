@@ -361,6 +361,25 @@ class TopologyRenderingTests(unittest.TestCase):
                         f"{inv_name}: cloud service {svc!r} lacks a /readyz public probe",
                     )
 
+    def test_example_inventory_probes_caddy_healthz_as_cloud_ingress(self):
+        """L10: Caddy answers /healthz itself; public role probes belong to public-<role>."""
+        with tempfile.TemporaryDirectory() as raw:
+            inv = render.read_inventory(self.example_inventory(Path(raw), "inventory.example.yml"))
+        targets = render.build_targets_from_inventory(inv)
+        dag = render.build_dag_from_inventory(inv)
+        public = [t for t in targets["http.json"] if t["labels"].get("path") == "public"]
+        healthz = [t for t in public if t["targets"][0].endswith("/healthz")]
+        self.assertEqual(len(healthz), 1)
+        self.assertEqual(healthz[0]["labels"]["service"], "cloud-ingress")
+        nodes = nodes_by_id(dag)
+        self.assertEqual(nodes["cloud-ingress"]["aliases"], ["caddy"])
+        for role, svc in (("catalog", "catalog-api"), ("order", "order-api"), ("payment", "payment-mock")):
+            probes = [t for t in public if f"/{role}/" in t["targets"][0]]
+            self.assertTrue(probes)
+            self.assertEqual({t["labels"]["service"] for t in probes}, {f"public-{role}"})
+            self.assertEqual(sorted(p["id"] for p in nodes[f"public-{role}"]["depends_on"]),
+                             sorted(["cloud-ingress", svc]))
+
     def test_http_probe_supports_explicit_url_and_path_label_override(self):
         inventory = {
             "hosts": [{

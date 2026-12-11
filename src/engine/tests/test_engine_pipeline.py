@@ -2381,3 +2381,50 @@ class ReopenScopeTests(unittest.TestCase):
         self.assertNotIn(eid, dict(rig.links(inc_id)), "tín hiệu mới trên gốc không bị gom")
         new = [i for i in rig.incidents() if i["id"] != inc_id]
         self.assertEqual(len(new), 1, "sự cố mới")
+
+
+def _example_inventory():
+    """inventory.example.yml compiled the way bootstrap does (render_targets)."""
+    import importlib.util
+    root = pathlib.Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location("moni_render", root / "src/tools/render_targets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    inv = mod.read_inventory(root / "deploy/inventories/inventory.example.yml")
+    for i, host in enumerate(inv["hosts"]):
+        if host.get("address") == "CHANGE_ME":
+            host["address"] = f"100.64.0.{20 + i}"
+    return inv, mod.build_targets_from_inventory(inv)
+
+
+def _public_probe_down(labels, starts):
+    keep = {k: v for k, v in labels.items() if k in ("host", "service", "path", "target_id")}
+    return alert("ServiceHttpDown", "fp-" + labels["target_id"], starts, job="http",
+                 severity="critical", moni_state="down", **keep)
+
+
+class IngressTopologyTests(unittest.TestCase):
+    """L10: Caddy is a DAG node; the public probes hang under it and their role."""
+
+    def setUp(self):
+        inv, targets = _example_inventory()
+        self.dag = dagmod.load_topology(inv["topology"])
+        self.public = [t["labels"] for t in targets["http.json"] if t["labels"].get("path") == "public"]
+
+    def test_caddy_down_is_one_incident_rooted_at_cloud_ingress(self):
+        rig = Rig(self, dag=self.dag)
+        rig.send(*[_public_probe_down(lb, at(30)) for lb in self.public])
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["cloud-ingress"])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"],
+                         ["public-catalog", "public-order", "public-payment"])
+
+    def test_catalog_down_roots_at_catalog_api_and_impacts_public_catalog(self):
+        rig = Rig(self, dag=self.dag)
+        rig.send(alert("ExporterDown", "fp-exp-cat", at(30), host="cloud-workload", job="shop-api",
+                       node="catalog-api", path="tailscale", moni_state="unknown"),
+                 *[_public_probe_down(lb, at(30)) for lb in self.public
+                   if lb["target_id"].startswith("http-cloud-catalog")])
+        roots = [i["root_cause"] for i in rig.incidents()]
+        self.assertEqual(roots, ["catalog-api"])
+        self.assertIn("public-catalog", rig.incidents()[0]["blast_radius"]["impacted"])
