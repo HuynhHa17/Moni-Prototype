@@ -383,7 +383,7 @@ do_reset() {
   clear_fault "${ADMIN_URL:-$PAYMENT_ADMIN_URL}" || true
   run_vm2 "pkill -f moni_wan_slow_guard 2>/dev/null || true; sudo tc qdisc del dev tailscale0 root 2>/dev/null || true"
   run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
-  run_vm2 "cd ~/Moni-Prototype && if [ -d /mnt/moni-disktest ]; then sudo bash deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
+  run_vm2 "if [ -d /mnt/moni-disktest ]; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
   run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter >/dev/null 2>&1 || true"
   if [[ -n "${GPU_FAULT_TOKEN:-}" || "$DRY_RUN" -eq 1 ]]; then gpu_fault clear stop || true; fi
   if [[ -n "$EC2_SSH" ]]; then
@@ -517,10 +517,11 @@ case "$CMD" in
 
   disk-full|disk_almost_full)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh setup && sudo bash deploy/vm2-workload/chaos/disktest.sh fill 95"
+      # L5: the narrow sudoers rule on VM2 names the absolute path; ~ is expanded by VM2's shell.
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh setup && sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh fill 95"
       print_eta "FilesystemAlmostFull dự kiến bật sau khoảng 2–2.5 phút (for: 2m trên loopback /mnt/moni-disktest)."
     else
-      run_vm2 "cd ~/Moni-Prototype && sudo bash deploy/vm2-workload/chaos/disktest.sh clean"
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean"
     fi
     ;;
 
