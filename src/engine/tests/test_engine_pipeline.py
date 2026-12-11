@@ -2379,6 +2379,9 @@ class ReopenScopeTests(unittest.TestCase):
         self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "nhập vào sự cố DB như ENG-07")
         eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-ord-slow", at(735))
         self.assertEqual(dict(rig.links(inc_id)).get(eid), "symptom")
+        # L4: lab 11/12 #51, #56: a consequence on another node only edits the card.
+        self.assertEqual([c for c in self.replies(rig) if "mở lại" in c[2]], [],
+                         "mở lại vì hệ quả ở nút khác: chỉ sửa thẻ, không reo")
 
     def test_t16_new_signal_on_recovering_root_is_not_grouped(self):
         rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
