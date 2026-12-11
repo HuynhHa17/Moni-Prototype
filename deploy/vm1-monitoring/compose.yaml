@@ -216,27 +216,6 @@ services:
       - /etc/machine-id:/etc/machine-id:ro
       - alloy-data:/var/lib/alloy/data
 
-  # User-perspective background traffic generator on VM1: calls Caddy on EC2
-  # and Caddy HTTPS on EC2 so SLO & anomaly rules have continuous live baselines.
-  traffic-gen:
-    image: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-    restart: unless-stopped
-    mem_limit: 48m
-    logging: *default-logging
-    cpus: "0.15"
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      PYTHONUNBUFFERED: "1"
-      TRAFFIC_TARGETS: "${TRAFFIC_TARGETS:-https://cloud.example.com}"
-      TRAFFIC_RPS: "${TRAFFIC_RPS:-1.2}"
-      TRAFFIC_PATTERN: "${TRAFFIC_PATTERN:-diurnal}"
-      TRAFFIC_TZ_OFFSET_HOURS: "${TRAFFIC_TZ_OFFSET_HOURS:-7.0}"
-      TRAFFIC_WRITE_RATIO: "${TRAFFIC_WRITE_RATIO:-0.2}"
-    command: ["python", "/app/traffic_gen.py"]
-    volumes:
-      - ../../src/agents/traffic_gen.py:/app/traffic_gen.py:ro
-
   # AWS CloudWatch exporter (A-CW): EC2 status check and CPU credit from the AWS API.
   # Keys come from a read-only credentials file, never from environment (docker inspect).
   # create_host_path: false -> compose refuses to start when the file is missing (fail-closed).

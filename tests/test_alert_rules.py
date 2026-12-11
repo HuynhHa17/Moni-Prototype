@@ -140,11 +140,11 @@ class EngineStateLabelTests(unittest.TestCase):
     EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing"}
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown",
                "WorkloadDatabaseDown", "CloudVmStatusCheckFailed", "GpuLost"}
-    LOST_MEASUREMENT = {"ExporterDown", "ScrapePathLost", "ProbeScrapeFailed", "TargetMissing"}
+    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
     BUFFERING: set[str] = set()  # no rule uses buffering since the UPS simulation was removed (Part B)
     ANOMALIES = {"HostHighCpu", "LogIngestionStopped", "HostHighMemory", "HostRebooted", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
-                 "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
-                 "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
+                 "ContainerHighMemory",
+                 "CpuUsageAnomaly",
                  "CloudCpuStealHigh", "CloudCpuCreditsLow",
                  "GpuOverheat", "GpuEccDoubleBit",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
@@ -173,7 +173,7 @@ class EngineStateLabelTests(unittest.TestCase):
                 continue
             with self.subTest(alert=name):
                 self.assertIn(rtype, {"service", "collection", "noise"}, f"{name} missing valid type label")
-        self.assertEqual(types.get("ScrapePathLost"), "collection")
+        self.assertEqual(types.get("ExporterDown"), "collection")
         self.assertIn("| Cảnh báo | Loại (`type`) |", CATALOG)
 
 

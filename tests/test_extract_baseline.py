@@ -52,12 +52,6 @@ def parsed(raw):
 
 
 class BaselineExtractorTests(unittest.TestCase):
-    def test_no_http_signal_reads_workload_vm2(self):
-        for spec in eb.SIGNALS:
-            if spec.signal_id.startswith(("http_", "z_http")):
-                self.assertNotIn("workload-vm2", spec.promql, spec.signal_id)
-                self.assertIn("by (role)", spec.promql, spec.signal_id)
-
     def test_alert_firing_30_minutes_is_one_episode(self):
         series = [firing("HostHighCpu", range(30), host="workload-vm2")]
         [ep] = eb.count_alert_episodes(parsed(series), 60)
@@ -97,9 +91,9 @@ class BaselineExtractorTests(unittest.TestCase):
         self.assertIn("< 24 giờ", md)
 
     def test_zscore_rows_count_minutes_above_three(self):
-        values = [{"metric": {"role": "catalog"}, "values": [[T0 + i * 60, str(4.0 if i < 7 else 0.5)] for i in range(30)]}]
+        values = [{"metric": {"host": "workload-vm2"}, "values": [[T0 + i * 60, str(4.0 if i < 7 else 0.5)] for i in range(30)]}]
         rows, _, _ = eb.collect("http://prom", T0, T0 + 1800, 60, [], urlopen=fake_prom(None, values))
-        z = next(r for r in rows if r.signal_id == "z_http_rps")
+        z = next(r for r in rows if r.signal_id == "z_cpu")
         self.assertEqual(z.minutes_above, 7.0)
 
     def test_raw_csv_has_one_column_per_series(self):

@@ -3,61 +3,20 @@ groups:
     rules:
       - alert: ExporterDown
         expr: |
-          (up{job=~"node|cadvisor|shop-api|blackbox-exporter|cloud-api"} == 0)
-          unless on(host, service)
-          (
-            max by (host, service) (
-              (probe_success{job="http", path="public"} == 1)
-              and on(job, instance, host)
-              (up{job="http", path="public"} == 1)
-            ) == 1
-          )
+          up{job=~"node|cadvisor|blackbox-exporter|cloud-api"} == 0
         for: 1m
         keep_firing_for: 1m
         labels:
           severity: warning
           moni_state: unknown
           type: collection
-          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ else if eq $labels.job "shop-api" }}{{ $labels.service }}{{ end }}'
+          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ end }}'
         annotations:
           summary: "Prometheus không thu thập được {{ $labels.job }} tại {{ $labels.instance }}"
           description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
           action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
           dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#exporterdown"
-
-      - alert: ScrapePathLost
-        expr: |
-          (
-            (up{job="shop-api"} == 0)
-            or
-            (
-              moni:target_expected{job="shop-api"}
-              unless on(job, host, service)
-              (up{job="shop-api"} == 1)
-            )
-          )
-          and on(host, service)
-          (
-            max by (host, service) (
-              (probe_success{job="http", path="public"} == 1)
-              and on(job, instance, host)
-              (up{job="http", path="public"} == 1)
-            ) == 1
-          )
-        for: 1m
-        keep_firing_for: 1m
-        labels:
-          severity: warning
-          moni_state: unknown
-          type: collection
-          node: '{{ $labels.service }}'
-        annotations:
-          summary: "Mất kênh thu thập metric của {{ $labels.service }} trên {{ $labels.host }} nhưng dịch vụ vẫn sống qua Internet"
-          description: "Prometheus không thu thập được /metrics của {{ $labels.service }} liên tục ít nhất 1 phút, nhưng probe HTTPS công khai (path=public) tới /readyz vẫn trả 200. Đây là lỗi kênh thu thập/VPN, không phải sập dịch vụ; các luật SLO và anomaly tự động giữ im lặng."
-          action: "Kiểm tra đường hầm Tailscale giữa VM1 và {{ $labels.host }} (cổng metric :9791-9793) và file target shop-api.json trên VM1."
-          dashboard: "/d/moni-service/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#scrapepathlost"
 
       - alert: ProbeScrapeFailed
         expr: up{job=~"http|icmp|vpn-tunnel"} == 0

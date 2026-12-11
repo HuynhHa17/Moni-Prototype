@@ -339,10 +339,9 @@ LOG_LOOKBACK_S = 300                        # open the window 5 min before t0
 LOG_HOST_NODES = {"workload-vm2": "workload-vm2", "cloud-workload": "cloud-workload",
                   "monitoring-vm1": "monitoring-vm1", "vpn-tunnel": "cloud-workload"}
 # L10: Caddy is a systemd unit (journald on cloud-workload, no container), so a card
-# rooted at cloud-ingress links to the EC2 host logs; public-<role> shows its role's logs.
+# rooted at cloud-ingress links to the EC2 host logs.
 LOG_HOST_NODES["cloud-ingress"] = "cloud-workload"
-LOG_SERVICE_OF = {"workload-db": "postgres", "gpu-0": "gpu-sim", "public-catalog": "catalog-api",
-                  "public-order": "order-api", "public-payment": "payment-mock"}
+LOG_SERVICE_OF = {"workload-db": "postgres", "gpu-0": "gpu-sim"}
 
 
 def log_link(card: dict, grafana_url: str | None = None) -> str | None:

@@ -1,6 +1,6 @@
 {
   "uid": "moni-container",
-  "title": "06 · Container (Docker / cAdvisor)",
+  "title": "05 · Container (Docker / cAdvisor)",
   "description": "Chọn host. Đối chiếu danh sách container trong inventory.yml với cAdvisor và theo dõi CPU, RAM của từng container.",
   "tags": [
     "moni",
@@ -37,35 +37,28 @@
       "includeVars": false
     },
     {
-      "title": "04 · Dịch vụ & SLO",
-      "type": "link",
-      "url": "/d/moni-service/?${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "05 · Máy chủ",
+      "title": "04 · Máy chủ",
       "type": "link",
       "url": "/d/moni-host/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "06 · Container",
+      "title": "05 · Container",
       "type": "link",
       "url": "/d/moni-container/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "07 · GPU",
+      "title": "06 · GPU",
       "type": "link",
       "url": "/d/moni-gpu/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "08 · Log",
+      "title": "07 · Log",
       "type": "link",
       "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,
@@ -717,7 +710,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (VM2: node-exporter, cadvisor, postgres, postgres-exporter, alloy, gpu-sim; EC2: catalog-api, order-api, payment-mock).",
+      "description": "Chỉ gồm các container có khai báo mem_limit trong Compose (VM2: node-exporter, cadvisor, postgres, postgres-exporter, alloy, gpu-sim; EC2: node-exporter, alloy).",
       "gridPos": {
         "x": 0,
         "y": 22,

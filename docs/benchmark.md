@@ -8,18 +8,36 @@ Một lần thử mất ít nhất 15 phút cộng thời gian phát hiện. L�
 
 | Nhóm | Kịch bản | N |
 |---|---|---|
-| DOWN nhanh | vpn-cut, db-down, payment-down, caddy-down, exporter-down, gpu-lost | 10 |
-| SLO / anomaly ngắn | payment-fault, catalog-slow, gpu-overheat, gpu-ecc | 10 |
+| DOWN nhanh | vpn-cut, db-down, caddy-down, gpu-lost | 10 |
+| Anomaly ngắn | gpu-overheat, gpu-ecc | 10 |
 | Tài nguyên | cpu-high, disk-full | 5 |
-| Anomaly dài (~15 phút mới bắn) | cpu-anomaly, traffic-drop | 5 |
+| Anomaly dài (~15 phút mới bắn) | cpu-anomaly | 5 |
 
-Tổng cộng 120 lần thử × khoảng 20–35 phút, tức khoảng 40–70 giờ (1,7–2,9 ngày) chạy tự động, chạy qua đêm được. N=10 chỉ đủ cho p50/p90 thô, nên báo cáo phải ghi rõ N kèm khoảng tin cậy. `vm2_host_outage` làm tay 3 lần (tắt nguồn VM2).
+Tổng cộng 75 lần thử × khoảng 20–35 phút, tức khoảng 25–44 giờ (1–1,8 ngày) chạy tự động, chạy qua đêm được. N=10 chỉ đủ cho p50/p90 thô, nên báo cáo phải ghi rõ N kèm khoảng tin cậy. Làm tay: `vm2_host_outage` 3 lần (tắt nguồn VM2), cùng `exporter-down`, `engine-down`, tắt Prometheus và reboot máy (bảng dưới).
+
+## Kết quả kỳ vọng của từng kịch bản
+
+| Kịch bản | Cách tiêm | Kỳ vọng |
+|---|---|---|
+| cpu-high | `demo.sh cpu-high` | 1 thẻ 🟡 `anomaly:workload-vm2` (`HostHighCpu`) |
+| cpu-anomaly | `demo.sh cpu-anomaly` | 1 thẻ 🟡 `anomaly:workload-vm2` (`CpuUsageAnomaly`) |
+| disk-full | `demo.sh disk-full` | 1 thẻ 🟡 `anomaly:workload-vm2` (`FilesystemAlmostFull`) |
+| host-reboot | làm tay: reboot một máy | 1 thẻ 🟡 `HostRebooted` tại máy đó, không reo như CRITICAL |
+| db-down | `demo.sh db-down` | 1 thẻ, gốc `workload-db`, vùng ảnh hưởng rỗng |
+| exporter-down | `demo.sh exporter-down` | `ExporterDown` của `cadvisor` là `UNKNOWN`, không có thẻ DOWN |
+| gpu-lost | `demo.sh gpu-lost` | 1 thẻ, gốc `gpu-0` (`GpuLost`) |
+| gpu-overheat | `demo.sh gpu-overheat` | 1 thẻ 🟡 `anomaly:gpu-0` (`GpuOverheat`) |
+| gpu-ecc | `demo.sh gpu-ecc` | 1 thẻ 🟡 `anomaly:gpu-0` (`GpuEccDoubleBit`) |
+| vpn-cut | `demo.sh vpn-cut` | 1 thẻ, gốc `vpn-tunnel`; `node-exporter` của EC2 `UNKNOWN`, `/healthz` vẫn UP |
+| caddy-down | `demo.sh caddy-down` | 1 thẻ, gốc `cloud-ingress` |
+| engine-down | `demo.sh engine-down` | `EngineDown` tới Telegram qua đường `telegram-direct`, không qua Engine |
+| prometheus-off | làm tay: `docker compose stop prometheus` trên VM1 | `deadman` trên EC2 báo "Lõi giám sát im lặng" |
 
 ## Một lần thử đo gì
 
 | Cột | Nguồn |
 |---|---|
-| `t0` | Lúc tiêm lỗi; với lỗi ứng dụng/GPU là lúc `app_fault_active` / `moni_gpu_sim_fault_active` = 1 |
+| `t0` | Lúc tiêm lỗi; với lỗi GPU là lúc `moni_gpu_sim_fault_active` = 1 |
 | `alert_fired_at` | Mẫu firing đầu tiên của rule mục tiêu trong `ALERTS` |
 | `engine_received_at` | `min(episodes.first_received_at)` của rule mục tiêu |
 | `card_sent_at` | `min(notification_log.sent_at)` với `action='send' AND ok` |

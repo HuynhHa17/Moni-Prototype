@@ -1,83 +1,7 @@
--- SEC-02 & INF-01 (VM2): Hybrid Shoe Shop schema + least-privilege roles.
--- Superuser (`shop_admin`) is reserved strictly for schema migration / emergency pg_restore drills.
+-- SEC-02 & INF-01 (VM2): least-privilege monitoring role for the monitored PostgreSQL.
+-- The superuser (WORKLOAD_PG_USER) only initialises the database; postgres-exporter uses `exporter`.
 
-CREATE TABLE IF NOT EXISTS public.products (
-    id          INTEGER     PRIMARY KEY,
-    sku         TEXT        NOT NULL UNIQUE,
-    name        TEXT        NOT NULL,
-    price_cents INTEGER     NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.stock (
-    product_id  INTEGER     PRIMARY KEY REFERENCES public.products(id) ON DELETE CASCADE,
-    available   INTEGER     NOT NULL CHECK (available >= 0),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.orders (
-    id           BIGSERIAL   PRIMARY KEY,
-    product_id   INTEGER     NOT NULL,
-    qty          INTEGER     NOT NULL CHECK (qty > 0),
-    amount_cents INTEGER     NOT NULL CHECK (amount_cents >= 0),
-    payment_tx   TEXT        NOT NULL,
-    status       TEXT        NOT NULL,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.items (
-    id          BIGSERIAL   PRIMARY KEY,
-    title       TEXT        NOT NULL DEFAULT '',
-    name        TEXT,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- Seed 50 deterministic shoe models matching shop-api v2.0.0 idempotently
-INSERT INTO public.products (id, sku, name, price_cents)
-SELECT
-    idx,
-    format('SHOE-%s-EU%s', lpad(idx::text, 3, '0'), 38 + ((idx - 1) % 7)),
-    format(
-        '%s EU%s',
-        (ARRAY[
-            'Air Stride Runner',
-            'CloudWalk Knit',
-            'TrailBlaze GTX',
-            'CourtClassic Low',
-            'SprintPro Carbon',
-            'UrbanFlex Slip-On',
-            'Marathon Elite',
-            'SummitHike Mid',
-            'StreetPulse Retro',
-            'TempoFlow Trainer'
-        ])[((idx - 1) % 10) + 1],
-        38 + ((idx - 1) % 7)
-    ),
-    7900 + ((idx * 700) % 9100)
-FROM generate_series(1, 50) AS idx
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO public.stock (product_id, available)
-SELECT idx, 120
-FROM generate_series(1, 50) AS idx
-ON CONFLICT (product_id) DO NOTHING;
-
--- 1. Shop application role (shop_app): CRUD on shop tables, max 8 conns, 5s timeout.
---    Used by both catalog-api and order-api on EC2; never a superuser.
-SELECT format(
-  'CREATE ROLE shop_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 8',
-  :'shop_pw'
-)
-WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'shop_app')\gexec
-
-SELECT format(
-  'ALTER ROLE shop_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %L CONNECTION LIMIT 8',
-  :'shop_pw'
-)\gexec
-
-ALTER ROLE shop_app SET statement_timeout = '5s';
-
--- 2. Metrics exporter role (exporter) — pg_monitor only, max 2 conns
+-- Metrics exporter role (exporter) — pg_monitor only, max 2 conns
 SELECT format(
   'CREATE ROLE exporter NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT LOGIN PASSWORD %L CONNECTION LIMIT 2',
   :'exp_pw'
@@ -91,11 +15,6 @@ SELECT format(
 
 GRANT pg_monitor TO exporter;
 
--- Revoke accidental public schema CREATE and apply strict table-level privileges
+-- Revoke accidental public schema CREATE
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-SELECT format('GRANT CONNECT ON DATABASE %I TO shop_app, exporter', :'db_name')\gexec
-GRANT USAGE ON SCHEMA public TO shop_app;
-
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM shop_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.products, public.stock, public.orders, public.items TO shop_app;
-GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO shop_app;
+SELECT format('GRANT CONNECT ON DATABASE %I TO exporter', :'db_name')\gexec

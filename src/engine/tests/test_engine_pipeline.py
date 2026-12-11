@@ -157,7 +157,7 @@ def db_down(*_args, **_kwargs):
 
 
 class PipelineOrderTests(unittest.TestCase):
-    def test_four_steps_run_in_order_and_watermark_comes_after_the_notifier(self):
+    def test_four_steps_run_in_svc_b_and_watermark_comes_after_the_notifier(self):
         rig = Rig(self)
         order = []
         for name in ("_ingest", "_correlate", "_forecast", "_notify", "_watermark"):
@@ -678,7 +678,7 @@ class LabTuningTests(unittest.TestCase):
 
     def test_anomaly_left_by_a_recovered_root_also_waits_out_the_grace(self):
         rig = Rig(self, dag=vm2_topology())
-        burn = alert("ServiceSloFastBurn", "fp-burn", at(30), severity="critical", host="workload-vm2",
+        burn = alert("ErrorBurnFast", "fp-burn", at(30), severity="critical", host="workload-vm2",
                      service="inventory-api", job="inventory-api", moni_state="anomaly")
         rig.send(http_down("inventory-api", "fp-inventory-api", at(30)), http_down("moni-proxy", "fp-proxy", at(30)), burn)
         rig.clock.advance(120)
@@ -1155,7 +1155,7 @@ class AnomalyTests(unittest.TestCase):
 
     def test_slo_burn_on_a_live_service_is_an_anomaly_of_that_service(self):
         rig = Rig(self, dag=vm2_topology())
-        rig.send(alert("ServiceSloSlowBurn", "fp-slo", at(0), host="workload-vm2", service="inventory-api",
+        rig.send(alert("ErrorBurnSlow", "fp-slo", at(0), host="workload-vm2", service="inventory-api",
                        moni_state="anomaly"))
         self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:inventory-api"])
 
@@ -1169,14 +1169,14 @@ class AnomalyTests(unittest.TestCase):
     def test_anomaly_on_a_node_below_the_root_is_a_symptom_of_it(self):
         rig = Rig(self, dag=vm2_topology())
         rig.send(alert("HostDown", "fp-host", at(0), severity="critical", host="workload-vm2", job="icmp"),
-                 alert("ServiceSloFastBurn", "fp-slo", at(5), severity="critical",
+                 alert("ErrorBurnFast", "fp-slo", at(5), severity="critical",
                        host="workload-vm2", service="inventory-api", moni_state="anomaly"))
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["workload-vm2"])
         roles = sorted(role for _, role in rig.links(incidents[0]["id"]))
         self.assertEqual(roles, ["root", "symptom"])
         self.assertEqual(len(rig.tg.of("send")), 1)
-        self.assertIn("ServiceSloFastBurn", rig.tg.of("send")[0][2])
+        self.assertIn("ErrorBurnFast", rig.tg.of("send")[0][2])
 
     def test_open_anomaly_card_is_kept_when_an_outage_starts_later(self):
         rig = Rig(self, dag=vm2_topology())
@@ -1354,7 +1354,7 @@ class RestartSeverityTests(unittest.TestCase):
         rig = Rig(self, dag=vm2_topology())
         rig.send(high_cpu("fp-cpu", at(0)))
         rig.clock.advance(10)
-        rig.send(alert("ServiceSloFastBurn", "fp-slo", at(10), severity="critical", host="workload-vm2",
+        rig.send(alert("ErrorBurnFast", "fp-slo", at(10), severity="critical", host="workload-vm2",
                        moni_state="anomaly"))
         rig.clock.advance(5)
         rig.engine.tick()
@@ -1737,142 +1737,142 @@ class ReadinessAndLockTests(unittest.TestCase):
             return orig_send(*args, **kwargs)
 
         rig.tg.send = slow_send
-        rig.send(alert("ServiceSloFastBurn", "fp-slo", at(30),
+        rig.send(alert("ErrorBurnFast", "fp-slo", at(30),
                        service="inventory-api", severity="critical", moni_state="anomaly"))
         self.assertEqual(rig.engine.notifier.sent, 1)
 
 
-def shop_hybrid_topology():
+def three_service_topology():
     return dagmod.load_topology({"nodes": [
         {"id": "vpn-tunnel", "kind": "tunnel"},
         {"id": "workload-vm2", "kind": "vm"},
         {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres"]},
         {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
-        {"id": "payment-mock", "kind": "service", "depends_on": ["cloud-workload"]},
-        {"id": "catalog-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db"]},
-        {"id": "order-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db", "catalog-api", "payment-mock"]},
+        {"id": "svc-c", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "svc-a", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db"]},
+        {"id": "svc-b", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db", "svc-a", "svc-c"]},
     ]})
 
 
 class AnomalyParentChildChainTests(unittest.TestCase):
     """ENG-01: parent-child anomaly correlation within ANOMALY_CHAIN_WINDOW (180 s)."""
 
-    def test_catalog_slow_then_order_slow_after_60s_folds_into_one_catalog_card(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(alert("HttpLatencyAnomaly", "fp-cat-lat", at(0),
-                       service="catalog-api", severity="warning", moni_state="anomaly"))
+    def test_svc_a_slow_then_svc_b_slow_after_60s_folds_into_one_svc_a_card(self):
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(alert("LatencyAnomaly", "fp-a-lat", at(0),
+                       service="svc-a", severity="warning", moni_state="anomaly"))
         rig.clock.advance(60)
-        rig.send(alert("HttpLatencyAnomaly", "fp-ord-lat", at(60),
-                       service="order-api", severity="warning", moni_state="anomaly"))
+        rig.send(alert("LatencyAnomaly", "fp-b-lat", at(60),
+                       service="svc-b", severity="warning", moni_state="anomaly"))
 
         open_incs = [i for i in rig.incidents() if i["status"] == "open"]
-        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:catalog-api"])
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:svc-a"])
         self.assertEqual(len(rig.tg.of("send")), 1)
         rig.clock.advance(5)
         rig.engine.tick()
         latest_card = rig.tg.calls[-1][2]
-        self.assertIn("HttpLatencyAnomaly@catalog-api", latest_card)
-        self.assertIn("HttpLatencyAnomaly@order-api", latest_card)
+        self.assertIn("LatencyAnomaly@svc-a", latest_card)
+        self.assertIn("LatencyAnomaly@svc-b", latest_card)
 
-    def test_payment_5xx_then_order_slo_burn_folds_into_one_payment_card(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(alert("ServiceSloFastBurn", "fp-pay-slo", at(0),
-                       service="payment-mock", severity="critical", moni_state="anomaly"))
+    def test_svc_c_5xx_then_svc_b_slo_burn_folds_into_one_svc_c_card(self):
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(alert("ErrorBurnFast", "fp-c-slo", at(0),
+                       service="svc-c", severity="critical", moni_state="anomaly"))
         rig.clock.advance(45)
-        rig.send(alert("ServiceSloFastBurn", "fp-ord-slo", at(45),
-                       service="order-api", severity="critical", moni_state="anomaly"))
+        rig.send(alert("ErrorBurnFast", "fp-b-slo", at(45),
+                       service="svc-b", severity="critical", moni_state="anomaly"))
 
         open_incs = [i for i in rig.incidents() if i["status"] == "open"]
-        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:payment-mock"])
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:svc-c"])
         self.assertEqual(len(rig.tg.of("send")), 1)
 
-    def test_order_slow_before_catalog_slow_does_not_reverse_merge(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(alert("HttpLatencyAnomaly", "fp-ord-first", at(0),
-                       service="order-api", severity="warning", moni_state="anomaly"))
+    def test_svc_b_slow_before_svc_a_slow_does_not_reverse_merge(self):
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(alert("LatencyAnomaly", "fp-b-first", at(0),
+                       service="svc-b", severity="warning", moni_state="anomaly"))
         rig.clock.advance(60)
-        rig.send(alert("HttpLatencyAnomaly", "fp-cat-later", at(60),
-                       service="catalog-api", severity="warning", moni_state="anomaly"))
+        rig.send(alert("LatencyAnomaly", "fp-a-later", at(60),
+                       service="svc-a", severity="warning", moni_state="anomaly"))
 
         open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
-        self.assertEqual(open_roots, ["anomaly:catalog-api", "anomaly:order-api"])
+        self.assertEqual(open_roots, ["anomaly:svc-a", "anomaly:svc-b"])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
-    def test_order_burn_15s_before_payment_burn_relocates_into_one_payment_card(self):
-        # payment-fault: both rules use `for: 2m`; order may cross one evaluation
-        # (15 s) earlier and already have its own card when payment lands.
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(alert("ServiceSloFastBurn", "fp-ord-early", at(0),
-                       service="order-api", severity="critical", moni_state="anomaly"))
+    def test_svc_b_burn_15s_before_svc_c_burn_relocates_into_one_svc_c_card(self):
+        # Both rules use `for: 2m`; svc-b may cross one evaluation (15 s)
+        # earlier and already have its own card when svc-c lands.
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(alert("ErrorBurnFast", "fp-b-early", at(0),
+                       service="svc-b", severity="critical", moni_state="anomaly"))
         self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
-                         ["anomaly:order-api"])
+                         ["anomaly:svc-b"])
         rig.clock.advance(15)
-        rig.send(alert("ServiceSloFastBurn", "fp-pay-late", at(15),
-                       service="payment-mock", severity="critical", moni_state="anomaly"))
+        rig.send(alert("ErrorBurnFast", "fp-c-late", at(15),
+                       service="svc-c", severity="critical", moni_state="anomaly"))
 
         open_incs = [i for i in rig.incidents() if i["status"] == "open"]
-        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:payment-mock"])
-        self.assertEqual(len(rig.tg.of("send")), 1, "the order card is moved, not duplicated")
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:svc-c"])
+        self.assertEqual(len(rig.tg.of("send")), 1, "the svc-b card is moved, not duplicated")
         rig.clock.advance(5)
         rig.engine.tick()
         latest_card = rig.tg.calls[-1][2]
-        self.assertIn("ServiceSloFastBurn@payment-mock", latest_card)
-        self.assertIn("ServiceSloFastBurn@order-api", latest_card)
+        self.assertIn("ErrorBurnFast@svc-c", latest_card)
+        self.assertIn("ErrorBurnFast@svc-b", latest_card)
 
-    def test_order_15s_earlier_in_same_batch_folds_into_one_payment_card(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
+    def test_svc_b_15s_earlier_in_same_batch_folds_into_one_svc_c_card(self):
+        rig = Rig(self, dag=three_service_topology())
         rig.clock.advance(15)
-        rig.send(alert("ServiceSloFastBurn", "fp-ord-batch", at(0),
-                       service="order-api", severity="critical", moni_state="anomaly"),
-                 alert("ServiceSloFastBurn", "fp-pay-batch", at(15),
-                       service="payment-mock", severity="critical", moni_state="anomaly"))
+        rig.send(alert("ErrorBurnFast", "fp-b-batch", at(0),
+                       service="svc-b", severity="critical", moni_state="anomaly"),
+                 alert("ErrorBurnFast", "fp-c-batch", at(15),
+                       service="svc-c", severity="critical", moni_state="anomaly"))
 
         open_incs = [i for i in rig.incidents() if i["status"] == "open"]
-        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:payment-mock"])
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:svc-c"])
         self.assertEqual(len(rig.tg.of("send")), 1)
 
     def test_child_earlier_than_skew_does_not_fold(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(alert("ServiceSloFastBurn", "fp-ord-tooearly", at(0),
-                       service="order-api", severity="critical", moni_state="anomaly"))
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(alert("ErrorBurnFast", "fp-b-tooearly", at(0),
+                       service="svc-b", severity="critical", moni_state="anomaly"))
         rig.clock.advance(45)
-        rig.send(alert("ServiceSloFastBurn", "fp-pay-toolate", at(45),
-                       service="payment-mock", severity="critical", moni_state="anomaly"))
+        rig.send(alert("ErrorBurnFast", "fp-c-toolate", at(45),
+                       service="svc-c", severity="critical", moni_state="anomaly"))
 
         open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
-        self.assertEqual(open_roots, ["anomaly:order-api", "anomaly:payment-mock"])
+        self.assertEqual(open_roots, ["anomaly:svc-b", "anomaly:svc-c"])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
     def test_two_anomalies_10_minutes_apart_open_two_separate_cards(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(alert("HttpLatencyAnomaly", "fp-cat-t0", at(0),
-                       service="catalog-api", severity="warning", moni_state="anomaly"))
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(alert("LatencyAnomaly", "fp-a-t0", at(0),
+                       service="svc-a", severity="warning", moni_state="anomaly"))
         rig.clock.advance(600)
-        rig.send(alert("HttpLatencyAnomaly", "fp-ord-t600", at(600),
-                       service="order-api", severity="warning", moni_state="anomaly"))
+        rig.send(alert("LatencyAnomaly", "fp-b-t600", at(600),
+                       service="svc-b", severity="warning", moni_state="anomaly"))
 
         open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
-        self.assertEqual(open_roots, ["anomaly:catalog-api", "anomaly:order-api"])
+        self.assertEqual(open_roots, ["anomaly:svc-a", "anomaly:svc-b"])
         self.assertEqual(len(rig.tg.of("send")), 2)
 
     def test_parent_anomaly_resolving_first_splits_child_into_its_own_card_next_round(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        cat_a = alert("HttpLatencyAnomaly", "fp-cat-split", at(0),
-                      service="catalog-api", severity="warning", moni_state="anomaly")
-        ord_a = alert("HttpLatencyAnomaly", "fp-ord-split", at(60),
-                      service="order-api", severity="warning", moni_state="anomaly")
-        rig.send(cat_a)
+        rig = Rig(self, dag=three_service_topology())
+        first_a = alert("LatencyAnomaly", "fp-a-split", at(0),
+                      service="svc-a", severity="warning", moni_state="anomaly")
+        second_b = alert("LatencyAnomaly", "fp-b-split", at(60),
+                      service="svc-b", severity="warning", moni_state="anomaly")
+        rig.send(first_a)
         rig.clock.advance(60)
-        rig.send(ord_a)
+        rig.send(second_b)
         self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
-                         ["anomaly:catalog-api"])
+                         ["anomaly:svc-a"])
 
-        # Parent catalog-api anomaly resolves at t=240 while order-api anomaly keeps firing
+        # Parent svc-a anomaly resolves at t=240 while svc-b anomaly keeps firing
         rig.clock.advance(180)
-        rig.send(resolved(cat_a, at(240)))
+        rig.send(resolved(first_a, at(240)))
 
         open_incs = [i for i in rig.incidents() if i["status"] == "open"]
-        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:order-api"])
+        self.assertEqual([i["root_cause"] for i in open_incs], ["anomaly:svc-b"])
         self.assertEqual(len(rig.tg.of("send")), 2, "child splits out onto its own card without being lost")
 
 
@@ -1880,10 +1880,10 @@ class AnomalyParentChildChainTests(unittest.TestCase):
 class UnmappedServiceLabelTests(unittest.TestCase):
     """Lab 10/12, cards #5/#6: service="cloud-inventory-api" (not in the DAG) fell back to
     host=cloud-workload, so one stale service alert became "cloud-workload DOWN" with
-    all 3 shop services IMPACTED."""
+    all 3 services IMPACTED."""
 
     def test_down_alert_with_service_not_in_dag_gets_topology_mismatch_card_not_host_down(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
+        rig = Rig(self, dag=three_service_topology())
         with self.assertLogs("webhook", level="WARNING") as logs:
             rig.send(alert("ServiceDown", "fp-stale", at(0), severity="critical",
                            host="cloud-workload", service="cloud-inventory-api", moni_state="down"))
@@ -1894,26 +1894,26 @@ class UnmappedServiceLabelTests(unittest.TestCase):
         self.assertEqual(incidents[0]["blast_radius"], {}, "no fake blast radius")
         text = rig.tg.of("send")[0][2]
         self.assertIn("Không khớp topology", text)
-        for sibling in ("cloud-workload", "catalog-api", "order-api", "payment-mock"):
+        for sibling in ("cloud-workload", "svc-a", "svc-b", "svc-c"):
             self.assertNotIn(sibling, text)
 
         # An anomaly on the same unmapped service is placed at the service, not its host node.
-        rig.send(alert("HttpLatencyAnomaly", "fp-stale-lat", at(0), severity="warning",
+        rig.send(alert("LatencyAnomaly", "fp-stale-lat", at(0), severity="warning",
                        host="cloud-workload", service="cloud-inventory-api", moni_state="anomaly"))
         roots = sorted(i["root_cause"] for i in rig.incidents())
         self.assertEqual(roots, ["alert:fp-stale", "anomaly:cloud-inventory-api"])
 
     def test_mapped_service_and_host_only_alerts_still_resolve_to_their_dag_nodes(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        self.assertEqual(rig.engine.node_of({"service": "catalog-api", "host": "cloud-workload"}), "catalog-api")
+        rig = Rig(self, dag=three_service_topology())
+        self.assertEqual(rig.engine.node_of({"service": "svc-a", "host": "cloud-workload"}), "svc-a")
         self.assertEqual(rig.engine.node_of({"service": "postgres", "host": "workload-vm2"}), "workload-db")
         self.assertEqual(rig.engine.node_of({"host": "cloud-workload"}), "cloud-workload")
         self.assertEqual(rig.engine.node_of({"node": "vpn-tunnel", "service": "nope"}), "vpn-tunnel")
         self.assertIsNone(rig.engine.node_of({"service": "cloud-inventory-api", "host": "cloud-workload"}))
 
-        rig.send(alert("ServiceDown", "fp-cat", at(0), severity="critical",
-                       host="cloud-workload", service="catalog-api", moni_state="down"))
-        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["catalog-api"])
+        rig.send(alert("ServiceDown", "fp-a", at(0), severity="critical",
+                       host="cloud-workload", service="svc-a", moni_state="down"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["svc-a"])
         self.assertNotIn("Không khớp topology", rig.tg.of("send")[0][2])
 
 
@@ -1922,26 +1922,26 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def shop_backup_topology():
-    """shop_hybrid_topology plus the pg-backup job of VM2 (inventory.example.yml)."""
+def db_backed_topology():
+    """three_service_topology plus the pg-backup job of VM2 (inventory.example.yml)."""
     return dagmod.load_topology({"nodes": [
         {"id": "vpn-tunnel", "kind": "tunnel"},
         {"id": "workload-vm2", "kind": "vm"},
         {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres"]},
         {"id": "pg-backup", "kind": "service", "depends_on": ["workload-vm2", "workload-db"]},
         {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
-        {"id": "payment-mock", "kind": "service", "depends_on": ["cloud-workload"]},
-        {"id": "catalog-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db"]},
-        {"id": "order-api", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db", "catalog-api", "payment-mock"]},
+        {"id": "svc-c", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "svc-a", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db"]},
+        {"id": "svc-b", "kind": "service", "depends_on": ["cloud-workload", "vpn-tunnel", "workload-db", "svc-a", "svc-c"]},
     ]})
 
 
-def slo(name, fingerprint, starts, service):
+def burn(name, fingerprint, starts, service):
     return alert(name, fingerprint, starts, severity="critical", host="cloud-workload",
                  service=service, moni_state="anomaly")
 
 
-def shop_http_down(service, fingerprint, starts):
+def svc_http_down(service, fingerprint, starts):
     return alert("ServiceHttpDown", fingerprint, starts, severity="critical",
                  host="cloud-workload", service=service, job="http", moni_state="down")
 
@@ -1998,29 +1998,29 @@ class EpisodeOwnershipTests(unittest.TestCase):
         self.assertFalse([t for t in texts if "được thay thế" in t], "không gửi thông báo 'thay thế'")
 
     def open_slo_cards(self, rig, step):
-        """SLO Fast+Slow burn at catalog and order (t=0); Fast resolves at t=600, Slow keeps firing."""
-        fast_cat = slo("ServiceSloFastBurn", "fp-cat-fast", at(0), "catalog-api")
-        fast_ord = slo("ServiceSloFastBurn", "fp-ord-fast", at(0), "order-api")
-        rig.send(fast_cat, slo("ServiceSloSlowBurn", "fp-cat-slow", at(0), "catalog-api"),
-                 fast_ord, slo("ServiceSloSlowBurn", "fp-ord-slow", at(0), "order-api"))
+        """Fast+Slow burn at svc-a and svc-b (t=0); Fast resolves at t=600, Slow keeps firing."""
+        fast_a = burn("ErrorBurnFast", "fp-a-fast", at(0), "svc-a")
+        fast_b = burn("ErrorBurnFast", "fp-b-fast", at(0), "svc-b")
+        rig.send(fast_a, burn("ErrorBurnSlow", "fp-a-slow", at(0), "svc-a"),
+                 fast_b, burn("ErrorBurnSlow", "fp-b-slow", at(0), "svc-b"))
         step(rig, "SLO burn t=0")
         self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
-                         ["anomaly:catalog-api"])
+                         ["anomaly:svc-a"])
         rig.clock.advance(570)
-        rig.send(resolved(fast_cat, at(600)), resolved(fast_ord, at(600)))
+        rig.send(resolved(fast_a, at(600)), resolved(fast_b, at(600)))
         step(rig, "FastBurn resolved t=600")
 
     def test_t1_db_down_during_old_slo_burn_takes_only_new_episodes(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
+        rig = Rig(self, dag=three_service_topology())
         self.open_slo_cards(rig, self.assert_one_open_owner)
         old_card = next(i for i in rig.incidents() if i["status"] == "open")
 
         rig.clock.advance(960)  # t=1560: +26 min
-        rig.send(shop_http_down("order-api", "fp-ord-http", at(1560)),
-                 shop_http_down("catalog-api", "fp-cat-http", at(1560)),
+        rig.send(svc_http_down("svc-b", "fp-b-http", at(1560)),
+                 svc_http_down("svc-a", "fp-a-http", at(1560)),
                  pg_down(at(1560)), pg_container_down(at(1560)),
-                 slo("ServiceSloFastBurn", "fp-cat-fast", at(1565), "catalog-api"),
-                 slo("ServiceSloFastBurn", "fp-ord-fast", at(1580), "order-api"))
+                 burn("ErrorBurnFast", "fp-a-fast", at(1565), "svc-a"),
+                 burn("ErrorBurnFast", "fp-b-fast", at(1580), "svc-b"))
         self.assert_one_open_owner(rig, "DB down t=1560")
         rig.clock.advance(30)
         rig.engine.tick()
@@ -2029,26 +2029,26 @@ class EpisodeOwnershipTests(unittest.TestCase):
         down = [i for i in rig.incidents() if i["status"] == "open" and i["root_cause"] == "workload-db"]
         self.assertEqual(len(down), 1, "1 sự cố gốc workload-db")
         db_links = dict(rig.links(down[0]["id"]))
-        for fp, starts in (("fp-cat-fast", at(1565)), ("fp-ord-fast", at(1580))):
+        for fp, starts in (("fp-a-fast", at(1565)), ("fp-b-fast", at(1580))):
             eid = self.episode_id(rig, fp, starts)
             self.assertEqual(db_links.get(eid), "symptom", f"FastBurn mới {fp} là triệu chứng của DB")
             self.assertEqual(self.owners(rig, eid), ["workload-db"])
-        for fp in ("fp-cat-slow", "fp-ord-slow"):
+        for fp in ("fp-a-slow", "fp-b-slow"):
             eid = self.episode_id(rig, fp, at(0))
-            self.assertEqual(self.owners(rig, eid), ["anomaly:catalog-api"],
+            self.assertEqual(self.owners(rig, eid), ["anomaly:svc-a"],
                              f"SlowBurn cũ {fp} ở lại thẻ anomaly cũ")
         self.assertEqual(rig.incident(old_card["id"])["status"], "open")
         self.assert_no_replacement_notice(rig)
 
-    def test_t2_unlocked_rerooting_order_catalog_db_is_one_incident_without_notice(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
+    def test_t2_unlocked_rerooting_svc_b_svc_a_db_is_one_incident_without_notice(self):
+        rig = Rig(self, dag=three_service_topology())
         self.open_slo_cards(rig, self.assert_one_open_owner)
         rig.clock.advance(960)
-        rig.send(shop_http_down("order-api", "fp-ord-http", at(1560)))
+        rig.send(svc_http_down("svc-b", "fp-b-http", at(1560)))
         self.assert_one_open_owner(rig, "order HTTP down")
         rig.clock.advance(5)
-        rig.send(shop_http_down("catalog-api", "fp-cat-http", at(1565)))
-        self.assert_one_open_owner(rig, "catalog HTTP down")
+        rig.send(svc_http_down("svc-a", "fp-a-http", at(1565)))
+        self.assert_one_open_owner(rig, "svc-a HTTP down")
         rig.clock.advance(5)
         rig.send(pg_down(at(1570)))
         self.assert_one_open_owner(rig, "DB down")
@@ -2065,12 +2065,12 @@ class EpisodeOwnershipTests(unittest.TestCase):
         self.assert_no_replacement_notice(rig)
 
     def test_t2b_rerooting_without_anomaly_cards_sends_no_replacement(self):
-        rig = Rig(self, dag=shop_hybrid_topology())
-        rig.send(shop_http_down("order-api", "fp-ord-http", at(0)))
+        rig = Rig(self, dag=three_service_topology())
+        rig.send(svc_http_down("svc-b", "fp-b-http", at(0)))
         self.assert_one_open_owner(rig, "order")
         rig.clock.advance(5)
-        rig.send(shop_http_down("catalog-api", "fp-cat-http", at(5)))
-        self.assert_one_open_owner(rig, "catalog")
+        rig.send(svc_http_down("svc-a", "fp-a-http", at(5)))
+        self.assert_one_open_owner(rig, "svc-a")
         rig.clock.advance(5)
         rig.send(pg_down(at(10)))
         self.assert_one_open_owner(rig, "db")
@@ -2078,7 +2078,7 @@ class EpisodeOwnershipTests(unittest.TestCase):
         self.assert_no_replacement_notice(rig)
 
     def test_t4_backup_stale_during_db_down_is_symptom_of_db_incident(self):
-        rig = Rig(self, dag=shop_backup_topology())
+        rig = Rig(self, dag=db_backed_topology())
         rig.send(pg_down(at(0)))
         rig.clock.advance(360)
         rig.send(backup_stale(at(360)))
@@ -2089,7 +2089,7 @@ class EpisodeOwnershipTests(unittest.TestCase):
         self.assertEqual(dict(rig.links(open_incs[0]["id"])).get(eid), "symptom")
 
     def test_t5_backup_stale_alone_opens_anomaly_card_at_pg_backup(self):
-        rig = Rig(self, dag=shop_backup_topology())
+        rig = Rig(self, dag=db_backed_topology())
         rig.send(backup_stale(at(0)))
         self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] == "open"],
                          ["anomaly:pg-backup"])
@@ -2111,17 +2111,17 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.assertFalse([t for t in texts if "được thay thế" in t], "không gửi '↪ được thay thế'")
 
     def db_outage(self, rig):
-        """t=0 DB down; t=60 FastBurn catalog/order; t=360 BackupStale; t=600 root back."""
+        """t=0 DB down; t=60 FastBurn svc-a/svc-b; t=360 BackupStale; t=600 root back."""
         self.pg = pg_down(at(0))
         self.ctr = pg_container_down(at(0))
-        self.http_cat = shop_http_down("catalog-api", "fp-cat-http", at(0))
-        self.http_ord = shop_http_down("order-api", "fp-ord-http", at(0))
-        self.fast_cat = slo("ServiceSloFastBurn", "fp-cat-fast", at(60), "catalog-api")
-        self.fast_ord = slo("ServiceSloFastBurn", "fp-ord-fast", at(60), "order-api")
+        self.http_a = svc_http_down("svc-a", "fp-a-http", at(0))
+        self.http_b = svc_http_down("svc-b", "fp-b-http", at(0))
+        self.fast_a = burn("ErrorBurnFast", "fp-a-fast", at(60), "svc-a")
+        self.fast_b = burn("ErrorBurnFast", "fp-b-fast", at(60), "svc-b")
         self.backup = backup_stale(at(360))
-        rig.send(self.pg, self.ctr, self.http_cat, self.http_ord)
+        rig.send(self.pg, self.ctr, self.http_a, self.http_b)
         self.run_for(rig, 60)
-        rig.send(self.fast_cat, self.fast_ord)
+        rig.send(self.fast_a, self.fast_b)
         self.run_for(rig, 300)
         rig.send(self.backup)
         self.run_for(rig, 240)
@@ -2132,11 +2132,11 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.assertIsNone(incs[0].get("recovering_since", None), "đang sập: chưa hồi phục")
         self.states = ["open"]
         rig.send(resolved(self.pg, at(600)), resolved(self.ctr, at(600)),
-                 resolved(self.http_cat, at(600)), resolved(self.http_ord, at(600)))
+                 resolved(self.http_a, at(600)), resolved(self.http_b, at(600)))
         return incs[0]["id"]
 
     def test_t6_db_outage_tail_stays_on_one_incident(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         inc_id = self.db_outage(rig)
         states = self.states
 
@@ -2150,25 +2150,25 @@ class RecoveryPhaseTests(unittest.TestCase):
         state()
         self.run_for(rig, 120)  # t=720
         state()
-        rig.send(resolved(self.fast_cat, at(720)))
+        rig.send(resolved(self.fast_a, at(720)))
         self.run_for(rig, 30)
         rig.send(resolved(self.backup, at(750)))
         self.run_for(rig, 150)  # t=900
-        rig.send(resolved(self.fast_ord, at(900)))
+        rig.send(resolved(self.fast_b, at(900)))
         self.run_for(rig, 60)   # t=960
         state()
-        slow_cat = slo("ServiceSloSlowBurn", "fp-cat-slow", at(960), "catalog-api")
-        slow_ord = slo("ServiceSloSlowBurn", "fp-ord-slow", at(960), "order-api")
-        rig.send(slow_cat, slow_ord)
+        slow_a = burn("ErrorBurnSlow", "fp-a-slow", at(960), "svc-a")
+        slow_b = burn("ErrorBurnSlow", "fp-b-slow", at(960), "svc-b")
+        rig.send(slow_a, slow_b)
         self.run_for(rig, 60)
         state()
 
         self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "không có sự cố id mới")
         links = dict(rig.links(inc_id))
-        for fp in ("fp-cat-slow", "fp-ord-slow"):
+        for fp in ("fp-a-slow", "fp-b-slow"):
             eid = EpisodeOwnershipTests.episode_id(self, rig, fp, at(960))
             self.assertEqual(links.get(eid), "symptom", f"{fp} là hệ quả của sự cố DB")
-        rig.send(resolved(slow_cat, at(1100)), resolved(slow_ord, at(1100)))
+        rig.send(resolved(slow_a, at(1100)), resolved(slow_b, at(1100)))
         self.run_for(rig, 30)
         state()
         self.assertEqual(states[:2], ["open", "recovering"])
@@ -2178,13 +2178,13 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.assert_no_replacement_notice(rig)
 
     def test_t7_hold_expires_then_residual_never_opens_a_card(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         inc_id = self.db_outage(rig)
-        rig.send(resolved(self.fast_cat, at(600)), resolved(self.fast_ord, at(600)),
+        rig.send(resolved(self.fast_a, at(600)), resolved(self.fast_b, at(600)),
                  resolved(self.backup, at(600)))
-        slow_cat = slo("ServiceSloSlowBurn", "fp-cat-slow", at(615), "catalog-api")
+        slow_a = burn("ErrorBurnSlow", "fp-a-slow", at(615), "svc-a")
         rig.clock.advance(15)
-        rig.send(slow_cat)
+        rig.send(slow_a)
         self.run_for(rig, 1200)  # t=1815 > 600 + 900
         inc = rig.incident(inc_id)
         self.assertEqual(inc["status"], "resolved", "đóng theo hết giờ giữ (b)")
@@ -2192,18 +2192,18 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "residual không mở thẻ mới")
         last = rig.tg.calls[-1][2]
         self.assertIn("Hệ quả còn đang tự hết", last)
-        self.assertIn("ServiceSloSlowBurn@catalog-api", last)
+        self.assertIn("ErrorBurnSlow@svc-a", last)
 
-        rig.send(resolved(slow_cat, at(1815)))
+        rig.send(resolved(slow_a, at(1815)))
         self.run_for(rig, 30)
-        rig.send(slo("ServiceSloSlowBurn", "fp-cat-slow", at(1860), "catalog-api"))
+        rig.send(burn("ErrorBurnSlow", "fp-a-slow", at(1860), "svc-a"))
         self.run_for(rig, 30)
         new = [i for i in rig.incidents() if i["id"] != inc_id]
-        self.assertEqual([i["root_cause"] for i in new], ["anomaly:catalog-api"],
+        self.assertEqual([i["root_cause"] for i in new], ["anomaly:svc-a"],
                          "SlowBurn mới (starts_at mới) ra thẻ bình thường")
 
     def test_t8_root_fails_again_while_recovering_returns_same_incident_to_red(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         inc_id = self.db_outage(rig)
         self.run_for(rig, 120)
         self.assertIsNotNone(rig.incident(inc_id).get("recovering_since"))
@@ -2216,13 +2216,13 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.assertIn("🔴", rig.tg.calls[-1][2])
 
     def test_t9_anomaly_outside_blast_radius_gets_its_own_card(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         inc_id = self.db_outage(rig)
         self.run_for(rig, 60)
-        rig.send(slo("ServiceSloFastBurn", "fp-pay-fast", at(660), "payment-mock"))
+        rig.send(burn("ErrorBurnFast", "fp-c-fast", at(660), "svc-c"))
         self.run_for(rig, 30)
         others = [i["root_cause"] for i in rig.incidents() if i["id"] != inc_id]
-        self.assertEqual(others, ["anomaly:payment-mock"])
+        self.assertEqual(others, ["anomaly:svc-c"])
 
     def test_t10_dag_version_change_still_supersedes(self):
         flat = dagmod.load_topology({"nodes": [{"id": "workload-vm2", "kind": "vm", "aliases": ["moni-proxy"]}]})
@@ -2239,16 +2239,16 @@ class RecoveryPhaseTests(unittest.TestCase):
         self.assertIn(f"được thay thế bởi sự cố #{roots['moni-proxy']['id']}", last_edit)
 
     def test_t11_restart_while_recovering_keeps_the_state(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         inc_id = self.db_outage(rig)
         self.run_for(rig, 60)
         since = rig.incident(inc_id).get("recovering_since")
         self.assertIsNotNone(since)
-        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock, dag=shop_backup_topology())
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock, dag=db_backed_topology())
         self.run_for(again, 30)
         self.assertEqual(again.incident(inc_id).get("recovering_since"), since)
-        again.send(resolved(self.fast_cat, at(720)), resolved(self.fast_ord, at(720)))
-        again.send(slo("ServiceSloSlowBurn", "fp-cat-slow", at(735), "catalog-api"))
+        again.send(resolved(self.fast_a, at(720)), resolved(self.fast_b, at(720)))
+        again.send(burn("ErrorBurnSlow", "fp-a-slow", at(735), "svc-a"))
         self.run_for(again, 30)
         self.assertEqual([i["id"] for i in again.incidents()], [inc_id])
         self.assertEqual(len(again.tg.of("send")), 1)
@@ -2268,23 +2268,23 @@ class RecoveryTransitionRoundTests(unittest.TestCase):
         self.assertNotIn(eid, dict(rig.links(card_id)))
 
     def test_t12_transition_round_keeps_fastburn_on_recovering_db_incident(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
-        slow = alert("ServiceSloSlowBurn", "fp-cat-slow", at(0), severity="warning",
-                     host="cloud-workload", service="catalog-api", moni_state="anomaly")
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
+        slow = alert("ErrorBurnSlow", "fp-a-slow", at(0), severity="warning",
+                     host="cloud-workload", service="svc-a", moni_state="anomaly")
         rig.send(slow)
         RecoveryPhaseTests.run_for(self, rig, 120)
         card = rig.incidents()[0]
-        self.assertEqual(card["root_cause"], "anomaly:catalog-api")
+        self.assertEqual(card["root_cause"], "anomaly:svc-a")
         self.assertIsNotNone(rig.incident(card["id"])["root_locked_at"], "thẻ anomaly cũ đã khoá gốc")
 
-        pg, h_cat, h_ord = (pg_down(at(120)), shop_http_down("catalog-api", "fp-cat-http", at(120)),
-                            shop_http_down("order-api", "fp-ord-http", at(120)))
-        rig.send(pg, h_cat, h_ord)
+        pg, h_a, h_b = (pg_down(at(120)), svc_http_down("svc-a", "fp-a-http", at(120)),
+                            svc_http_down("svc-b", "fp-b-http", at(120)))
+        rig.send(pg, h_a, h_b)
         RecoveryPhaseTests.run_for(self, rig, 60)
-        rig.send(slo("ServiceSloFastBurn", "fp-cat-fast", at(180), "catalog-api"),
-                 slo("ServiceSloFastBurn", "fp-ord-fast", at(180), "order-api"))
+        rig.send(burn("ErrorBurnFast", "fp-a-fast", at(180), "svc-a"),
+                 burn("ErrorBurnFast", "fp-b-fast", at(180), "svc-b"))
         fast_ids = [EpisodeOwnershipTests.episode_id(self, rig, fp, at(180))
-                    for fp in ("fp-cat-fast", "fp-ord-fast")]
+                    for fp in ("fp-a-fast", "fp-b-fast")]
         self.check(rig, card["id"], fast_ids, "FastBurn mới")
         for _ in range(8):
             rig.clock.advance(15)
@@ -2294,7 +2294,7 @@ class RecoveryTransitionRoundTests(unittest.TestCase):
         self.assertIsNotNone(db["root_locked_at"], "gốc DB đã khoá")
 
         rig.clock.advance(15)
-        rig.send(resolved(pg, at(315)), resolved(h_cat, at(315)), resolved(h_ord, at(315)))
+        rig.send(resolved(pg, at(315)), resolved(h_a, at(315)), resolved(h_b, at(315)))
         self.check(rig, card["id"], fast_ids, "vòng chuyển tiếp")
         self.assertIsNotNone(rig.incident(db["id"]).get("recovering_since"))
         for _ in range(4):
@@ -2373,27 +2373,27 @@ class ReopenScopeTests(unittest.TestCase):
         self.assertIn("GpuOverheat@gpu-0", rings[0][2])
 
     def test_t15_consequence_on_another_node_still_joins_closed_db_incident(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         # Same outage as RecoveryPhaseTests.db_outage, then the tail ends and the incident closes.
         helper = RecoveryPhaseTests("test_t6_db_outage_tail_stays_on_one_incident")
         helper.assertEqual, helper.assertIsNotNone, helper.assertIsNone = (
             self.assertEqual, self.assertIsNotNone, self.assertIsNone)
         inc_id = helper.db_outage(rig)
-        rig.send(resolved(helper.fast_cat, at(600)), resolved(helper.fast_ord, at(600)),
+        rig.send(resolved(helper.fast_a, at(600)), resolved(helper.fast_b, at(600)),
                  resolved(helper.backup, at(600)))
         self.run_for(rig, 120)
         self.assertEqual(rig.incident(inc_id)["status"], "resolved")
-        rig.send(slo("ServiceSloSlowBurn", "fp-ord-slow", at(735), "order-api"))
+        rig.send(burn("ErrorBurnSlow", "fp-b-slow", at(735), "svc-b"))
         self.run_for(rig, 60)
         self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "nhập vào sự cố DB như ENG-07")
-        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-ord-slow", at(735))
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-b-slow", at(735))
         self.assertEqual(dict(rig.links(inc_id)).get(eid), "symptom")
         # L4: lab 11/12 #51, #56: a consequence on another node only edits the card.
         self.assertEqual([c for c in self.replies(rig) if "mở lại" in c[2]], [],
                          "mở lại vì hệ quả ở nút khác: chỉ sửa thẻ, không reo")
 
     def test_t16_new_signal_on_recovering_root_is_not_grouped(self):
-        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        rig = Rig(self, dag=db_backed_topology(), clock=SimulatedClock(at(0)))
         helper = RecoveryPhaseTests("test_t6_db_outage_tail_stays_on_one_incident")
         helper.assertEqual, helper.assertIsNotNone, helper.assertIsNone = (
             self.assertEqual, self.assertIsNotNone, self.assertIsNone)
@@ -2430,7 +2430,7 @@ def _public_probe_down(labels, starts):
 
 
 class IngressTopologyTests(unittest.TestCase):
-    """L10: Caddy is a DAG node; the public probes hang under it and their role."""
+    """L10: Caddy is a DAG node; its /healthz probe failing roots at cloud-ingress."""
 
     def setUp(self):
         inv, targets = _example_inventory()
@@ -2438,19 +2438,9 @@ class IngressTopologyTests(unittest.TestCase):
         self.public = [t["labels"] for t in targets["http.json"] if t["labels"].get("path") == "public"]
 
     def test_caddy_down_is_one_incident_rooted_at_cloud_ingress(self):
+        self.assertEqual([lb["service"] for lb in self.public], ["cloud-ingress"])
         rig = Rig(self, dag=self.dag)
         rig.send(*[_public_probe_down(lb, at(30)) for lb in self.public])
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["cloud-ingress"])
-        self.assertEqual(incidents[0]["blast_radius"]["impacted"],
-                         ["public-catalog", "public-order", "public-payment"])
-
-    def test_catalog_down_roots_at_catalog_api_and_impacts_public_catalog(self):
-        rig = Rig(self, dag=self.dag)
-        rig.send(alert("ExporterDown", "fp-exp-cat", at(30), host="cloud-workload", job="shop-api",
-                       node="catalog-api", path="tailscale", moni_state="unknown"),
-                 *[_public_probe_down(lb, at(30)) for lb in self.public
-                   if lb["target_id"].startswith("http-cloud-catalog")])
-        roots = [i["root_cause"] for i in rig.incidents()]
-        self.assertEqual(roots, ["catalog-api"])
-        self.assertIn("public-catalog", rig.incidents()[0]["blast_radius"]["impacted"])
+        self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])

@@ -7,7 +7,7 @@ Runs Moni-Prototype scenarios N times (default N=20) under a uniform lifecycle:
 Supports two execution modes:
 - replay: deterministic in-memory evaluation running the real Correlation Engine,
           DAG compiler, parent-child anomaly chaining (ENG-01), and Notifier
-          against all Hybrid Shoe Shop + Lab fault scenarios.
+          against all lab fault scenarios.
 - live:   executes real fault drivers via root `demo.sh` against live Prometheus,
           Engine, and PostgreSQL across VM1, VM2, and EC2 t4g.micro.
 """
@@ -59,100 +59,51 @@ class ScenarioSpec:
 SCENARIOS: dict[str, ScenarioSpec] = {
     "vpn_tunnel_cut": ScenarioSpec(
         name="vpn_tunnel_cut",
-        driver="demo.sh vpn-cut (tailscale down on EC2; payment-mock public probe stays UP)",
+        driver="demo.sh vpn-cut (tailscale down on EC2; public /healthz probe stays UP)",
         theoretical_limit_s=75.0,
         expected_roots=("vpn-tunnel",),
-        expected_impacted=("catalog-api", "order-api", "public-catalog", "public-order"),
-        expected_cards=1,
-        raw_alerts_count=9,  # VpnTunnelDown, HostDown(ts), ExporterDown(node), ScrapePathLost(payment), 3x ServiceHttpDown(tailscale, L10), 2x ServiceHttpDown(public)
-        simulated_detect_s=65.0,
-        simulated_resolve_s=20.0,
-        description="Tailscale VPN cut roots at vpn-tunnel with IMPACTED=[catalog-api, order-api] while payment-mock stays UP",
-    ),
-    "wan_slow": ScenarioSpec(
-        name="wan_slow",
-        driver="demo.sh wan-slow (tc qdisc add dev tailscale0 root netem delay 300ms on VM2)",
-        theoretical_limit_s=960.0,
-        expected_roots=("anomaly:catalog-api",),
         expected_impacted=(),
         expected_cards=1,
-        raw_alerts_count=2,  # HttpLatencyAnomaly@catalog-api + HttpLatencyAnomaly@order-api chained by ENG-01
-        simulated_detect_s=880.0,
-        simulated_resolve_s=60.0,
-        description="300ms WAN delay on tailscale0 slows catalog-api then order-api; ENG-01 consolidates into 1 card",
+        raw_alerts_count=3,  # VpnTunnelDown, HostDown(ts), ExporterDown(node)
+        simulated_detect_s=65.0,
+        simulated_resolve_s=20.0,
+        description="Tailscale VPN cut roots at vpn-tunnel; EC2 seen only over the tunnel is UNKNOWN, not DOWN",
     ),
     "db_outage": ScenarioSpec(
         name="db_outage",
         driver="demo.sh db-down (docker stop postgres on VM2)",
         theoretical_limit_s=75.0,
         expected_roots=("workload-db",),
-        expected_impacted=("catalog-api", "order-api", "public-catalog", "public-order"),
+        expected_impacted=(),
         expected_cards=1,
-        raw_alerts_count=4,  # WorkloadDatabaseDown, ContainerDown(postgres), ServiceHttpDown(catalog, order)
+        raw_alerts_count=2,  # WorkloadDatabaseDown, ContainerDown(postgres)
         simulated_detect_s=64.0,
         simulated_resolve_s=18.0,
-        description="On-Prem PostgreSQL outage impacts catalog-api and order-api on EC2 in 1 card",
-    ),
-    "payment_fault": ScenarioSpec(
-        name="payment_fault",
-        driver="demo.sh payment-fault (POST /admin/fault error_rate=0.40 on payment-mock :9993)",
-        theoretical_limit_s=360.0,
-        expected_roots=("anomaly:payment-mock",),
-        expected_impacted=(),
-        expected_cards=1,
-        raw_alerts_count=2,  # ServiceSloFastBurn@payment-mock + ServiceSloFastBurn@order-api chained by ENG-01
-        simulated_detect_s=240.0,
-        simulated_resolve_s=65.0,
-        description="payment-mock 5xx propagates SLO burn to order-api while catalog-api stays healthy; 1 card via ENG-01",
-    ),
-    "catalog_slow": ScenarioSpec(
-        name="catalog_slow",
-        driver="demo.sh catalog-slow (POST /admin/fault latency_ms=650 ttl_s=900 on catalog-api :9991)",
-        theoretical_limit_s=960.0,
-        expected_roots=("anomaly:catalog-api",),
-        expected_impacted=(),
-        expected_cards=1,
-        raw_alerts_count=2,  # HttpLatencyAnomaly@catalog-api + HttpLatencyAnomaly@order-api chained by ENG-01
-        simulated_detect_s=885.0,
-        simulated_resolve_s=60.0,
-        description="catalog-api latency anomaly slows order-api within 180s; ENG-01 consolidates into 1 card",
-    ),
-    "payment_outage": ScenarioSpec(
-        name="payment_outage",
-        driver="demo.sh payment-down (docker stop payment-mock on EC2)",
-        theoretical_limit_s=75.0,
-        expected_roots=("payment-mock",),
-        expected_impacted=("order-api", "public-order", "public-payment"),
-        expected_cards=1,
-        raw_alerts_count=4,  # ServiceHttpDown(payment-mock tailscale, public-payment livez/readyz) + ServiceSloFastBurn(order-api)
-        simulated_detect_s=63.0,
-        simulated_resolve_s=16.0,
-        description="Partial blast radius: payment-mock crash impacts order-api while catalog-api remains healthy",
+        description="On-prem PostgreSQL outage on VM2: 1 card rooted at workload-db",
     ),
     "caddy_down": ScenarioSpec(
         name="caddy_down",
-        driver="demo.sh caddy-down (systemctl stop caddy on EC2; services stay UP over Tailscale)",
+        driver="demo.sh caddy-down (systemctl stop caddy on EC2; EC2 stays UP over Tailscale)",
         theoretical_limit_s=75.0,
         expected_roots=("cloud-ingress",),
-        expected_impacted=("public-catalog", "public-order", "public-payment"),
+        expected_impacted=(),
         expected_cards=1,
-        raw_alerts_count=7,  # ServiceHttpDown: /healthz + /{catalog,order,payment}/{readyz,livez}
+        raw_alerts_count=1,  # ServiceHttpDown /healthz
         simulated_detect_s=64.0,
         simulated_resolve_s=18.0,
-        description="L10: Caddy down roots at cloud-ingress; the 3 public endpoints are IMPACTED, no service card",
+        description="L10: Caddy down roots at cloud-ingress, not at the EC2 host",
     ),
     "vm2_host_outage": ScenarioSpec(
         name="vm2_host_outage",
         driver="VM2 poweroff / network isolate",
         theoretical_limit_s=75.0,
         expected_roots=("workload-vm2",),
-        expected_impacted=("cadvisor", "catalog-api", "gpu-0", "node-exporter", "order-api",
-                           "public-catalog", "public-order", "workload-db"),
+        expected_impacted=("cadvisor", "gpu-0", "node-exporter", "workload-db"),
         expected_cards=1,
-        raw_alerts_count=9,  # HostDown + WorkloadDB + 2 ExporterDown + 2 ContainerDown + 2 ServiceHttpDown(public) + SLO(order)
+        raw_alerts_count=6,  # HostDown + WorkloadDB + 2 ExporterDown + 2 ContainerDown
         simulated_detect_s=66.0,
         simulated_resolve_s=22.0,
-        description="Full VM2 On-Prem outage consolidates all host, DB, and cross-site Cloud symptoms into 1 card",
+        description="Full VM2 outage consolidates host, DB, exporter and GPU symptoms into 1 card",
     ),
     "disk_almost_full": ScenarioSpec(
         name="disk_almost_full",
@@ -189,43 +140,6 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         simulated_detect_s=870.0,
         simulated_resolve_s=60.0,
         description="Moderate ~55% CPU (< 85% static) triggers 6h z-score CpuUsageAnomaly (~14-15m)",
-    ),
-    "http_latency_anomaly": ScenarioSpec(
-        name="http_latency_anomaly",
-        driver="demo.sh latency-high (latency_ms=650, ttl_s=900 refreshed every 10m on catalog-api)",
-        theoretical_limit_s=960.0,
-        expected_roots=("anomaly:catalog-api",),
-        expected_impacted=(),
-        expected_cards=1,
-        raw_alerts_count=2,
-        simulated_detect_s=885.0,
-        simulated_resolve_s=60.0,
-        description="Sustained p95 latency jump on catalog-api + order-api triggers 1 chained HttpLatencyAnomaly card",
-    ),
-    "http_traffic_anomaly": ScenarioSpec(
-        name="http_traffic_anomaly",
-        driver="demo.sh traffic-drop (stop traffic-gen for ~20m)",
-        theoretical_limit_s=960.0,
-        expected_roots=("anomaly:catalog-api",),
-        expected_impacted=(),
-        expected_cards=1,
-        raw_alerts_count=2,  # HttpTrafficAnomaly@catalog-api + HttpTrafficAnomaly@order-api chained by ENG-01
-        simulated_detect_s=875.0,
-        simulated_resolve_s=60.0,
-        description="Traffic drop >50% below 6h baseline triggers chained HttpTrafficAnomaly (~14-15m)",
-    ),
-    "vpn_cut_with_cloud_down": ScenarioSpec(
-        name="vpn_cut_with_cloud_down",
-        driver="demo.sh vpn-and-cloud-down (tailscale down + EC2 services stop)",
-        theoretical_limit_s=75.0,
-        expected_roots=("cloud-workload", "vpn-tunnel"),
-        expected_impacted=("catalog-api", "cloud-ingress", "order-api", "payment-mock",
-                           "public-catalog", "public-order", "public-payment"),
-        expected_cards=2,
-        raw_alerts_count=6,
-        simulated_detect_s=66.0,
-        simulated_resolve_s=22.0,
-        description="VPN cut simultaneous with real EC2 outage preserves DOWN via CloudWatch public_api and Caddy public probes",
     ),
     "gpu_lost": ScenarioSpec(
         name="gpu_lost",
@@ -266,7 +180,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
 }
 
 
-# t0 of GPU trials comes from gpu-sim (moni_gpu_sim_fault_active), like app_fault_active for the shop.
+# t0 of GPU trials comes from gpu-sim (moni_gpu_sim_fault_active).
 GPU_FAULT_TYPES = {"gpu_lost": "lost", "gpu_overheat": "fan", "gpu_ecc": "ecc"}
 
 
@@ -377,42 +291,14 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
             ("VpnTunnelDown", "vpn", {"node": "vpn-tunnel"}, "warning", "down", 0.0),
             ("HostDown", "cld-icmp", {"host": "cloud-workload", "path": "tailscale", "job": "icmp"}, "critical", "down", 0.0),
             ("ExporterDown", "cld-node", {"host": "cloud-workload", "path": "tailscale", "job": "node"}, "warning", "unknown", 0.0),
-            ("ScrapePathLost", "spl-pay", {"host": "cloud-workload", "service": "payment-mock", "node": "payment-mock", "path": "tailscale", "job": "shop-api"}, "warning", "unknown", 0.0),
-            ("ServiceHttpDown", "cat-ts", {"host": "cloud-workload", "service": "catalog-api", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-ts", {"host": "cloud-workload", "service": "order-api", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "pay-ts", {"host": "cloud-workload", "service": "payment-mock", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-pub", {"host": "cloud-workload", "service": "public-order", "path": "public", "job": "http"}, "critical", "down", 0.0),
-        ]
-    elif spec.name in ("wan_slow", "catalog_slow", "http_latency_anomaly"):
-        pairs = [
-            ("HttpLatencyAnomaly", "lat-cat", {"host": "cloud-workload", "service": "catalog-api", "role": "catalog", "job": "shop-api"}, "warning", "anomaly", -30.0),
-            ("HttpLatencyAnomaly", "lat-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "warning", "anomaly", 0.0),
         ]
     elif spec.name == "db_outage":
         pairs = [
             ("WorkloadDatabaseDown", "pg", {"host": "workload-vm2", "service": "postgres", "job": "postgres"}, "critical", "down", 0.0),
             ("ContainerDown", "ctr-pg", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres"}, "warning", "down", 0.0),
-            ("ServiceHttpDown", "cat-readyz", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-readyz", {"host": "cloud-workload", "service": "public-order", "path": "public", "job": "http"}, "critical", "down", 0.0),
-        ]
-    elif spec.name == "payment_fault":
-        pairs = [
-            ("ServiceSloFastBurn", "slo-pay", {"host": "cloud-workload", "service": "payment-mock", "role": "payment", "job": "shop-api"}, "critical", "anomaly", -25.0),
-            ("ServiceSloFastBurn", "slo-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "critical", "anomaly", 0.0),
-        ]
-    elif spec.name == "payment_outage":
-        pairs = [
-            ("ServiceHttpDown", "pay-ts", {"host": "cloud-workload", "service": "payment-mock", "path": "tailscale", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "pay-livez", {"host": "cloud-workload", "service": "public-payment", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "pay-readyz", {"host": "cloud-workload", "service": "public-payment", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceSloFastBurn", "slo-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "critical", "anomaly", 0.0),
         ]
     elif spec.name == "caddy_down":
         pairs = [("ServiceHttpDown", "ingress", {"host": "cloud-workload", "service": "cloud-ingress", "path": "public", "job": "http"}, "critical", "down", 0.0)]
-        for role in ("catalog", "order", "payment"):
-            for kind in ("readyz", "livez"):
-                pairs.append(("ServiceHttpDown", f"{role}-{kind}", {"host": "cloud-workload", "service": f"public-{role}", "path": "public", "job": "http"}, "critical", "down", 0.0))
     elif spec.name == "vm2_host_outage":
         pairs = [
             ("HostDown", "icmp", {"host": "workload-vm2", "job": "icmp"}, "critical", "down", 0.0),
@@ -421,9 +307,6 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
             ("ExporterDown", "exp-cad", {"host": "workload-vm2", "node": "cadvisor", "job": "cadvisor"}, "warning", "unknown", 0.0),
             ("ContainerDown", "ctr-pg", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres"}, "warning", "down", 0.0),
             ("ContainerDown", "ctr-exp", {"host": "workload-vm2", "container_label_com_docker_compose_service": "postgres-exporter"}, "warning", "down", 0.0),
-            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "ord-pub", {"host": "cloud-workload", "service": "public-order", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceSloFastBurn", "slo-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "critical", "anomaly", 0.0),
         ]
     elif spec.name == "disk_almost_full":
         pairs = [
@@ -436,20 +319,6 @@ def _build_scenario_alerts(spec: ScenarioSpec, trial: int, t0: float, spec_mod):
     elif spec.name == "cpu_usage_anomaly":
         pairs = [
             ("CpuUsageAnomaly", "cpu-anom", {"host": "workload-vm2", "job": "node"}, "warning", "anomaly", 0.0),
-        ]
-    elif spec.name == "http_traffic_anomaly":
-        pairs = [
-            ("HttpTrafficAnomaly", "trf-cat", {"host": "cloud-workload", "service": "catalog-api", "role": "catalog", "job": "shop-api"}, "warning", "anomaly", -20.0),
-            ("HttpTrafficAnomaly", "trf-ord", {"host": "cloud-workload", "service": "order-api", "role": "order", "job": "shop-api"}, "warning", "anomaly", 0.0),
-        ]
-    elif spec.name == "vpn_cut_with_cloud_down":
-        pairs = [
-            ("VpnTunnelDown", "vpn", {"node": "vpn-tunnel"}, "warning", "down", 0.0),
-            ("CloudVmStatusCheckFailed", "cw-ec2", {"node": "cloud-workload", "dimension_InstanceId": "i-0123456789abcdef0", "path": "public_api"}, "critical", "down", 0.0),
-            ("HostDown", "cld-icmp", {"host": "cloud-workload", "path": "tailscale", "job": "icmp"}, "critical", "down", 0.0),
-            ("ExporterDown", "cld-node", {"host": "cloud-workload", "path": "tailscale", "job": "node"}, "warning", "unknown", 0.0),
-            ("ServiceHttpDown", "pay-pub", {"host": "cloud-workload", "service": "public-payment", "path": "public", "job": "http"}, "critical", "down", 0.0),
-            ("ServiceHttpDown", "cat-pub", {"host": "cloud-workload", "service": "public-catalog", "path": "public", "job": "http"}, "critical", "down", 0.0),
         ]
     elif spec.name == "gpu_lost":
         pairs = [("GpuLost", "gpu-lost", {"host": "workload-vm2", "gpu": "0", "service": "gpu-0", "job": "gpu"}, "critical", "down", 0.0)]
@@ -636,24 +505,6 @@ def _wait_alert_firing(prom_url: str, alertname: str, timeout_s: float) -> float
     raise TimeoutError(f"Timed out waiting for alert {alertname} firing")
 
 
-def _resolve_fault_token_file(args) -> tuple[str | None, bool]:
-    """Return (path_to_token_file, is_temp_file) without putting secret on CLI argv (SEC-08)."""
-    token_file = getattr(args, "fault_token_file", None)
-    if token_file:
-        p = Path(token_file)
-        if not p.is_file():
-            raise ValueError(f"--fault-token-file does not exist: {p}")
-        return str(p.resolve()), False
-    raw_tok = getattr(args, "fault_token", "")
-    if raw_tok:
-        fd, tmp_path = tempfile.mkstemp(prefix="moni-fault-tok-")
-        os.chmod(tmp_path, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(raw_tok.strip() + "\n")
-        return tmp_path, True
-    return None, False
-
-
 def _invoke_demo_sh(scenario: str, action: str, args, *, dry_run: bool = False) -> None:
     """Delegate live fault injection and recovery to the unified root demo.sh CLI."""
     cmd = [
@@ -666,26 +517,12 @@ def _invoke_demo_sh(scenario: str, action: str, args, *, dry_run: bool = False) 
         "--prom-url",
         args.prom_url,
     ]
-    if getattr(args, "admin_url", ""):
-        cmd.extend(["--admin-url", args.admin_url])
     if dry_run:
         cmd.append("--dry-run")
     cmd.extend([scenario, action])
     env = dict(os.environ)
-    tok_path, is_tmp = _resolve_fault_token_file(args)
-    try:
-        if tok_path:
-            env["CLOUD_FAULT_TOKEN_FILE"] = tok_path
-            env.pop("CLOUD_FAULT_TOKEN", None)
-            env.pop("WORKLOAD_FAULT_TOKEN", None)
-        env["MONI_SKIP_TEST_WINDOW"] = "1"  # the benchmark writes test_windows itself
-        subprocess.run(cmd, cwd=ROOT, env=env, check=True)
-    finally:
-        if is_tmp and tok_path:
-            try:
-                os.remove(tok_path)
-            except OSError:
-                pass
+    env["MONI_SKIP_TEST_WINDOW"] = "1"  # the benchmark writes test_windows itself
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
 class MeasureError(Exception):
@@ -851,18 +688,11 @@ def _recovery_hold_s() -> float:
 
 ALERT_MAP = {
     "vpn_tunnel_cut": "VpnTunnelDown",
-    "wan_slow": "HttpLatencyAnomaly",
     "db_outage": "WorkloadDatabaseDown",
-    "payment_fault": "ServiceSloFastBurn",
-    "catalog_slow": "HttpLatencyAnomaly",
-    "payment_outage": "ServiceHttpDown",
     "vm2_host_outage": "HostDown",
     "disk_almost_full": "FilesystemAlmostFull",
     "host_high_cpu": "HostHighCpu",
     "cpu_usage_anomaly": "CpuUsageAnomaly",
-    "http_latency_anomaly": "HttpLatencyAnomaly",
-    "http_traffic_anomaly": "HttpTrafficAnomaly",
-    "vpn_cut_with_cloud_down": "VpnTunnelDown",
     "gpu_lost": "GpuLost",
     "gpu_overheat": "GpuOverheat",
     "gpu_ecc": "GpuEccDoubleBit",
@@ -894,10 +724,6 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args, deps: LiveDeps | None =
     """One real end-to-end fault/recovery cycle in the 3-VM lab via demo.sh."""
     if spec.name == "vm2_host_outage":
         raise ValueError("Live automated toggle unsupported for vm2_host_outage (power off VM2 manually)")
-    has_token = bool(getattr(args, "fault_token_file", None) or getattr(args, "fault_token", "")
-                     or getattr(args, "ec2_ssh", ""))
-    if spec.name in ("payment_fault", "catalog_slow", "http_latency_anomaly") and not has_token:
-        raise ValueError(f"--fault-token-file (or --ec2-ssh with .env) is required for live {spec.name}")
     deps = deps or LiveDeps(args)
     db = deps.db
     target_alert = ALERT_MAP[spec.name]
@@ -919,11 +745,7 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args, deps: LiveDeps | None =
     try:
         try:
             deps.demo(spec.name, "start")
-            if spec.name == "payment_fault":
-                t0 = deps.wait_metric('app_fault_active{type="error_rate"}', 45.0)
-            elif spec.name in ("catalog_slow", "http_latency_anomaly"):
-                t0 = deps.wait_metric('app_fault_active{type="latency"}', 45.0)
-            elif spec.name in GPU_FAULT_TYPES:
+            if spec.name in GPU_FAULT_TYPES:
                 t0 = deps.wait_metric(
                     f'moni_gpu_sim_fault_active{{type="{GPU_FAULT_TYPES[spec.name]}"}}', 45.0)
             since = t0 - TRIAL_SLACK_S
@@ -1196,9 +1018,6 @@ def main() -> int:
     parser.add_argument("--csv-out", type=Path, default=None, help="Output path for per-trial CSV")
     parser.add_argument("--md-out", type=Path, default=None, help="Output path for Markdown summary table")
     parser.add_argument("--prom-url", default="http://127.0.0.1:9090")
-    parser.add_argument("--admin-url", default="", help="Optional override fault admin URL")
-    parser.add_argument("--fault-token-file", type=Path, default=None, help="Path to 0600 file containing fault token (SEC-08)")
-    parser.add_argument("--fault-token", default="", help="Deprecated: inline fault token (exposes secret in ps; use --fault-token-file)")
     parser.add_argument("--vm2-ssh", default="moni@workload-vm2")
     parser.add_argument("--ec2-ssh", default="ubuntu@cloud-workload")
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env",
@@ -1206,11 +1025,6 @@ def main() -> int:
     parser.add_argument("--cooldown", type=float, default=300.0,
                         help="Minimum rest between live trials in seconds (max 45 min)")
     args = parser.parse_args()
-    if args.fault_token:
-        sys.stderr.write(
-            "[WARNING] SEC-08: --fault-token exposes the secret on process command line (ps); "
-            "use --fault-token-file <path> instead.\n"
-        )
 
     if args.n < 1:
         raise SystemExit("--n must be >= 1")

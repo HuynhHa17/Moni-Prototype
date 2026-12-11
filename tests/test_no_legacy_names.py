@@ -1,5 +1,5 @@
 """CLEAN-1: the shop workload (catalog/order/payment, traffic generator, SLO and HTTP
-anomaly rules, public-* nodes) and the older items-api/nginx stack are gone from the
+anomaly rules, public-* nodes) and the older web stacks before it are gone from the
 whole tracked tree. No allow-list: test data, comments and docs use the current
 topology names (workload-db, gpu-0, cloud-ingress, ...)."""
 from pathlib import Path

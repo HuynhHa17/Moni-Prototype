@@ -16,7 +16,7 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 | `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown, GpuLost |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
 | `buffering` | Đang chạy dự phòng (vd pin UPS) | `obs = BUFFERING`, tính `TTL` | Chưa có rule nào dùng sau khi bỏ UPS giả lập (Part B); logic Engine (ENG-09) và test vẫn giữ |
-| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | GpuEccDoubleBit, GpuOverheat, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | GpuEccDoubleBit, GpuOverheat, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, CpuUsageAnomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
 Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng thời nhãn `type` (`service` | `collection` | `noise`, MON-02) phân loại rõ lỗi dịch vụ, lỗi kênh thu thập và cảnh báo nhiễu/tài nguyên sớm. `tests/test_alert_rules.py` kiểm tra bắt buộc cả hai nhãn trên toàn bộ tập luật.
 
@@ -24,8 +24,6 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 |---|---|---|---|---|---|
 | ServiceHttpDown | `service` | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
 | HostDown | `service` | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
-| ServiceSloFastBurn | `service` | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="shop-api"} == 1` | 2m | host, service, role, instance |
-| ServiceSloSlowBurn | `service` | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="shop-api"} == 1` | 15m | host, service, role, instance |
 | ContainerDown | `service` | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
 | ContainerHighMemory | `noise` | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
 | HostHighCpu | `noise` | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
@@ -33,8 +31,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | HostRebooted | `noise` | info | `max_over_time − min_over_time` của `node_boot_time_seconds` trong 15m > 60s | 0 | host, instance |
 | FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | `noise` | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
-| ExporterDown | `collection` | warning | `up{job=~"node\|cadvisor\|shop-api\|blackbox-exporter\|cloud-api"} == 0` (trừ khi probe public `== 1`) | 1m | job, instance, host |
-| ScrapePathLost | `collection` | warning | mất scrape `shop-api` (`up == 0` hoặc series vắng) nhưng probe `path="public"` tới `/readyz` vẫn `== 1` | 1m | host, service, node |
+| ExporterDown | `collection` | warning | `up{job=~"node\|cadvisor\|blackbox-exporter\|cloud-api"} == 0` | 1m | job, instance, host |
 | ProbeScrapeFailed | `collection` | warning | `up{job=~"http\|icmp\|vpn-tunnel"} == 0` | 1m | job, host, instance |
 | TargetMissing | `collection` | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | `collection` | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
@@ -42,8 +39,6 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0`; `integration="webhook"` im khi `EngineDown`/Engine chưa sẵn sàng/`cloud-ingress` down/`VpnTunnelDown` trong 10m | 2m | integration, reason |
 | PrometheusTSDBNearCap | `collection` | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
 | CpuUsageAnomaly | `noise` | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
-| HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
-| HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
 | WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
 | GpuLost | `service` | critical | `moni:gpu_expected` (inventory, `gpu_count`) không có `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` tương ứng, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
 | GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
@@ -78,9 +73,9 @@ sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
 | 🟢 `[RECOVERING]` | Gốc đã ổn, còn cảnh báo hệ quả firing | "Đang hồi phục từ `HH:MM:SS` · gốc đã ổn sau `X` phút · còn `N` cảnh báo hệ quả: …" |
 | ✅ `[RESOLVED]` | Hết hệ quả, hoặc hết thời gian giữ | "Đã đóng `HH:MM:SS`"; nếu hết giờ giữ mà còn hệ quả: "Hệ quả còn đang tự hết (không mở thẻ mới): …" |
 
-- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ServiceSloSlowBurn` bắt đầu sau khi ngân sách lỗi bị đốt). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
+- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ContainerHighMemory` của `postgres-exporter` bật sau khi gốc `workload-vm2` hồi phục). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
 - ENG-10: trên **chính nút gốc**, chỉ cảnh báo có `alertname` đã nằm trong sự cố (cùng tín hiệu bật lại) mới vào sự cố này. Tín hiệu mới trên nút gốc (ví dụ `GpuEccDoubleBit` sau `GpuLost` ở `gpu-0`) là sự cố mới, thẻ mới.
-- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ. Chỉ khi tín hiệu mở lại nằm **trên chính nút gốc** (lỗi gốc quay lại) mới có thêm tin trả lời vào thẻ `🔁 Sự cố #N mở lại: <alertname>@<nút>` (có chuông); mở lại vì hệ quả ở nút khác (ví dụ đuôi SLO của `order-api` sau `db-down`) chỉ sửa thẻ, không reo (L4). **Cơ sở S:** lỗi gốc quay lại là cảnh báo mới với người trực, mà Telegram không reo khi sửa tin; đuôi hệ quả của một sự cố đã báo thì không cần gọi người dậy lần nữa (lab 11/12, #51 và #56 reo 2 lần vì đuôi SLO).
+- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ. Chỉ khi tín hiệu mở lại nằm **trên chính nút gốc** (lỗi gốc quay lại) mới có thêm tin trả lời vào thẻ `🔁 Sự cố #N mở lại: <alertname>@<nút>` (có chuông); mở lại vì hệ quả ở nút khác (ví dụ đuôi cảnh báo bất thường của một nút thuộc vùng ảnh hưởng) chỉ sửa thẻ, không reo (L4). **Cơ sở S:** lỗi gốc quay lại là cảnh báo mới với người trực, mà Telegram không reo khi sửa tin; đuôi hệ quả của một sự cố đã báo thì không cần gọi người dậy lần nữa (lab 11/12, #51 và #56 reo 2 lần vì đuôi SLO).
 - Hết thời gian giữ mà còn cảnh báo `anomaly` firing thì các cảnh báo đó là **residual**: không mở hay tham gia thẻ mới cho tới khi tự resolved. Lần firing mới (`starts_at` mới) xử lý bình thường.
 - Gốc lỗi lại trong lúc hồi phục: thẻ quay về 🔴, không mở sự cố mới.
 - "↪ được thay thế" chỉ còn dùng khi đổi phiên bản DAG (ENG-04).
@@ -90,8 +85,8 @@ sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
 
 **Chống nhấp nháy tại nguồn (CLN-01).** `HostDown`, `ContainerDown`,
 `ServiceHttpDown`, `ExporterDown`, `ProbeScrapeFailed` và `VpnTunnelDown` có
-`keep_firing_for: 1m`; `HostHighCpu`, `CpuUsageAnomaly`, `HttpTrafficAnomaly`
-và `HttpLatencyAnomaly` có `keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
+`keep_firing_for: 1m`; `HostHighCpu` và `CpuUsageAnomaly` có
+`keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
 trong khoảng đó vẫn là **một** cảnh báo, nên Engine không mở/đóng sự cố liên
 tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ thêm đúng bằng
 `keep_firing_for`; khi đo KPI "thời gian ghi nhận phục hồi" phải trừ khoảng này.
@@ -127,19 +122,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## ServiceHttpDown
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
-  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời `ok` (`service: cloud-ingress`, module `http_ingress`), và mỗi vai trò hai probe `/{role}/livez`, `/{role}/readyz` (`service: public-catalog`, `public-order`, `public-payment`; L10).
-  - Qua Tailscale (`path="tailscale"`) tới cổng metrics của từng vai trò `:9791–9793/metrics` (`service: catalog-api`, `order-api`, `payment-mock`; module `http_metrics`, body phải có dòng `# TYPE`; L10b). Container dừng thì chính vai trò đó DOWN, không chỉ UNKNOWN như `ExporterDown`.
-  - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana), không dùng `http_app` của shop-api. Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
-  - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
-- **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
-  - `/livez` đạt (`200`) nhưng `/readyz` của `catalog-api` và `order-api` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `catalog-api` và `order-api` thuộc `IMPACTED`; `payment-mock` không bị ảnh hưởng.
-  - Probe của `payment-mock` lỗi khi `pg_up = 1` → gốc là **`payment-mock`**, `order-api` thuộc `IMPACTED`.
-  - `/healthz` và mọi probe public lỗi nhưng probe Tailscale vẫn đạt → gốc **`cloud-ingress`** (Caddy), `public-*` thuộc `IMPACTED`; không có thẻ cho service. Kiểm `systemctl status caddy` trên `EC2`, log Caddy ở journald (`journalctl -u caddy`).
-  - Một vai trò lỗi cả Tailscale lẫn public → gốc là vai trò đó, `public-<role>` thuộc `IMPACTED`.
-  - Mọi probe của `EC2` cùng lỗi → xem `HostDown` của `cloud-workload`.
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời `ok` (`service: cloud-ingress`, module `http_ingress`).
+  - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana). Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
+- **Tương quan trên DAG (`vpn-tunnel → cloud-workload → cloud-ingress`):**
+  - `/healthz` lỗi nhưng `node-exporter` của `EC2` vẫn scrape được qua Tailscale → gốc **`cloud-ingress`** (Caddy). Kiểm `systemctl status caddy` trên `EC2`, log Caddy ở journald (`journalctl -u caddy`).
+  - `/healthz` lỗi cùng `HostDown` của `cloud-workload` → gốc là **`cloud-workload`**, `cloud-ingress` thuộc `IMPACTED`.
+  - `/healthz` vẫn đạt khi `VpnTunnelDown` → EC2 còn sống, chỉ đường Tailscale đứt; gốc **`vpn-tunnel`**.
 - **Kiểm tra đầu tiên:** trên host đích chạy `docker compose ps`, xem log container tương ứng và `curl` tới URL trong nhãn `instance` từ `VM1`.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
-- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp). Topology đường public (`cloud-ingress` → `public-<role>` ← `<role>`) — **S**: mọi request public đi qua Caddy rồi mới tới vai trò, nên endpoint public cần cả hai (gate ALL).
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp). Topology `cloud-ingress` phụ thuộc `cloud-workload` — **S**: Caddy chạy trên chính EC2.
 
 ## ContainerDown
 
@@ -316,22 +307,6 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Hết cảnh báo:** khi dung lượng TSDB giảm xuống dưới 85% mức trần.
 - **Cơ sở tham số:** `> 0.85` của 5 GiB — **S**: mẫu số lấy từ `--storage.tsdb.retention.size=5GB` trong compose VM1; 85 % chừa 0,75 GiB trước khi Prometheus tự xoá dữ liệu cũ. Tỉ lệ 85 % và `for: 5m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
-## ServiceSloFastBurn
-
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ một vai trò `shop-api` (`catalog-api`, `order-api`, `payment-mock`) vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="shop-api"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
-- **Kiểm tra đầu tiên:** bấm link **Log** trên thẻ (hoặc dashboard `08 · Log`), hay trên `EC2` chạy `sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml logs --tail=100 <service>`, đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
-- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="shop-api"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
-- **Hết cảnh báo:** ngay khi tỷ lệ lỗi 5xx trong cửa sổ ngắn `5m` giảm xuống `<= 1.44%` với `up = 1` (không phải chờ hết cửa sổ `1h`).
-- **Cơ sở tham số:** lỗi > 1,44 %, `for: 2m` — **C một phần**: 1,44 % = 14,4 × ngân sách lỗi 0,1 % (SLO 99,9 %), hệ số 14,4 theo *Google SRE Workbook*, chương "Alerting on SLOs" (multiwindow, multi-burn-rate). Cặp cửa sổ 1h + 5m cũng theo đúng bảng trong sách. Mục tiêu SLO 99,9 % (giả định cho shop lab) và `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
-## ServiceSloSlowBurn
-
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ một vai trò `shop-api` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
-- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log của vai trò bị cảnh báo (link **Log** trên thẻ), kiểm tra độ trễ upstream (`order-api` gọi `catalog-api`, `payment-mock`) và mức bão hòa tài nguyên.
-- **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
-- **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
-- **Cơ sở tham số:** lỗi > 0,6 %, `for: 15m` — **C một phần**: 0,6 % = 6 × ngân sách lỗi 0,1 %, hệ số 6 theo *Google SRE Workbook*, chương "Alerting on SLOs", cùng cặp cửa sổ 6h + 30m như sách. Mục tiêu SLO 99,9 % (giả định cho shop lab) và `for: 15m` là **Đ** — đặt tạm, chờ baseline/EVAL.
-
 ## CpuUsageAnomaly
 
 - **Quan sát:** CPU trung bình 5 phút lệch hơn 3 độ lệch chuẩn so với mức nền
@@ -345,26 +320,6 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Giới hạn:** cần ít nhất 3 giờ dữ liệu nền; tải đổi lâu dài sẽ trở thành
   nền mới sau vài giờ (khi đó để `HostHighCpu` lo phần ngưỡng tuyệt đối).
 - **Cơ sở tham số:** z > 3, chênh > 0,15, TB 5m so với 6h, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
-
-## HttpTrafficAnomaly
-
-- **Quan sát:** số request/giây của dịch vụ lệch hơn 3 độ lệch chuẩn so với
-  nền 6 giờ và chênh hơn 50%, liên tục 10 phút. Giá trị âm là sụt lưu lượng,
-  dương là tăng vọt.
-- **Kiểm tra đầu tiên:** nếu sụt, kiểm tra `traffic-gen` trên `VM1` và Caddy trên `EC2`;
-  nếu tăng, xem log Caddy (journald trên `EC2`) tìm client hoặc đường dẫn mới.
-- **Không kết luận:** dịch vụ sập; khi sập thật đã có `ServiceHttpDown`.
-- **Giới hạn:** bỏ qua dịch vụ có nền dưới 0.2 req/s.
-- **Cơ sở tham số:** |z| > 3, chênh > 50 % trung bình 6h, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
-
-## HttpLatencyAnomaly
-
-- **Quan sát:** độ trễ p95 lệch hơn 3 độ lệch chuẩn so với nền 6 giờ, gấp ít
-  nhất 1,5 lần và chậm hơn ít nhất 50 ms, liên tục 10 phút.
-- **Kiểm tra đầu tiên:** CPU/RAM container của vai trò bị cảnh báo và host `EC2` cùng thời
-  điểm, log của vai trò đó tìm request chậm; với `catalog-api`/`order-api` xem thêm độ trễ PostgreSQL trên `VM2`.
-- **Không kết luận:** dịch vụ lỗi; probe HTTP và tỷ lệ 5xx mới cho biết điều đó.
-- **Cơ sở tham số:** z > 3, > 1,5 × trung bình 6h và +0,05 s, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
 
 ## Watchdog
 
@@ -486,10 +441,10 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## WorkloadDatabaseDown
 
-- **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`. Cùng lúc đó `/catalog/readyz` và `/order/readyz` trả `503` trong khi `/livez` vẫn trả `200`; `payment-mock` không dùng DB nên vẫn bình thường.
-- **Engine:** theo DAG (`catalog-api` và `order-api` phụ thuộc `workload-db`), Engine quy sự cố gốc về **`workload-db`**, đánh dấu `catalog-api`, `order-api` là `IMPACTED`.
+- **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`: `postgres-exporter` còn chạy nhưng không kết nối được PostgreSQL.
+- **Engine:** gốc là **`workload-db`**; trong DAG không có nút nào phụ thuộc nó nên vùng ảnh hưởng rỗng.
 - **Kiểm tra đầu tiên:** `docker compose -f deploy/vm2-workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f deploy/vm2-workload/compose.yaml logs postgres`.
-- **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`); `catalog-api` và `order-api` tự động kết nối lại ở request kế tiếp mà không cần restart container (`/readyz` về `200` trong ≤ 15 giây).
+- **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`).
 - **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## CloudCpuStealHigh
@@ -514,10 +469,3 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
 - **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại). Số liệu CloudWatch trễ khoảng 10 phút so với thực tế (độ trễ của AWS) — **C**; exporter dùng giờ scrape làm timestamp (`set_timestamp: false`), nếu không mẫu nằm ngoài cửa sổ 5 phút của rule và rule không bao giờ bắn.
 
-## ScrapePathLost
-
-- **Quan sát:** Prometheus trên `VM1` không thu thập được `/metrics` của dịch vụ ứng dụng (`up{job="shop-api"} == 0` hoặc series mất khỏi discovery so với `moni:target_expected`) liên tục ít nhất 1 phút, **trong khi** probe HTTPS công khai (`job="http"`, `path="public"`) tới `/{role}/readyz` vẫn trả `HTTP 200` (`probe_success == 1`).
-- **Phân loại & Engine (`type: collection`, `moni_state: unknown`):** xác nhận dịch vụ trên Cloud vẫn sống và phục vụ người dùng bình thường — chỉ kênh thu thập metric qua VPN Tailscale (cổng `:9791–9793`) bị đứt hoặc chặn. Các luật SLO (`ServiceSloFastBurn`, `ServiceSloSlowBurn`) và bất thường (`HttpLatencyAnomaly`, `HttpTrafficAnomaly`) tự động giữ im lặng, tuyệt đối không báo lỗi giả. Nếu `VpnTunnelDown` bật đồng thời, Engine gộp `ScrapePathLost` của `payment-mock` vào sự cố gốc `vpn-tunnel`.
-- **Kiểm tra đầu tiên:** kiểm tra đường hầm Tailscale giữa `VM1` và `EC2` (`tailscale status`), tường lửa/bind cổng `:9791–9793` trên `EC2` và file `.runtime/prometheus/targets/shop-api.json` trên `VM1`.
-- **Hết cảnh báo:** khi Prometheus thu thập lại được `/metrics` (`up == 1`).
-- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).

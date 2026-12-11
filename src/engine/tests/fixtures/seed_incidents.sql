@@ -60,8 +60,8 @@ INSERT INTO episodes (id, fingerprint, starts_at, alertname, host, service, seve
     (900002, 'seed-inventory-api-http', now() - interval '6 minutes', 'ServiceHttpDown', 'workload-vm2', 'inventory-api',
      'critical', '{"alertname": "ServiceHttpDown", "service": "inventory-api", "moni_state": "down"}',
      'firing', NULL, now() - interval '6 minutes', now() - interval '1 minute'),
-    (900003, 'seed-inventory-api-slo', now() - interval '4 minutes', 'ServiceSloFastBurn', 'workload-vm2', 'inventory-api',
-     'critical', '{"alertname": "ServiceSloFastBurn", "service": "inventory-api", "moni_state": "anomaly"}',
+    (900003, 'seed-inventory-api-cpu', now() - interval '4 minutes', 'CpuUsageAnomaly', 'workload-vm2', 'inventory-api',
+     'critical', '{"alertname": "CpuUsageAnomaly", "service": "inventory-api", "moni_state": "anomaly"}',
      'firing', NULL, now() - interval '4 minutes', now() - interval '1 minute'),
     -- #900002: pdu-a down, dc01-srv01 still on pdu-b (open, root locked)
     (900004, 'seed-pdu-a', now() - interval '25 minutes', 'PduOutletDown', NULL, NULL,

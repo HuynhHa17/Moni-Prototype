@@ -1,8 +1,7 @@
 name: moni-workload
 
-# INF-01: VM2 On-Prem Data Tier + one simulated GPU (gpu-sim, Part B).
-# Compute services (catalog-api, order-api, payment-mock) run on AWS EC2 t4g.micro and connect
-# to PostgreSQL 16 over Tailscale on ${WORKLOAD_TS_IP}:5432 with scram-sha-256 & least-privilege roles.
+# INF-01: VM2 on-prem server. PostgreSQL 16 is a monitored service (scenario db-down), only
+# reachable inside the compose network (postgres-exporter); one simulated GPU (gpu-sim, Part B).
 
 # F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
 # container; Loki keeps 14 days, so local json-file logs only need to be short.
@@ -54,17 +53,14 @@ services:
     mem_limit: 256m
     logging: *default-logging
     cpus: "0.5"
-    ports:
-      - "${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432:5432"
     environment:
-      POSTGRES_DB: "${WORKLOAD_PG_DB:-shop_db}"
-      POSTGRES_USER: "${WORKLOAD_PG_USER:-shop_admin}"
+      POSTGRES_DB: "${WORKLOAD_PG_DB:-workload}"
+      POSTGRES_USER: "${WORKLOAD_PG_USER:-workload_admin}"
       POSTGRES_PASSWORD: "${WORKLOAD_PG_PASSWORD:?WORKLOAD_PG_PASSWORD chưa đặt trong .env}"
-      WORKLOAD_PG_SHOP_PASSWORD: "${WORKLOAD_PG_SHOP_PASSWORD:?WORKLOAD_PG_SHOP_PASSWORD chưa đặt trong .env}"
       WORKLOAD_PG_EXPORTER_PASSWORD: "${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}"
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-shop_admin} -d ${WORKLOAD_PG_DB:-shop_db}"]
+      test: ["CMD-SHELL", "pg_isready -U ${WORKLOAD_PG_USER:-workload_admin} -d ${WORKLOAD_PG_DB:-workload}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -83,7 +79,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATA_SOURCE_NAME: "postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-shop_db}?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD:?WORKLOAD_PG_EXPORTER_PASSWORD chưa đặt trong .env}@postgres:5432/${WORKLOAD_PG_DB:-workload}?sslmode=disable"
     ports:
       - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_PG_EXPORTER_PORT:-9187}:9187"
 

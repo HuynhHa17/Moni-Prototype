@@ -214,55 +214,25 @@ reject_any_wildcard_bind_ip "$ENV_FILE"
 case "$ROLE" in
   vm2)
     PG_PASS="$(read_env_var WORKLOAD_PG_PASSWORD "$ENV_FILE")"
-    PG_SHOP_PASS="$(read_env_var WORKLOAD_PG_SHOP_PASSWORD "$ENV_FILE")"
     PG_EXP_PASS="$(read_env_var WORKLOAD_PG_EXPORTER_PASSWORD "$ENV_FILE")"
-    VM2_TS_IP="$(read_env_var WORKLOAD_TS_IP "$ENV_FILE")"
     BIND_IP="$(read_env_var WORKLOAD_APP_BIND_IP "$ENV_FILE")"
     MON_TS_IP="$(read_env_var MONITORING_TS_IP "$ENV_FILE")"
 
     require_non_placeholder "WORKLOAD_PG_PASSWORD" "$PG_PASS"
-    require_non_placeholder "WORKLOAD_PG_SHOP_PASSWORD" "$PG_SHOP_PASS"
     require_non_placeholder "WORKLOAD_PG_EXPORTER_PASSWORD" "$PG_EXP_PASS"
-    check_local_bind_ip "WORKLOAD_TS_IP" "$VM2_TS_IP" 0
     check_local_bind_ip "WORKLOAD_APP_BIND_IP" "$BIND_IP" 0
     require_non_placeholder "MONITORING_TS_IP" "$MON_TS_IP"
     ;;
 
   ec2)
     TS_IP="$(read_env_var CLOUD_TAILSCALE_IP "$ENV_FILE")"
-    VM2_TS_IP="$(read_env_var WORKLOAD_TS_IP "$ENV_FILE")"
-    PG_SHOP_PASS="$(read_env_var WORKLOAD_PG_SHOP_PASSWORD "$ENV_FILE")"
-    ADMIN_IP="$(read_env_var CLOUD_ADMIN_BIND_IP "$ENV_FILE")"
-    FAULT_EN="$(read_env_var CLOUD_FAULT_ENABLED "$ENV_FILE")"
-    FAULT_TOK="$(read_env_var CLOUD_FAULT_TOKEN "$ENV_FILE")"
     MON_TS_IP="$(read_env_var MONITORING_TS_IP "$ENV_FILE")"
 
     check_local_bind_ip "CLOUD_TAILSCALE_IP" "$TS_IP" 0
     if [[ ! "$TS_IP" =~ ^100\. ]]; then
       fail "${ENV_FILE}: CLOUD_TAILSCALE_IP='${TS_IP}' must be a Tailscale CGNAT address (100.x.y.z)."
     fi
-    require_non_placeholder "WORKLOAD_TS_IP" "$VM2_TS_IP"
-    require_non_placeholder "WORKLOAD_PG_SHOP_PASSWORD" "$PG_SHOP_PASS"
     require_non_placeholder "MONITORING_TS_IP" "$MON_TS_IP"
-    check_local_bind_ip "CLOUD_ADMIN_BIND_IP" "${ADMIN_IP:-127.0.0.1}" 1
-    if [[ "${FAULT_EN:-0}" == "1" && -z "$FAULT_TOK" ]]; then
-      fail "${ENV_FILE}: CLOUD_FAULT_ENABLED=1 requires a non-empty CLOUD_FAULT_TOKEN."
-    fi
-
-    # INF-02: Materialize the 0600 shop_app password file read by catalog-api and order-api (UID 10001).
-    EC2_SEC_DIR="deploy/ec2-cloud/secrets"
-    SHOP_SEC_FILE="${EC2_SEC_DIR}/shop_db_password"
-    if [[ "$DRY_RUN" -eq 0 ]]; then
-      mkdir -p "$EC2_SEC_DIR"
-      # Old per-service password files from before the single shop_app role.
-      sudo_prefix rm -f "${EC2_SEC_DIR}/catalog_db_password" "${EC2_SEC_DIR}/order_db_password" "$SHOP_SEC_FILE"
-      install -m 600 /dev/null "$SHOP_SEC_FILE"
-      printf '%s\n' "$PG_SHOP_PASS" > "$SHOP_SEC_FILE"
-      sudo_prefix chown 10001:10001 "$SHOP_SEC_FILE" 2>/dev/null || true
-      sudo_prefix chmod 600 "$SHOP_SEC_FILE" 2>/dev/null || true
-    else
-      echo "[DRY-RUN] write ${SHOP_SEC_FILE} (chmod 600, chown 10001:10001); remove old catalog_db_password, order_db_password"
-    fi
     ;;
 
   vm1)
@@ -285,10 +255,6 @@ case "$ROLE" in
     [[ -f "$INVENTORY_FILE" ]] || fail "Missing ${INVENTORY_FILE}. Copy deploy/inventories/inventory.example.yml to ${INVENTORY_FILE} and fill in lab IPs."
     if grep -Eq "CHANGE_ME|cloud\.example\.com" "$INVENTORY_FILE"; then
       fail "${INVENTORY_FILE} still contains CHANGE_ME or cloud.example.com placeholders."
-    fi
-    # Inventory from the old items-api/nginx architecture renders targets that no longer exist.
-    if grep -Eq "items-api|nginx" "$INVENTORY_FILE"; then
-      fail "${INVENTORY_FILE} is from the old items-api/nginx architecture. Recreate it from deploy/inventories/inventory.example.yml."
     fi
 
     # A-CW: cloudwatch-exporter reads AWS keys only from this file (never from .env).

@@ -1,6 +1,6 @@
 {
   "uid": "moni-host",
-  "title": "05 · Máy chủ & Tài nguyên Host",
+  "title": "04 · Máy chủ & Tài nguyên Host",
   "description": "Chọn host. Hàng trên cùng trả lời: dịch vụ có chạy không, tài nguyên có gần ngưỡng không, đang có cảnh báo nào. Thiếu dữ liệu hiện CHƯA XÁC ĐỊNH, không bị coi là lỗi. UID giữ để tương thích URL cũ.",
   "tags": [
     "moni",
@@ -1444,35 +1444,28 @@
       "includeVars": false
     },
     {
-      "title": "04 · Dịch vụ & SLO",
-      "type": "link",
-      "url": "/d/moni-service/?var-host=${host}&${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "05 · Máy chủ",
+      "title": "04 · Máy chủ",
       "type": "link",
       "url": "/d/moni-host/?var-host=${host}&${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "06 · Container",
+      "title": "05 · Container",
       "type": "link",
       "url": "/d/moni-container/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "07 · GPU",
+      "title": "06 · GPU",
       "type": "link",
       "url": "/d/moni-gpu/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "08 · Log",
+      "title": "07 · Log",
       "type": "link",
       "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,

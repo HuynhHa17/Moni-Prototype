@@ -30,38 +30,38 @@ def params(url):
 
 class LogLinkTests(unittest.TestCase):
     def test_service_root_lists_root_and_impacted_services(self):
-        path, q = params(log_link(card("workload-db", ["catalog-api", "order-api"]), BASE))
+        path, q = params(log_link(card("workload-db", ["gpu-sim", "node-exporter"]), BASE))
         self.assertEqual(path, "/d/moni-logs/logs")
-        self.assertEqual(q, [("var-service", "postgres"), ("var-service", "catalog-api"),
-                             ("var-service", "order-api"), ("from", FROM_MS), ("to", "now")])
+        self.assertEqual(q, [("var-service", "postgres"), ("var-service", "gpu-sim"),
+                             ("var-service", "node-exporter"), ("from", FROM_MS), ("to", "now")])
 
     def test_host_root_filters_by_host(self):
         _, q = params(log_link(card("workload-vm2", ["workload-db", "pg-backup"]), BASE))
         self.assertEqual(q, [("var-host", "workload-vm2"), ("from", FROM_MS), ("to", "now")])
-        _, q = params(log_link(card("cloud-workload", ["catalog-api"]), BASE))
+        _, q = params(log_link(card("cloud-workload", ["gpu-sim"]), BASE))
         self.assertEqual(q[0], ("var-host", "cloud-workload"))
 
     def test_vpn_tunnel_root_opens_ec2_side(self):
-        _, q = params(log_link(card("vpn-tunnel", ["catalog-api", "order-api"]), BASE))
+        _, q = params(log_link(card("vpn-tunnel", ["gpu-sim", "node-exporter"]), BASE))
         self.assertEqual(q, [("var-host", "cloud-workload"), ("from", FROM_MS), ("to", "now")])
 
     def test_anomaly_card_uses_its_place(self):
-        _, q = params(log_link(card("anomaly:payment-mock", kind="anomaly"), BASE))
-        self.assertEqual(q[0], ("var-service", "payment-mock"))
+        _, q = params(log_link(card("anomaly:cadvisor", kind="anomaly"), BASE))
+        self.assertEqual(q[0], ("var-service", "cadvisor"))
 
     def test_no_link_without_grafana_url_or_for_unmapped_alert(self):
-        self.assertIsNone(log_link(card("catalog-api"), ""))
+        self.assertIsNone(log_link(card("gpu-sim"), ""))
         self.assertIsNone(log_link(card("alert:abc123"), BASE))
-        self.assertIsNone(log_link(card("catalog-api", t0="?"), BASE))
+        self.assertIsNone(log_link(card("gpu-sim", t0="?"), BASE))
 
     def test_rendered_cards_show_link_only_when_configured(self):
         with mock.patch.dict(os.environ, {"GRAFANA_URL": BASE + "/"}):
-            text = render_card(card("catalog-api"))
-            anomaly = render_card(card("anomaly:order-api", kind="anomaly", severity="warning"))
-        self.assertIn(f"• Log: {BASE}/d/moni-logs/logs?var-service=catalog-api&from={FROM_MS}&to=now", text)
+            text = render_card(card("gpu-sim"))
+            anomaly = render_card(card("anomaly:node-exporter", kind="anomaly", severity="warning"))
+        self.assertIn(f"• Log: {BASE}/d/moni-logs/logs?var-service=gpu-sim&from={FROM_MS}&to=now", text)
         self.assertIn("• Log: ", anomaly)
         with mock.patch.dict(os.environ, {"GRAFANA_URL": ""}):
-            self.assertNotIn("• Log:", render_card(card("catalog-api")))
+            self.assertNotIn("• Log:", render_card(card("gpu-sim")))
 
 
 REPO = pathlib.Path(__file__).resolve().parents[3]

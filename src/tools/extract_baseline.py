@@ -1,10 +1,9 @@
 """Measure the baseline window from Prometheus for evidence/baseline.md (BAK-07).
 
 Reads `/api/v1/query_range` over the window (step 60s by default) and reports, per
-series (host / role / job), min / p50 / p95 / p99 / max / mean / stddev. Thresholds and
+series (host / job), min / p50 / p95 / p99 / max / mean / stddev. Thresholds and
 `for:` are never typed here: they are read from the rule files by alert name (L10).
 
-- HTTP signals are per shop role on EC2 (catalog / order / payment).
 - z-score signals also report the minutes with |z| > 3 (the anomaly rules' bound).
 - Alerts are counted in episodes: one episode = consecutive firing samples of one
   label set, so one alert firing for 30 minutes counts once, not 30 times.
@@ -58,22 +57,9 @@ SIGNALS: tuple[SignalQuery, ...] = (
     SignalQuery("cpu_steal_pct", "CPU steal", "%",
                 '100 * avg by (host) (rate(node_cpu_seconds_total{job="node",mode="steal"}[5m]))',
                 ("CloudCpuStealHigh",)),
-    # Shop on EC2, one row per role.
-    SignalQuery("http_rps", "HTTP req/s", "req/s",
-                'sum by (role) (slo:http_requests:rate5m{host="cloud-workload"})', ("HttpTrafficAnomaly",)),
-    SignalQuery("http_5xx_pct", "HTTP 5xx", "%",
-                '100 * max by (role) (slo:http_error_ratio:rate5m{host="cloud-workload"})',
-                ("ServiceSloFastBurn", "ServiceSloSlowBurn")),
-    SignalQuery("http_p95_ms", "HTTP p95", "ms",
-                '1000 * max by (role) (anomaly:http_latency_p95:rate5m{host="cloud-workload"})',
-                ("HttpLatencyAnomaly",)),
     # z-scores behind the anomaly rules (z > 3 is a Đ parameter waiting for this data).
     SignalQuery("z_cpu", "z-score CPU", "z", "max by (host) (anomaly:node_cpu_usage:zscore)",
                 ("CpuUsageAnomaly",), Z_BOUND, "phút |z|>3"),
-    SignalQuery("z_http_rps", "z-score HTTP req/s", "z", "max by (role) (anomaly:http_requests:zscore)",
-                ("HttpTrafficAnomaly",), Z_BOUND, "phút |z|>3"),
-    SignalQuery("z_http_p95", "z-score HTTP p95", "z", "max by (role) (anomaly:http_latency_p95:zscore)",
-                ("HttpLatencyAnomaly",), Z_BOUND, "phút |z|>3"),
     # Probe latency (public and tailscale) and ICMP.
     SignalQuery("probe_http_ms", "Probe HTTP", "ms",
                 '1000 * max by (path, module) (probe_duration_seconds{job="http"})', ("ServiceHttpDown",)),
@@ -82,8 +68,8 @@ SIGNALS: tuple[SignalQuery, ...] = (
     # Short scrape gaps: minutes with at least one target down, per job (chooses for: of ExporterDown).
     SignalQuery("scrape_down", "Target up==0", "targets", "count by (job) (up == 0)",
                 ("ExporterDown", "ServiceHttpDown"), 0.0, "phút có target down"),
-    SignalQuery("pg_backends", "Kết nối shop_db", "conn",
-                'sum(pg_stat_database_numbackends{datname="shop_db"})', ("WorkloadDatabaseDown",)),
+    SignalQuery("pg_backends", "Kết nối DB workload", "conn",
+                'sum(pg_stat_database_numbackends{datname="workload"})', ("WorkloadDatabaseDown",)),
     # GPU (gpu-sim / dcgm-exporter), one row per gpu.
     SignalQuery("gpu_temp_c", "GPU nhiệt độ", "°C", 'max by (gpu) (DCGM_FI_DEV_GPU_TEMP{job="gpu"})',
                 ("GpuOverheat",)),
