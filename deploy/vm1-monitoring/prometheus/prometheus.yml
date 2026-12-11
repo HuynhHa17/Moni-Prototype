@@ -123,6 +123,7 @@ scrape_configs:
         labels:
           host: monitoring-vm1
           service: grafana
+          module: http_grafana
           environment: lab
     relabel_configs:
       - source_labels: [module]

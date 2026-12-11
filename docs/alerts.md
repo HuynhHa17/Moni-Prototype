@@ -126,7 +126,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
   - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`, mỗi vai trò hai probe: `/catalog/livez`, `/catalog/readyz`, `/order/livez`, `/order/readyz`, `/payment/livez`, `/payment/readyz`.
-  - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
+  - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana), không dùng `http_app` của shop-api. Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
   - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
 - **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
   - `/livez` đạt (`200`) nhưng `/readyz` của `catalog-api` và `order-api` trả `503` kèm `WorkloadDatabaseDown` (`pg_up = 0`) → gốc là **`workload-db`**, `catalog-api` và `order-api` thuộc `IMPACTED`; `payment-mock` không bị ảnh hưởng.
@@ -482,14 +482,14 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Thu thập:** job `cloud-api` (`static_configs` `cloudwatch-exporter:9106`), `scrape_interval: 120s`, `scrape_timeout: 60s`. Khoá AWS chỉ nằm trong `deploy/vm1-monitoring/prometheus/secrets/aws_credentials` (IAM chỉ đọc), không qua biến môi trường. Exporter chết thì `ExporterDown` mở thẻ riêng (`service: cloudwatch-exporter`), không đánh dấu `cloud-workload`.
 - **Kiểm tra đầu tiên:** trạng thái Instance/System Status Checks trong AWS EC2 Console (`ap-southeast-2`).
 - **Hết cảnh báo:** khi AWS báo status check đạt (`0`).
-- **Cơ sở tham số:** `> 0` — **C**: định nghĩa metric `StatusCheckFailed` của AWS EC2 (1 = kiểm tra trạng thái thất bại). `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL. `scrape_interval: 120s` — **S**: EC2 basic monitoring về ở mức 1–5 phút nên 120 s đủ bắt; chi phí API khoảng 3 metric × 720 lần/ngày ≈ 0,02 USD/ngày (~0,65 USD/tháng).
+- **Cơ sở tham số:** `> 0` — **C**: định nghĩa metric `StatusCheckFailed` của AWS EC2 (1 = kiểm tra trạng thái thất bại). `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL. `scrape_interval: 120s` — **S**: EC2 basic monitoring về ở mức 1–5 phút nên 120 s đủ bắt; chi phí API khoảng 3 metric × 720 lần/ngày ≈ 0,02 USD/ngày (~0,65 USD/tháng). Số liệu CloudWatch trễ khoảng 10 phút so với thực tế (độ trễ của AWS) — **C**; exporter dùng giờ scrape làm timestamp (`set_timestamp: false`), nếu không mẫu nằm ngoài cửa sổ 5 phút của rule và rule không bao giờ bắn.
 
 ## CloudCpuCreditsLow
 
 - **Quan sát:** `aws_ec2_cpucredit_balance_minimum{job="cloud-api"} < 20` liên tục 5 phút (`moni_state: anomaly`, `type: noise`).
 - **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t4g.micro` (`arm64`) hoặc cân nhắc nâng loại instance.
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
-- **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại).
+- **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại). Số liệu CloudWatch trễ khoảng 10 phút so với thực tế (độ trễ của AWS) — **C**; exporter dùng giờ scrape làm timestamp (`set_timestamp: false`), nếu không mẫu nằm ngoài cửa sổ 5 phút của rule và rule không bao giờ bắn.
 
 ## ScrapePathLost
 
