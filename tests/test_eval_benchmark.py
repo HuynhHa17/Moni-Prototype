@@ -33,16 +33,16 @@ class EvalBenchmarkTests(unittest.TestCase):
                 self.assertEqual(row["cards_accuracy_pct"], 100.0)
                 self.assertLessEqual(row["detect_p95_s"], row["theoretical_limit_s"])
 
-        # Multi-alert outage & ENG-01 chained scenarios must show exact 1-card consolidation
-        for single_card_hybrid in ("vpn_tunnel_cut", "wan_slow", "db_outage", "payment_fault", "catalog_slow"):
-            self.assertEqual(by_name[single_card_hybrid]["moni_msgs_per_incident"], 1.0)
+        # Multi-alert outages must show exact 1-card consolidation
+        for single_card in ("vpn_tunnel_cut", "db_outage", "caddy_down"):
+            self.assertEqual(by_name[single_card]["moni_msgs_per_incident"], 1.0)
 
         self.assertEqual(by_name["vm2_host_outage"]["moni_msgs_per_incident"], 1.0)
-        self.assertEqual(by_name["vm2_host_outage"]["raw_alerts_per_incident"], 9.0)
-        self.assertGreater(by_name["vm2_host_outage"]["noise_reduction_pct"], 85.0)  # (9 - 1) / 9
+        self.assertEqual(by_name["vm2_host_outage"]["raw_alerts_per_incident"], 6.0)
+        self.assertGreater(by_name["vm2_host_outage"]["noise_reduction_pct"], 80.0)  # (6 - 1) / 6
 
         self.assertEqual(by_name["db_outage"]["moni_msgs_per_incident"], 1.0)
-        self.assertEqual(by_name["db_outage"]["raw_alerts_per_incident"], 4.0)
+        self.assertEqual(by_name["db_outage"]["raw_alerts_per_incident"], 2.0)
         self.assertIn("replay (mô phỏng, không phải số đo lab)", eval_bench.render_markdown_table(summary))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -57,15 +57,13 @@ class EvalBenchmarkTests(unittest.TestCase):
             self.assertEqual(len(rows), len(selected) * 20)
             self.assertIn("db_outage", md_text)
             self.assertIn("cpu_usage_anomaly", md_text)
-            self.assertIn("http_latency_anomaly", md_text)
-            self.assertIn("http_traffic_anomaly", md_text)
-            self.assertIn("vpn_cut_with_cloud_down", md_text)
+            self.assertIn("gpu_lost", md_text)
 
     def test_caddy_down_is_one_card_rooted_at_cloud_ingress(self):
         """L10: caddy-down is a benchmark scenario; its replay yields 1 card at cloud-ingress."""
         spec = eval_bench.SCENARIOS["caddy_down"]
         self.assertEqual(spec.expected_roots, ("cloud-ingress",))
-        self.assertEqual(spec.expected_impacted, ("public-catalog", "public-order", "public-payment"))
+        self.assertEqual(spec.expected_impacted, ())
         self.assertEqual(spec.expected_cards, 1)
         self.assertIn("demo.sh caddy-down", spec.driver)
         row = eval_bench.summarize(eval_bench.run_replay_benchmark([spec], n=3))[0]
@@ -80,28 +78,20 @@ class EvalBenchmarkTests(unittest.TestCase):
         self.assertGreater(eval_bench._live_wait_timeout_s(cpu_spec), 360.0)
 
         # 6h z-score anomaly rules have 5m avg + for: 10m (~14-15m), so limit >= 900s and live wait > 1000s
-        for anom_key in ("cpu_usage_anomaly", "http_latency_anomaly", "http_traffic_anomaly"):
+        for anom_key in ("cpu_usage_anomaly",):
             spec = eval_bench.SCENARIOS[anom_key]
             self.assertGreaterEqual(spec.theoretical_limit_s, 900.0)
             self.assertGreater(eval_bench._live_wait_timeout_s(spec), 1000.0)
 
-        # Verify demo.sh implements every live scenario alias, ttl_s=900 refresh loop, 6m CPU, 20m anomaly, and [ETA]
+        # Verify demo.sh implements every live scenario alias, 6m CPU, 20m anomaly, and [ETA]
         demo_sh = (ROOT / "demo.sh").read_text(encoding="utf-8")
         for pattern in (
             r"cpu-high\|host_high_cpu",
             r"cpu-load\.sh -d 360",
             r"cpu-anomaly\|cpu_usage_anomaly",
             r"cpu-load\.sh -p 50 -d 1200",
-            r"catalog-slow\|catalog_slow\|latency-high\|http_latency_anomaly",
-            r'"latency_ms": 650, "ttl_s": 900',
-            r"sleep 600",
-            r"wan-slow\|wan_slow",
-            r"tc qdisc add dev tailscale0 root netem delay 300ms",
-            r"tc qdisc del dev tailscale0 root",
-            r"payment-fault\|payment_fault",
-            r"traffic-drop\|http_traffic_anomaly",
-            r"stop traffic-gen",
-            r"start traffic-gen",
+            r"caddy-down\|caddy_down",
+            r"gpu-lost\|gpu_lost",
             r"print_eta ",
         ):
             self.assertRegex(demo_sh, re.compile(pattern), f"Missing pattern {pattern!r} in demo.sh")
@@ -184,13 +174,11 @@ class FakeDeps:
 
 
 class Args:
-    fault_token_file = None
-    fault_token = ""
     ec2_ssh = "ubuntu@cloud-workload"
     cooldown = 300.0
 
 
-def db_incident(created, status="resolved", root="workload-db", impacted=("catalog-api", "order-api")):
+def db_incident(created, status="resolved", root="workload-db", impacted=()):
     return {"id": int(created), "root": root, "br": {"impacted": list(impacted)}, "status": status,
             "joined_existing": False, "_created": created,
             "recovering_since": eval_bench._iso_from_epoch(created + 300),
@@ -219,7 +207,7 @@ class LiveTrialMeasuresTests(unittest.TestCase):
         self.assertEqual(summary["root_accuracy_pct"], "")
 
     def test_incident_open_before_t0_is_not_counted(self):
-        old = db_incident(T0 - 3600, status="open", root="catalog-api", impacted=())
+        old = db_incident(T0 - 3600, status="open", root="gpu-0", impacted=())
         new = db_incident(T0 + 30)
         rec, _ = self.run_trial(FakeDb(incidents=[old, new]))
         self.assertEqual(rec.observed_root, "workload-db")
@@ -261,7 +249,7 @@ class LiveTrialMeasuresTests(unittest.TestCase):
 
 class CooldownTests(unittest.TestCase):
     def test_waits_while_an_alert_other_than_watchdog_fires(self):
-        deps = FakeDeps(FakeDb(), firing=lambda t: ["Watchdog", "ServiceSloSlowBurn"] if t < T0 + 600 else ["Watchdog"])
+        deps = FakeDeps(FakeDb(), firing=lambda t: ["Watchdog", "CpuUsageAnomaly"] if t < T0 + 600 else ["Watchdog"])
         self.assertEqual(eval_bench.wait_cooldown(deps, 300.0), 0)
         self.assertGreaterEqual(deps.t, T0 + 600)
 

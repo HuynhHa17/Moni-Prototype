@@ -140,78 +140,6 @@ class HostDashboardTests(unittest.TestCase):
 
 
 
-class ServiceDashboardTests(unittest.TestCase):
-    def setUp(self):
-        path = ROOT / "deploy/vm1-monitoring/grafana/dashboards/service.json"
-        self.dashboard = json.loads(path.read_text(encoding="utf-8"))
-        self.panels = {panel["id"]: panel for panel in self.dashboard["panels"]}
-        self.content = [p for p in self.dashboard["panels"] if p["type"] != "row"]
-
-    def test_uid_and_host_and_role_variables(self):
-        self.assertEqual(self.dashboard["uid"], "moni-service")
-        host_var = self.dashboard["templating"]["list"][0]
-        self.assertEqual(host_var["definition"], 'label_values(up{job=~"http|shop-api|postgres"}, host)')
-        self.assertEqual(host_var["query"]["query"], host_var["definition"])
-        role_var = self.dashboard["templating"]["list"][1]
-        self.assertEqual(role_var["name"], "role")
-        self.assertEqual(role_var["definition"], 'label_values(up{job="shop-api",host="$host"}, role)')
-        self.assertTrue(role_var["includeAll"])
-
-    def test_collection_panels_tell_missing_target_from_not_installed(self):
-        """DSH-14: -2 = no such target for the host in the inventory, -1 = expected but lost."""
-        for pid, job, text in ((8, "http", "Host này không có kiểm tra HTTP"),
-                               (9, "shop-api", "Host này không chạy shop-api")):
-            with self.subTest(panel=pid):
-                expr = self.panels[pid]["targets"][0]["expr"]
-                self.assertIn(f'moni:target_expected{{job="{job}",host="$host"}}', expr)
-                self.assertTrue(expr.endswith("or on() vector(-2)"), expr)
-                mapping = self.panels[pid]["fieldConfig"]["defaults"]["mappings"][0]["options"]
-                self.assertEqual(mapping["-2"]["text"], text)
-                self.assertEqual(mapping["-1"]["text"], "CHƯA XÁC ĐỊNH")
-
-    def test_probes_separate_livez_and_readyz_with_unknown_fallback(self):
-        live_expr = self.panels[1]["targets"][0]["expr"]
-        ready_expr = self.panels[2]["targets"][0]["expr"]
-        self.assertIn('module="http_live"', live_expr)
-        self.assertIn('module="http_app"', ready_expr)
-        for expr in (live_expr, ready_expr):
-            self.assertIn('(up{job="http",host="$host"} == 1)', expr)
-            self.assertIn("vector(-1)", expr)
-
-    def test_red_slo_upstream_and_tailscale_panels(self):
-        self.assertIn("slo:http_requests:rate5m", self.panels[3]["targets"][0]["expr"])
-        self.assertIn("slo:http_error_ratio:rate5m", self.panels[4]["targets"][0]["expr"])
-        self.assertIn("slo:http_error_ratio:rate1h", self.panels[5]["targets"][0]["expr"])
-        self.assertIn("http_request_duration_seconds_bucket", self.panels[6]["targets"][0]["expr"])
-        steps = [s["value"] for s in self.panels[12]["fieldConfig"]["defaults"]["thresholds"]["steps"]]
-        self.assertEqual(steps, [None, 0.6, 1.44])
-        # DSH-01 upstream call rate, upstream p95 latency, and Tailscale tunnel latency panels
-        self.assertIn("app_upstream_requests_total", self.panels[110]["targets"][0]["expr"])
-        self.assertIn("app_upstream_duration_seconds_bucket", self.panels[111]["targets"][0]["expr"])
-        self.assertIn('job="vpn-tunnel"', self.panels[112]["targets"][0]["expr"])
-
-    def test_fault_injection_and_build_info_panels(self):
-        self.assertIn("app_fault_active", self.panels[105]["targets"][0]["expr"])
-        self.assertIn("app_build_info", self.panels[106]["targets"][0]["expr"])
-        self.assertIn("app_fault_active", self.panels[107]["targets"][0]["expr"])
-        self.assertFalse(self.panels[107]["fieldConfig"]["defaults"]["custom"]["spanNulls"])
-
-    def test_panels_do_not_overlap_or_leak_instance_or_bridge_nulls(self):
-        cells = {}
-        for panel in self.dashboard["panels"]:
-            pos = panel["gridPos"]
-            self.assertLessEqual(pos["x"] + pos["w"], 24, panel["title"])
-            for x in range(pos["x"], pos["x"] + pos["w"]):
-                for y in range(pos["y"], pos["y"] + pos["h"]):
-                    self.assertNotIn((x, y), cells, panel["title"])
-                    cells[(x, y)] = panel["title"]
-            if panel["type"] == "timeseries":
-                self.assertFalse(panel["fieldConfig"]["defaults"]["custom"]["spanNulls"])
-            for target in panel.get("targets", []):
-                self.assertNotIn("{{instance}}", target.get("legendFormat", ""))
-
-
-
 class ContainerDashboardTests(unittest.TestCase):
     """DSH-14: only hosts with cAdvisor, and a clear text for a host without it."""
 
@@ -239,8 +167,8 @@ class ContainerDashboardTests(unittest.TestCase):
 
 
 class AllDashboardsSuiteTests(unittest.TestCase):
-    FILES = ("overview.json", "host.json", "container.json", "service.json", "cloud.json", "gpu.json")
-    EXPECTED_UIDS = {"moni-overview", "moni-host", "moni-container", "moni-service", "moni-cloud", "moni-gpu"}
+    FILES = ("overview.json", "host.json", "container.json", "cloud.json", "gpu.json")
+    EXPECTED_UIDS = {"moni-overview", "moni-host", "moni-container", "moni-cloud", "moni-gpu"}
 
     def setUp(self):
         dash_dir = ROOT / "deploy/vm1-monitoring/grafana/dashboards"
@@ -249,9 +177,9 @@ class AllDashboardsSuiteTests(unittest.TestCase):
             for name in self.FILES
         }
 
-    def test_six_prometheus_dashboards_have_expected_uids_and_unified_nav_links(self):
+    def test_prometheus_dashboards_have_expected_uids_and_unified_nav_links(self):
         self.assertEqual({d["uid"] for d in self.dashboards.values()}, self.EXPECTED_UIDS)
-        all_nav_uids = {"moni-overview", "moni-incidents", "moni-cloud", "moni-service", "moni-host", "moni-container", "moni-gpu", "moni-logs"}
+        all_nav_uids = {"moni-overview", "moni-incidents", "moni-cloud", "moni-host", "moni-container", "moni-gpu", "moni-logs"}
         for name, doc in self.dashboards.items():
             with self.subTest(dashboard=name):
                 urls = [link["url"] for link in doc.get("links", [])]
@@ -262,8 +190,8 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         cloud = self.dashboards["cloud.json"]
         panels = {p["id"]: p for p in cloud["panels"]}
         self.assertIn('job="icmp",host="cloud-workload"', panels[1]["targets"][0]["expr"])
-        self.assertIn('path="public",module="http_live"', panels[3]["targets"][0]["expr"])
-        self.assertIn('path="public",module="http_app"', panels[4]["targets"][0]["expr"])
+        self.assertIn('path="public",module="http_ingress"', panels[3]["targets"][0]["expr"])
+        self.assertNotIn(4, panels)
         self.assertIn('mode="steal"', panels[13]["targets"][0]["expr"])
 
     def test_gpu_dashboard_uses_dcgm_metrics_and_lists_gpu_alerts(self):
@@ -296,14 +224,13 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         self.assertEqual(overview_panels[7]["targets"][0]["expr"], 'ALERTS{alertstate="firing",alertname!="Watchdog"}')
         matrix_json = json.dumps(overview_panels[8])
         self.assertIn("/d/moni-host/?var-host=", matrix_json)
-        self.assertIn("/d/moni-service/?var-host=", matrix_json)
+        self.assertNotIn("moni-service", matrix_json)
         self.assertIn("${__url_time_range}", matrix_json)
-        # DSH-01 Hybrid row on Overview: VPN, On-Prem DB, catalog-api, order-api, payment-mock
+        # DSH-01 Hybrid row on Overview: VPN and the on-prem DB.
         self.assertIn('job="vpn-tunnel"', overview_panels[21]["targets"][0]["expr"])
         self.assertIn('pg_up{job="postgres"}', overview_panels[22]["targets"][0]["expr"])
-        self.assertIn('service="catalog-api"', overview_panels[23]["targets"][0]["expr"])
-        self.assertIn('service="order-api"', overview_panels[24]["targets"][0]["expr"])
-        self.assertIn('service="payment-mock"', overview_panels[25]["targets"][0]["expr"])
+        for pid in (23, 24, 25):
+            self.assertNotIn(pid, overview_panels)
 
         container_panels = {p["id"]: p for p in self.dashboards["container.json"]["panels"]}
         self.assertIn("moni:container_expected", container_panels[5]["targets"][0]["expr"])
@@ -467,7 +394,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         cls.run_sql(SCHEMA_PG.read_text(encoding="utf-8"))
         cls.run_sql(SEED.read_text(encoding="utf-8"))
         cls.run_sql(SEED.read_text(encoding="utf-8"))  # loading twice is harmless
-        # SEC-02: provision least-privilege grafana_ro (VM1) and shop_app/exporter (VM2)
+        # SEC-02: provision least-privilege grafana_ro (VM1) and exporter (VM2)
         # on the real PostgreSQL 16 test database, and execute dashboard queries as grafana_ro.
         from urllib.parse import urlparse, urlunparse
         parsed = urlparse(cls.dsn)
@@ -480,7 +407,6 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql",
             {
                 "db_name": db_name,
-                "shop_pw": "ci_shop_pw",
                 "exp_pw": "ci_exp_pw",
             },
         )
@@ -491,7 +417,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         )
         host_port = f"{parsed.hostname or 'localhost'}:{parsed.port or 5432}"
         cls.ro_dsn = urlunparse((parsed.scheme, f"grafana_ro:ci_gf_ro_pw@{host_port}", parsed.path, "", "", ""))
-        cls.shop_dsn = urlunparse((parsed.scheme, f"shop_app:ci_shop_pw@{host_port}", parsed.path, "", "", ""))
+        cls.exp_dsn = urlunparse((parsed.scheme, f"exporter:ci_exp_pw@{host_port}", parsed.path, "", "", ""))
         cls.dashboard = json.loads(INCIDENTS.read_text(encoding="utf-8"))
 
     @classmethod
@@ -532,23 +458,13 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
                 self.run_sql(expand_macros(sql, incident=""), dsn=self.ro_dsn)  # no incident chosen yet
 
     def test_sec02_least_privilege_roles_forbid_copy_program_and_writes(self):
-        # shop_app can CRUD products, stock and orders, but cannot run COPY PROGRAM or CREATE in public
-        seeded = self.run_sql("SELECT count(*) FROM public.products;", search_path=False, dsn=self.shop_dsn)
-        self.assertEqual(int(seeded[0][0]), 50)
-        self.run_sql("UPDATE public.products SET price_cents = price_cents WHERE id = 1;", search_path=False, dsn=self.shop_dsn)
-        self.run_sql("UPDATE public.stock SET available = 119 WHERE product_id = 1;", search_path=False, dsn=self.shop_dsn)
-        self.run_sql(
-            "INSERT INTO public.orders (product_id, qty, amount_cents, payment_tx, status)"
-            " VALUES (1, 1, 8600, 'tx-ci', 'paid');",
-            search_path=False,
-            dsn=self.shop_dsn,
-        )
-        self.run_sql("SELECT count(*) FROM public.orders;", search_path=False, dsn=self.shop_dsn)
+        # exporter (pg_monitor) reads the statistics views, but cannot run COPY PROGRAM or CREATE in public
+        self.run_sql("SELECT count(*) FROM pg_stat_database;", search_path=False, dsn=self.exp_dsn)
         with self.assertRaises(AssertionError) as copy_err:
-            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.shop_dsn)
+            self.run_sql("COPY (SELECT 1) TO PROGRAM 'id';", search_path=False, dsn=self.exp_dsn)
         self.assertRegex(str(copy_err.exception).lower(), r"permission denied|must be superuser")
         with self.assertRaises(AssertionError) as create_err:
-            self.run_sql("CREATE TABLE public.shop_app_probe (id int);", search_path=False, dsn=self.shop_dsn)
+            self.run_sql("CREATE TABLE public.exporter_probe (id int);", search_path=False, dsn=self.exp_dsn)
         self.assertIn("permission denied", str(create_err.exception).lower())
 
         # grafana_ro can SELECT incidents, but cannot mutate or run COPY PROGRAM
@@ -616,7 +532,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         self.assertEqual([(r[0], r[1], r[2], r[4]) for r in episodes],
                          [("root", "ServiceHttpDown", "moni-proxy", "down"),
                           ("symptom", "ServiceHttpDown", "inventory-api", "down"),
-                          ("symptom", "ServiceSloFastBurn", "inventory-api", "anomaly")])
+                          ("symptom", "CpuUsageAnomaly", "inventory-api", "anomaly")])
         self.assertEqual(self.query("Cảnh báo thành phần của sự cố #${incident}", incident=""), [])
 
 

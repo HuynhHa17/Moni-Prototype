@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 VALID_PROFILES = {
-    "node", "http", "cadvisor", "shop-api", "postgres", "icmp", "vpn-tcp", "gpu",
+    "node", "http", "cadvisor", "postgres", "icmp", "vpn-tcp", "gpu",
 }
 DAG_MODULE = ROOT / "src/engine/core/dag.py"
 
@@ -205,7 +205,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         raise ValueError("inventory.hosts must be a non-empty list")
 
     nodes, probes, containers, pgs, icmps, gpus = [], [], [], [], [], []
-    shop_apps, vpn_tunnels = [], []
+    vpn_tunnels = []
     expected_containers = []
     expected_gpus: list[dict] = []
     seen_hosts: set[str] = set()
@@ -334,29 +334,6 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "targets": [f"{authority}:{cadvisor_port}"],
                 "labels": register("cadvisor", f"cadvisor-{host}"),
             })
-        else:
-            cadvisor_port = None
-
-        if "shop-api" in profiles:
-            raw_services = entry.get("shop_services")
-            if not isinstance(raw_services, list) or not raw_services:
-                raise ValueError(f"hosts[{idx}].shop_services must be a non-empty list when profile shop-api is enabled")
-            used_shop_ports: set[str] = set()
-            for s_idx, svc_entry in enumerate(raw_services):
-                where = f"hosts[{idx}].shop_services[{s_idx}]"
-                if not isinstance(svc_entry, dict):
-                    raise ValueError(f"{where} must be a mapping")
-                svc_name = label(str(svc_entry.get("service", "")), f"{where}.service")
-                role_name = label(str(svc_entry.get("role", "")), f"{where}.role")
-                s_port = validate_port(svc_entry.get("port", ""), f"{where}.port")
-                if s_port in used_http_ports or s_port == cadvisor_port or s_port in used_shop_ports:
-                    raise ValueError(f"{where}.port {s_port} collides with another port on {host}")
-                used_shop_ports.add(s_port)
-                tid = str(svc_entry.get("target_id", f"shop-api-{host}-{svc_name}"))
-                shop_apps.append({
-                    "targets": [f"{authority}:{s_port}"],
-                    "labels": register("shop-api", tid, {"service": svc_name, "role": role_name}),
-                })
 
         if "vpn-tcp" in profiles:
             vpn_port = validate_port(entry.get("vpn_tcp_port", "9100"), f"hosts[{idx}].vpn_tcp_port")
@@ -407,7 +384,6 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         ("http", probes),
         ("vpn-tunnel", vpn_tunnels),
         ("cadvisor", containers),
-        ("shop-api", shop_apps),
         ("postgres", pgs),
         ("icmp", icmps),
         ("gpu", gpus),
@@ -419,8 +395,6 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         "icmp.json": icmps,
         "expected.rules.yml": inventory_rules(job_map, expected_containers, expected_gpus),
     }
-    if shop_apps:
-        result["shop-api.json"] = shop_apps
     if vpn_tunnels:
         result["vpn-tunnel.json"] = vpn_tunnels
     if pgs:

@@ -56,8 +56,8 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 | :--- | :--- | :--- |
 | **1. Lỗi cứng & Ngưỡng tĩnh** | Sự cố tức thời / bão hòa tài nguyên | `ServiceHttpDown` (`critical`), `HostDown`, `HostHighCpu`, `HostHighMemory`, `FilesystemAlmostFull`, `FilesystemInodesAlmostFull` |
 | **2. Mất dữ liệu & Self-Health** | Ngăn lỗi chết trong im lặng | `ExporterDown`, `ProbeScrapeFailed`, `TargetMissing` *(khớp theo `job, host, target_id`)*, `PrometheusConfigReloadFailed`, `PrometheusRuleEvaluationFailures`, `AlertmanagerNotificationFailed`, `PrometheusTSDBNearCap` |
-| **3. Triệu chứng dịch vụ (M2b)** | Chất lượng trải nghiệm người dùng | `ServiceSloFastBurn` & `ServiceSloSlowBurn` (đa cửa sổ + low-traffic guard), `ContainerDown`, `ContainerHighMemory` |
-| **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly`, `HttpTrafficAnomaly`, `HttpLatencyAnomaly` (z-score 5m so với nền 6h) |
+| **3. Container** | Container chết hoặc ăn quá RAM | `ContainerDown`, `ContainerHighMemory` |
+| **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly` (z-score 5m so với nền 6h) |
 | **5. Cloud & công tắc người chết (CLN-03)** | Đứt hầm VPN làm node Cloud thành `UNKNOWN`; báo khi chính `VM1` im lặng | `VpnTunnelDown` + `Watchdog` → `src/agents/deadman.py` trên EC2 |
 
 ---
@@ -73,7 +73,7 @@ Moni-Prototype/
 │   └── inventories/             # deploy/inventories/inventory.example.yml
 ├── src/                         # Toàn bộ mã nguồn Python, tách biệt theo từng thành phần
 │   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
-│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, traffic_gen.py, gpu_sim.py (giả lập dcgm-exporter) & tests/
+│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, gpu_sim.py (giả lập dcgm-exporter) & tests/
 │   └── tools/                   # Công cụ CLI: render_targets.py, extract_baseline.py, eval_benchmark.py
 ├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark, hygiene)
 ├── docs/                        # Runbook cảnh báo (alerts.md), kế hoạch benchmark (benchmark.md), ảnh (assets/)
@@ -134,11 +134,11 @@ Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành ph�
 <summary><strong>Sự cố dịch vụ HTTP — <code>ServiceHttpDown</code> (Critical · for: 1m)</strong></summary>
 
 ```bash
-# Gây lỗi trên EC2
-docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml stop payment-mock
+# Gây lỗi trên EC2 (Caddy phục vụ /healthz)
+sudo systemctl stop caddy
 
 # Khôi phục trên EC2
-docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start payment-mock
+sudo systemctl start caddy
 ```
 Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` mới trong PostgreSQL và tự chuyển `resolved` kèm thời lượng khi bật lại.
 

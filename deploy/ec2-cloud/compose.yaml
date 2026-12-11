@@ -1,16 +1,10 @@
 name: moni-cloud
 
-# Hybrid Shoe Shop compute stack on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM) — INF-02:
-# - catalog-api, order-api, payment-mock: 3 roles from single multi-arch image v2.0.0 (mem_limit: 96m each)
-# - catalog-api & order-api connect over Tailscale to PostgreSQL 16 on VM2 (${WORKLOAD_TS_IP}:5432)
-#   as the single least-privilege role shop_app, reading its password from the mounted read-only
-#   secret file ./secrets/shop_db_password (never embedded in DATABASE_URL).
-# - payment-mock is stateless (zero DB / zero VPN dependency).
-# - node-exporter listens ONLY on ${CLOUD_TAILSCALE_IP}:9100 (Tailscale node scrape & TCP vpn-tunnel probe);
-#   it is never published through Caddy. "EC2 alive while the VPN is cut" is shown by the public
-#   HTTPS probe /payment/readyz.
-# Estimated RSS: 3 × ~45 MiB + node-exporter ~20 MiB + Caddy ~35 MiB + deadman ~15 MiB + Alloy ~50 MiB (LOG-02)
-# + OS ~180 MiB ≈ 435-500 MiB (< 600 MiB).
+# Cloud host on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM):
+# - node-exporter listens ONLY on ${CLOUD_TAILSCALE_IP}:9100 (Tailscale node scrape and TCP
+#   vpn-tunnel probe); it is never published through Caddy.
+# - Alloy ships container logs and deadman/caddy journald to Loki on VM1 (LOG-02).
+# Caddy and deadman run under systemd (see Caddyfile, deadman.md).
 
 # F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
 # container; Loki keeps 14 days, so local json-file logs only need to be short.
@@ -34,101 +28,6 @@ services:
       - --web.listen-address=${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9100
     volumes:
       - /:/host:ro,rslave
-
-  catalog-api:
-    image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
-    restart: unless-stopped
-    mem_limit: 96m
-    logging: *default-logging
-    cpus: "0.4"
-    environment:
-      SERVICE_ROLE: "catalog"
-      STORAGE_BACKEND: "postgres"
-      DATABASE_URL: "postgresql://shop_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
-      POSTGRES_PASSWORD_FILE: "/run/secrets/shop_db_password"
-      DB_POOL_MIN: "1"
-      DB_POOL_MAX: "4"
-      APP_PORT: "9898"
-      METRICS_PORT: "9797"
-      ADMIN_PORT: "9999"
-      FAULT_ENABLED: "${CLOUD_FAULT_ENABLED:-0}"
-      FAULT_TOKEN: "${CLOUD_FAULT_TOKEN:-}"
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    volumes:
-      - ./secrets/shop_db_password:/run/secrets/shop_db_password:ro
-    ports:
-      - "127.0.0.1:9891:9898"
-      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9791:9797"
-      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9991:9999"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
-
-  payment-mock:
-    image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
-    restart: unless-stopped
-    mem_limit: 96m
-    logging: *default-logging
-    cpus: "0.3"
-    environment:
-      SERVICE_ROLE: "payment"
-      APP_PORT: "9898"
-      METRICS_PORT: "9797"
-      ADMIN_PORT: "9999"
-      FAULT_ENABLED: "${CLOUD_FAULT_ENABLED:-0}"
-      FAULT_TOKEN: "${CLOUD_FAULT_TOKEN:-}"
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    ports:
-      - "127.0.0.1:9893:9898"
-      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9793:9797"
-      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9993:9999"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
-
-  order-api:
-    image: ghcr.io/huynhha17/shop-api:v2.0.0@sha256:c122dbc4ed9b58f927a300c8405852fbd1605779ed12ce988c26a3fe5af53656
-    restart: unless-stopped
-    mem_limit: 96m
-    logging: *default-logging
-    cpus: "0.4"
-    depends_on:
-      - catalog-api
-      - payment-mock
-    environment:
-      SERVICE_ROLE: "order"
-      STORAGE_BACKEND: "postgres"
-      DATABASE_URL: "postgresql://shop_app@${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432/${WORKLOAD_PG_DB:-shop_db}"
-      POSTGRES_PASSWORD_FILE: "/run/secrets/shop_db_password"
-      DB_POOL_MIN: "1"
-      DB_POOL_MAX: "4"
-      CATALOG_URL: "http://catalog-api:9898"
-      PAYMENT_URL: "http://payment-mock:9898"
-      UPSTREAM_TIMEOUT_S: "2.0"
-      APP_PORT: "9898"
-      METRICS_PORT: "9797"
-      ADMIN_PORT: "9999"
-      FAULT_ENABLED: "${CLOUD_FAULT_ENABLED:-0}"
-      FAULT_TOKEN: "${CLOUD_FAULT_TOKEN:-}"
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    volumes:
-      - ./secrets/shop_db_password:/run/secrets/shop_db_password:ro
-    ports:
-      - "127.0.0.1:9892:9898"
-      - "${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9792:9797"
-      - "${CLOUD_ADMIN_BIND_IP:-127.0.0.1}:9992:9999"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9898/livez', timeout=3).read()"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
 
   # LOG-02: ships container logs (and deadman/caddy journald on EC2) to Loki on VM1.
   # Reads docker.sock (root-equivalent on this host): accepted for the lab, like cAdvisor.

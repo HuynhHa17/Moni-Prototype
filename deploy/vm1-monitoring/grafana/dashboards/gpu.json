@@ -1,6 +1,6 @@
 {
   "uid": "moni-gpu",
-  "title": "07 · GPU (giả lập dcgm)",
+  "title": "06 · GPU (giả lập dcgm)",
   "description": "GPU của máy chủ On-Prem. Lab dùng gpu-sim (tên metric chuẩn NVIDIA dcgm-exporter); máy GPU thật thay bằng nvidia/dcgm-exporter, dashboard giữ nguyên.",
   "tags": [
     "moni",
@@ -37,35 +37,28 @@
       "includeVars": false
     },
     {
-      "title": "04 · Dịch vụ & SLO",
-      "type": "link",
-      "url": "/d/moni-service/?${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "05 · Máy chủ",
+      "title": "04 · Máy chủ",
       "type": "link",
       "url": "/d/moni-host/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "06 · Container",
+      "title": "05 · Container",
       "type": "link",
       "url": "/d/moni-container/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "07 · GPU",
+      "title": "06 · GPU",
       "type": "link",
       "url": "/d/moni-gpu/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "08 · Log",
+      "title": "07 · Log",
       "type": "link",
       "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,

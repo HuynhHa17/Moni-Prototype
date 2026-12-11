@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 PROMETHEUS = "prometheus"
-OOB = "oob"          # SNMP / Redfish
+OOB = "oob"          # out-of-band telemetry (UPS, PDU, BMC)
 
 DEFAULT_LAGS = {PROMETHEUS: 30.0, OOB: 90.0}
 MAX_TIMEOUT = 600.0

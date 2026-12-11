@@ -10,9 +10,8 @@ defaults:
   team: infra
 
 hosts:
-  # On-Prem Data Tier VM2: PostgreSQL 16 (published strictly on Tailscale IP :5432),
-  # node-exporter, cAdvisor, postgres-exporter (INF-01) and gpu-sim, one simulated GPU
-  # exposing dcgm-exporter metric names on :9400 (Part B).
+  # On-prem server VM2: node-exporter, cAdvisor, PostgreSQL 16 with postgres-exporter
+  # (INF-01) and gpu-sim, one simulated GPU exposing dcgm-exporter metric names on :9400 (Part B).
   - host: workload-vm2
     address: CHANGE_ME
     site: onprem-lab
@@ -37,85 +36,27 @@ hosts:
       - project: moni-workload
         service: gpu-sim
 
-  # Hybrid Shoe Shop Cloud Compute on AWS EC2 t4g.micro (INF-02, INF-03):
-  # - Scraped over Tailscale (`path: tailscale`) for node, icmp, TCP vpn-tunnel, and 3 shop-api roles.
-  # - Simultaneously observed over public Internet (`path: public`) via Caddy HTTPS /healthz
-  #   (cloud-ingress) and /{role}/readyz (public-<role>)
-  #   so Engine distinguishes VPN cut from real Cloud or DB failure.
+  # Cloud host on AWS EC2 t4g.micro (INF-02, INF-03):
+  # - Scraped over Tailscale (`path: tailscale`) for node, icmp and TCP vpn-tunnel.
+  # - Observed over the public Internet (`path: public`) via Caddy HTTPS /healthz
+  #   (cloud-ingress), so Engine tells a VPN cut from a real cloud failure.
   - host: cloud-workload
     address: 100.64.0.10
     site: cloud-ap
     rack: cloud
     team: app
     path: tailscale
-    profiles: [node, http, shop-api, icmp, vpn-tcp]
+    profiles: [node, http, icmp, vpn-tcp]
     node_port: 9100
     vpn_tcp_port: 9100
     vpn_node: vpn-tunnel
-    shop_services:
-      - service: catalog-api
-        role: catalog
-        port: 9791
-      - service: order-api
-        role: order
-        port: 9792
-      - service: payment-mock
-        role: payment
-        port: 9793
     http_probes:
-      # L10: each role over Tailscale (its metrics port, the one Prometheus scrapes) keeps
-      # service=<role>, so a stopped container is DOWN on the role itself and not only
-      # UNKNOWN (ExporterDown). path=tailscale comes from the host.
-      - service: catalog-api
-        url: http://100.64.0.10:9791/metrics
-        module: http_metrics
-        target_id: http-cloud-catalog-tailscale
-      - service: order-api
-        url: http://100.64.0.10:9792/metrics
-        module: http_metrics
-        target_id: http-cloud-order-tailscale
-      - service: payment-mock
-        url: http://100.64.0.10:9793/metrics
-        module: http_metrics
-        target_id: http-cloud-payment-tailscale
       # L10: Caddy itself (/healthz never reaches a service) -> DAG node cloud-ingress.
       - service: cloud-ingress
         url: https://cloud.example.com/healthz
         module: http_ingress
         path_label: public
         target_id: http-cloud-ingress-healthz
-      # Public role probes go through Caddy, so they belong to public-<role>, which depends
-      # on both cloud-ingress and the role. Over Tailscale the role keeps its own name.
-      - service: public-catalog
-        url: https://cloud.example.com/catalog/readyz
-        module: http_app
-        path_label: public
-        target_id: http-cloud-catalog-readyz
-      - service: public-catalog
-        url: https://cloud.example.com/catalog/livez
-        module: http_live
-        path_label: public
-        target_id: http-cloud-catalog-livez
-      - service: public-order
-        url: https://cloud.example.com/order/readyz
-        module: http_app
-        path_label: public
-        target_id: http-cloud-order-readyz
-      - service: public-order
-        url: https://cloud.example.com/order/livez
-        module: http_live
-        path_label: public
-        target_id: http-cloud-order-livez
-      - service: public-payment
-        url: https://cloud.example.com/payment/readyz
-        module: http_app
-        path_label: public
-        target_id: http-cloud-payment-readyz
-      - service: public-payment
-        url: https://cloud.example.com/payment/livez
-        module: http_live
-        path_label: public
-        target_id: http-cloud-payment-livez
 
 
 # Dependency topology for the Correlation Engine (compiled to .runtime/dag.json):
@@ -151,34 +92,9 @@ topology:
       depends_on: [workload-vm2]
       aliases: [gpu-sim]
 
-    # Hybrid Cloud Shoe Shop services on EC2 (INF-03):
-    # - payment-mock has no DB/VPN dependency; only its metrics scrape crosses vpn-tunnel.
-    # - catalog-api & order-api operationally depend on cloud-workload, vpn-tunnel, and workload-db.
-    # - order-api also calls catalog-api (/api/stock/reserve) and payment-mock (/api/pay).
-    - id: payment-mock
-      kind: service
-      depends_on: [cloud-workload]
-      observed_via: [vpn-tunnel]
-    - id: catalog-api
-      kind: service
-      depends_on: [cloud-workload, vpn-tunnel, workload-db]
-    - id: order-api
-      kind: service
-      depends_on: [cloud-workload, vpn-tunnel, workload-db, catalog-api, payment-mock]
-
-    # L10: the public path. Caddy (systemd on EC2) is the ingress; each public endpoint
-    # needs both Caddy and its role, so Caddy down roots at cloud-ingress (1 card) while
-    # a role down roots at the role with public-<role> IMPACTED.
+    # L10: the public path. Caddy (systemd on EC2) is the ingress; /healthz down roots at
+    # cloud-ingress, a dead EC2 roots at cloud-workload.
     - id: cloud-ingress
       kind: service
       depends_on: [cloud-workload]
       aliases: [caddy]
-    - id: public-catalog
-      kind: endpoint
-      depends_on: [cloud-ingress, catalog-api]
-    - id: public-order
-      kind: endpoint
-      depends_on: [cloud-ingress, order-api]
-    - id: public-payment
-      kind: endpoint
-      depends_on: [cloud-ingress, payment-mock]

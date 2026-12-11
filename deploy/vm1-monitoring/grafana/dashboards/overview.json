@@ -37,35 +37,28 @@
       "includeVars": false
     },
     {
-      "title": "04 · Dịch vụ & SLO",
-      "type": "link",
-      "url": "/d/moni-service/?${__url_time_range}",
-      "keepTime": true,
-      "includeVars": false
-    },
-    {
-      "title": "05 · Máy chủ",
+      "title": "04 · Máy chủ",
       "type": "link",
       "url": "/d/moni-host/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "06 · Container",
+      "title": "05 · Container",
       "type": "link",
       "url": "/d/moni-container/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "07 · GPU",
+      "title": "06 · GPU",
       "type": "link",
       "url": "/d/moni-gpu/?${__url_time_range}",
       "keepTime": true,
       "includeVars": false
     },
     {
-      "title": "08 · Log",
+      "title": "07 · Log",
       "type": "link",
       "url": "/d/moni-logs/?${__url_time_range}",
       "keepTime": true,
@@ -447,7 +440,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Bấm vào tên host để mở Host / Container / Service; bấm vào cột HTTP hoặc Lỗi 5xx để mở trang Service.",
+      "description": "Bấm vào tên host để mở Host / Container; bấm vào cột HTTP để mở trang Cloud & Hybrid.",
       "gridPos": {
         "x": 0,
         "y": 4,
@@ -475,10 +468,6 @@
                   {
                     "title": "Xem Máy chủ",
                     "url": "/d/moni-host/?var-host=${__value.raw}&${__url_time_range}"
-                  },
-                  {
-                    "title": "Xem Dịch vụ",
-                    "url": "/d/moni-service/?var-host=${__value.raw}&${__url_time_range}"
                   },
                   {
                     "title": "Xem Cloud & Hybrid",
@@ -575,12 +564,7 @@
               },
               {
                 "id": "links",
-                "value": [
-                  {
-                    "title": "Xem Dịch vụ",
-                    "url": "/d/moni-service/?var-host=${__data.fields.Host}&${__url_time_range}"
-                  }
-                ]
+                "value": []
               },
               {
                 "id": "thresholds",
@@ -593,39 +577,6 @@
                     }
                   ]
                 }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Lỗi 5xx"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "percent"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              },
-              {
-                "id": "custom.width",
-                "value": 90
-              },
-              {
-                "id": "noValue",
-                "value": "—"
-              },
-              {
-                "id": "links",
-                "value": [
-                  {
-                    "title": "Xem Dịch vụ",
-                    "url": "/d/moni-service/?var-host=${__data.fields.Host}&${__url_time_range}"
-                  }
-                ]
               }
             ]
           }
@@ -652,8 +603,7 @@
               "Value #B": "CPU",
               "Value #C": "RAM",
               "Value #D": "Disk",
-              "Value #E": "HTTP",
-              "Value #F": "Lỗi 5xx"
+              "Value #E": "HTTP"
             }
           }
         }
@@ -690,13 +640,6 @@
         {
           "refId": "E",
           "expr": "min by(host) (probe_success{job=\"http\"} and on(job, instance, host) (up{job=\"http\"} == 1)) or ((max by(host) (moni:target_expected{job=\"http\"}) * 0 - 1)) or (max by(host) (0 * (moni:target_expected or up)) - 2)",
-          "format": "table",
-          "instant": true,
-          "range": false
-        },
-        {
-          "refId": "F",
-          "expr": "100 * max by(host) (slo:http_error_ratio:rate5m and on(job, instance, host) (up{job=\"shop-api\"} == 1))",
           "format": "table",
           "instant": true,
           "range": false
@@ -782,10 +725,6 @@
                   {
                     "title": "Xem Container",
                     "url": "/d/moni-container/?var-host=${__value.raw}&${__url_time_range}"
-                  },
-                  {
-                    "title": "Xem Service",
-                    "url": "/d/moni-service/?var-host=${__value.raw}&${__url_time_range}"
                   }
                 ]
               }
@@ -849,7 +788,7 @@
     {
       "id": 102,
       "type": "row",
-      "title": "Hàng Hybrid: Hầm VPN Tailscale · PostgreSQL On-Prem (VM2) · 3 Dịch vụ Cloud (EC2)",
+      "title": "Hàng Hybrid: Hầm VPN Tailscale · PostgreSQL On-Prem (VM2)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -941,7 +880,7 @@
     {
       "id": 22,
       "title": "DB On-Prem (workload-db)",
-      "description": "PostgreSQL 16 trên VM2 phục vụ catalog-api & order-api qua Tailscale.",
+      "description": "PostgreSQL 16 trên VM2 (dịch vụ on-prem được giám sát, kịch bản db-down).",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -956,7 +895,7 @@
       "links": [
         {
           "title": "DB On-Prem (workload-db)",
-          "url": "/d/moni-service/?var-host=workload-vm2&${__url_time_range}"
+          "url": "/d/moni-container/?var-host=workload-vm2&${__url_time_range}"
         }
       ],
       "fieldConfig": {
@@ -1012,243 +951,6 @@
           "refId": "A",
           "expr": "min(pg_up{job=\"postgres\"} and on(job, instance) (up{job=\"postgres\"} == 1)) or on() vector(-1)",
           "legendFormat": "DB On-Prem (workload-db)",
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
-      "id": 23,
-      "title": "catalog-api (Cloud)",
-      "description": "Probe HTTPS công khai /catalog/readyz (kiểm cả kết nối DB qua VPN).",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 9,
-        "y": 14,
-        "w": 5,
-        "h": 4
-      },
-      "links": [
-        {
-          "title": "catalog-api (Cloud)",
-          "url": "/d/moni-service/?var-host=cloud-workload&var-role=catalog&${__url_time_range}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "noValue": "CHƯA XÁC ĐỊNH",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "CHƯA XÁC ĐỊNH",
-                  "color": "gray"
-                },
-                "0": {
-                  "text": "SỰ CỐ",
-                  "color": "red"
-                },
-                "1": {
-                  "text": "SẴN SÀNG",
-                  "color": "green"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "null+nan",
-                "result": {
-                  "text": "CHƯA XÁC ĐỊNH",
-                  "color": "gray"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "min(probe_success{job=\"http\",service=\"catalog-api\",path=\"public\",module=\"http_app\"} and on(job, instance) (up{job=\"http\",service=\"catalog-api\",path=\"public\"} == 1)) or on() vector(-1)",
-          "legendFormat": "catalog-api (Cloud)",
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
-      "id": 24,
-      "title": "order-api (Cloud)",
-      "description": "Probe HTTPS công khai /order/readyz (gọi chuỗi catalog + payment + DB).",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 14,
-        "y": 14,
-        "w": 5,
-        "h": 4
-      },
-      "links": [
-        {
-          "title": "order-api (Cloud)",
-          "url": "/d/moni-service/?var-host=cloud-workload&var-role=order&${__url_time_range}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "noValue": "CHƯA XÁC ĐỊNH",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "CHƯA XÁC ĐỊNH",
-                  "color": "gray"
-                },
-                "0": {
-                  "text": "SỰ CỐ",
-                  "color": "red"
-                },
-                "1": {
-                  "text": "SẴN SÀNG",
-                  "color": "green"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "null+nan",
-                "result": {
-                  "text": "CHƯA XÁC ĐỊNH",
-                  "color": "gray"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "min(probe_success{job=\"http\",service=\"order-api\",path=\"public\",module=\"http_app\"} and on(job, instance) (up{job=\"http\",service=\"order-api\",path=\"public\"} == 1)) or on() vector(-1)",
-          "legendFormat": "order-api (Cloud)",
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
-      "id": 25,
-      "title": "payment-mock (Cloud)",
-      "description": "Probe HTTPS công khai /payment/readyz (độc lập DB & độc lập VPN).",
-      "type": "stat",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 19,
-        "y": 14,
-        "w": 5,
-        "h": 4
-      },
-      "links": [
-        {
-          "title": "payment-mock (Cloud)",
-          "url": "/d/moni-service/?var-host=cloud-workload&var-role=payment&${__url_time_range}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "noValue": "CHƯA XÁC ĐỊNH",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "-1": {
-                  "text": "CHƯA XÁC ĐỊNH",
-                  "color": "gray"
-                },
-                "0": {
-                  "text": "SỰ CỐ",
-                  "color": "red"
-                },
-                "1": {
-                  "text": "SẴN SÀNG",
-                  "color": "green"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "null+nan",
-                "result": {
-                  "text": "CHƯA XÁC ĐỊNH",
-                  "color": "gray"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "background",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "min(probe_success{job=\"http\",service=\"payment-mock\",path=\"public\",module=\"http_app\"} and on(job, instance) (up{job=\"http\",service=\"payment-mock\",path=\"public\"} == 1)) or on() vector(-1)",
-          "legendFormat": "payment-mock (Cloud)",
           "instant": true,
           "range": false
         }

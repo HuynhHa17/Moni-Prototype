@@ -69,14 +69,14 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertNotIn("${POSTGRES_USER}", gf_ds)
 
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
-        self.assertIn("${WORKLOAD_TS_IP:?WORKLOAD_TS_IP", vm2_compose)
         self.assertIn("postgresql://exporter:${WORKLOAD_PG_EXPORTER_PASSWORD", vm2_compose)
         self.assertTrue((ROOT / "deploy/vm1-monitoring/postgres/init/01-roles.sql").is_file())
         self.assertTrue((ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql").is_file())
 
-        ec2_compose = (ROOT / "deploy/ec2-cloud/compose.yaml").read_text(encoding="utf-8")
-        self.assertEqual(ec2_compose.count("postgresql://shop_app@${WORKLOAD_TS_IP"), 2)
-        self.assertEqual(ec2_compose.count('POSTGRES_PASSWORD_FILE: "/run/secrets/shop_db_password"'), 2)
+        # The monitored PostgreSQL on VM2 is only used by postgres-exporter: no app role.
+        roles = (ROOT / "deploy/vm2-workload/postgres/init/01-roles.sql").read_text(encoding="utf-8")
+        self.assertIn("GRANT pg_monitor TO exporter;", roles)
+        self.assertEqual(re.findall(r"CREATE ROLE (\w+)", roles), ["exporter"])
 
     def test_sec03_compose_secrets_fail_closed_without_change_me_fallbacks(self):
         for cf in sorted((ROOT / "deploy").rglob("compose.yaml")):
@@ -91,9 +91,7 @@ class SecurityHardeningTests(unittest.TestCase):
 
         vm2_compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
         for var in (
-            "WORKLOAD_TS_IP",
             "WORKLOAD_PG_PASSWORD",
-            "WORKLOAD_PG_SHOP_PASSWORD",
             "WORKLOAD_PG_EXPORTER_PASSWORD",
         ):
             self.assertIn(f"${{{var}:?", vm2_compose)
@@ -150,29 +148,8 @@ class SecurityHardeningTests(unittest.TestCase):
 
     def test_sec08_fault_token_uses_0600_header_file_not_cli_bearer_flag(self):
         demo_sh = (ROOT / "demo.sh").read_text(encoding="utf-8")
-        self.assertNotIn("Authorization: Bearer ${FAULT_TOKEN}", demo_sh)
+        self.assertNotIn("Authorization: Bearer ${GPU_FAULT_TOKEN}\"", demo_sh)
         self.assertIn('-H @"$hdr_file"', demo_sh)
-
-        spec = importlib.util.spec_from_file_location("eval_benchmark_sec08", ROOT / "src/tools/eval_benchmark.py")
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod
-        spec.loader.exec_module(mod)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tf = Path(tmp) / "fault.tok"
-            tf.write_text("tok-from-file\n", encoding="utf-8")
-            args = types.SimpleNamespace(fault_token_file=tf, fault_token="")
-            resolved, is_tmp = mod._resolve_fault_token_file(args)
-            self.assertEqual(Path(resolved), tf.resolve())
-            self.assertFalse(is_tmp)
-
-            args_legacy = types.SimpleNamespace(fault_token_file=None, fault_token="legacy-tok")
-            tmp_tok, is_tmp2 = mod._resolve_fault_token_file(args_legacy)
-            try:
-                self.assertTrue(is_tmp2)
-                self.assertEqual(Path(tmp_tok).read_text(encoding="utf-8").strip(), "legacy-tok")
-            finally:
-                Path(tmp_tok).unlink(missing_ok=True)
 
     def test_sec09_supply_chain_digests_and_ci_hardening(self):
         ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -199,8 +176,8 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertNotIn("entrypoint-wrap", compose)
         self.assertNotIn("hba_file", compose)
         self.assertFalse((ROOT / "deploy/vm2-workload/postgres/entrypoint-wrap.sh").exists())
-        # Port stays on the VM2 Tailscale IP only, and auth stays scram-sha-256.
-        self.assertIn('"${WORKLOAD_TS_IP:?WORKLOAD_TS_IP chưa đặt trong .env}:5432:5432"', compose)
+        # CLEAN-1: no client outside the compose network, so no published port; auth stays scram-sha-256.
+        self.assertNotIn("5432:5432", compose)
         self.assertIn('POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"', compose)
 
 
@@ -217,9 +194,7 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertNotIn("WORKLOAD_PG_BACKUP_PASSWORD", (ROOT / ".env.example").read_text(encoding="utf-8"))
         self.assertFalse((ROOT / "deploy/vm2-workload/backup").exists())
 
-    def test_fix_inv_bootstrap_rejects_old_architecture_inventory(self):
-        s = (ROOT / "bootstrap.sh").read_text(encoding="utf-8")
-        self.assertIn("grep -Eq \"items" "-api|ng" "inx\" \"$INVENTORY_FILE\"", s)
+
 
 
 if __name__ == "__main__":

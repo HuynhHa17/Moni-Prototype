@@ -1,11 +1,11 @@
-# Miền Cloud — Hybrid Shoe Shop Compute & Deadman (`AWS EC2 t4g.micro arm64`)
+# Miền Cloud — Điểm giám sát & Deadman (`AWS EC2 t4g.micro arm64`)
 
-Miền Cloud trên `AWS EC2 t4g.micro` (chip Graviton2 `arm64`, 1 GiB RAM) vận hành **3 microservice của Shop giày** (`catalog-api`, `order-api`, `payment-mock`) từ cùng một image multi-arch `ghcr.io/huynhha17/shop-api:v2.0.0` đứng sau `Caddy` HTTPS công cộng, kết nối qua đường hầm Tailscale về PostgreSQL 16 trên `VM2` On-Prem, đồng thời chạy `deadman` canh ngược máy giám sát `VM1`:
+Miền Cloud trên `AWS EC2 t4g.micro` (chip Graviton2 `arm64`, 1 GiB RAM) là một node được giám sát qua hầm Tailscale và là trạm canh ngược máy giám sát `VM1`:
 
-- `catalog-api` (`:9891`) & `order-api` (`:9892`): đọc mật khẩu DB từ secret file mount `:ro`, kết nối về `${WORKLOAD_TS_IP}:5432` bằng một role ứng dụng chung `shop_app` (không superuser, `CONNECTION LIMIT 8`, `statement_timeout = '5s'`). `order-api` gọi chuỗi `catalog-api` (`POST /api/stock/reserve`) và `payment-mock` (`POST /api/pay`).
-- `payment-mock` (`:9893`): giả lập cổng thanh toán bên thứ ba hoàn toàn không cần DB và không phụ thuộc VPN.
-- `Caddy` chỉ reverse-proxy các tuyến API công khai (`/api/products*`, `/api/orders*`), các probe `/{role}/readyz` & `/{role}/livez` cho Blackbox, và `POST /ping` (`max_size 16KB`, `127.0.0.1:9097` của `deadman`). `node-exporter` chỉ nghe trên `${CLOUD_TAILSCALE_IP}:9100`, không qua Caddy; khi VPN đứt, việc EC2 vẫn sống được chứng minh bằng probe công khai `/payment/readyz`.
-- Cổng metric ứng dụng (`:9791–9793`, chỉ bind `${CLOUD_TAILSCALE_IP}`) và cổng tiêm lỗi thử nghiệm (`:9991–9993`, chỉ bind `127.0.0.1`, mặc định tắt) không bao giờ mở ra Internet.
+- `Caddy` (systemd) phục vụ HTTPS công cộng: `/healthz` trả `ok` cho probe Blackbox `cloud-ingress`, `POST /ping` (`max_size 16KB`) chuyển tới `deadman` ở `127.0.0.1:9097`, mọi đường dẫn khác trả `Moni cloud endpoint`.
+- `node-exporter` chỉ nghe trên `${CLOUD_TAILSCALE_IP}:9100`, không qua Caddy. Khi VPN đứt, việc EC2 vẫn sống được chứng minh bằng probe công khai `/healthz`.
+- `alloy` đẩy log journald và Docker về Loki trên `VM1` qua Tailscale.
+- `deadman` (`src/agents/deadman.py`, systemd) báo khi `VM1` im lặng.
 
 ## Dự toán RAM trên `t4g.micro` (`arm64` Graviton2, 1 GiB = ~920–960 MiB)
 
@@ -14,11 +14,9 @@ Miền Cloud trên `AWS EC2 t4g.micro` (chip Graviton2 `arm64`, 1 GiB RAM) vận
 | Ubuntu 24.04 `arm64` + `systemd` + `tailscaled` | ~180 MiB | — |
 | `Caddy` (HTTPS tự động, `arm64`) | ~35 MiB | — |
 | `src/agents/deadman.py` (`systemd` native `arm64`, `MemoryMax=64M`) | ~15 MiB | 64 MiB |
-| `node-exporter` (`arm64`, bind `127.0.0.1` + `${CLOUD_TAILSCALE_IP}`) | ~20 MiB | 64 MiB |
-| `catalog-api` (`SERVICE_ROLE=catalog`, pool max 4) | ~42 MiB | 96 MiB |
-| `order-api` (`SERVICE_ROLE=order`, pool max 4) | ~42 MiB | 96 MiB |
-| `payment-mock` (`SERVICE_ROLE=payment`, stateless) | ~32 MiB | 96 MiB |
-| **Tổng cộng** | **~366 MiB / 920 MiB (< 600 MiB, 0 swap)** | — |
+| `node-exporter` (`arm64`, bind `${CLOUD_TAILSCALE_IP}`) | ~20 MiB | 64 MiB |
+| `alloy` (log về Loki) | ~100 MiB | 192 MiB |
+| **Tổng cộng** | **~350 MiB / 920 MiB (0 swap)** | — |
 
 ## 4 Rào chắn chi phí & bảo mật bắt buộc trên AWS EC2
 
@@ -46,6 +44,6 @@ Miền Cloud trên `AWS EC2 t4g.micro` (chip Graviton2 `arm64`, 1 GiB RAM) vận
 
 ## Triển khai trên EC2
 
-1. Điền `CLOUD_TAILSCALE_IP`, `WORKLOAD_TS_IP`, `WORKLOAD_PG_SHOP_PASSWORD` (giống VM2) trong `.env` và chạy `./bootstrap.sh --role ec2` (script tự tạo file secret `0600` `deploy/ec2-cloud/secrets/shop_db_password` và dừng `prometheus-node-exporter.service` của host nếu có để tránh trùng cổng `:9100`).
+1. Điền `CLOUD_TAILSCALE_IP` và `MONITORING_TS_IP` trong `.env` và chạy `./bootstrap.sh --role ec2` (script dừng `prometheus-node-exporter.service` của host nếu có để tránh trùng cổng `:9100`). Nếu nâng cấp từ bản cũ còn container của workload thì chạy thêm `docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml up -d --remove-orphans`.
 2. Cấu hình `/etc/caddy/Caddyfile` theo mẫu [Caddyfile](Caddyfile) (đổi `cloud.example.com` thành domain thật), rồi `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`.
 3. Cài đặt dịch vụ `deadman` (`src/agents/deadman.py`, [deadman.service](deadman.service), [deadman.env.example](deadman.env.example)) theo hướng dẫn tại [deadman.md](deadman.md).

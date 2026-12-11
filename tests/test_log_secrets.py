@@ -1,6 +1,6 @@
 """LOG-06: container and journald logs now leave the host (Loki on VM1).
 
-No print()/logging call in the Engine, the agents (deadman, traffic-gen) or the
+No print()/logging call in the Engine, the agents (deadman, gpu-sim) or the
 tools may interpolate a token, password, Authorization header or a secret URL
 (Telegram bot URL, healthchecks ping URL). File paths (``*_FILE``) are fine.
 """

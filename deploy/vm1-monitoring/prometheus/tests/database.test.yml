@@ -22,8 +22,8 @@ tests:
               host: workload-vm2
               environment: lab
             exp_annotations:
-              summary: "Cơ sở dữ liệu PostgreSQL của ứng dụng trên workload-vm2 không sẵn sàng"
-              description: "pg_up = 0 liên tục ít nhất 1 phút. Ứng dụng không thể đọc/ghi dữ liệu trên node này (/readyz trả 503 trong khi /livez vẫn 200)."
+              summary: "Cơ sở dữ liệu PostgreSQL trên workload-vm2 không sẵn sàng"
+              description: "pg_up = 0 liên tục ít nhất 1 phút: postgres-exporter không kết nối được PostgreSQL trên node này, mọi client của cơ sở dữ liệu không đọc/ghi được."
               action: "Kiểm tra container postgres và postgres-exporter trên workload-vm2 cùng dung lượng đĩa dữ liệu."
-              dashboard: "/d/moni-service/?var-host=workload-vm2"
+              dashboard: "/d/moni-container/?var-host=workload-vm2"
               runbook: "docs/alerts.md#workloaddatabasedown"
