@@ -218,7 +218,7 @@ class RetroactiveRootTests(unittest.TestCase):
         rig = Rig(self)
         rig.send(alert("HostDown", "fp-srv", at(30), host="dc01-srv01"))
         first = rig.incidents()[0]
-        rig.clock.advance(200)  # past T_max = 2 x 90 s of the SNMP/Redfish branch
+        rig.clock.advance(200)  # past T_max = 2 x 90 s of the out-of-band branch
         rig.engine.tick()
         locked = rig.incident(first["id"])
         self.assertIsNotNone(locked["root_locked_at"])
@@ -832,7 +832,7 @@ class BufferingToDownTests(unittest.TestCase):
         rig.clock.advance(60)
         rig.send(resolved(on_battery("ups-a", at(0)), at(60)))
         rig.clock.advance(20)
-        # Redfish is scraped on its own cycle: PduNoOutput may beat UpsOutputLost.
+        # The PDU is scraped on its own cycle: PduNoOutput may beat UpsOutputLost.
         rig.send(alert("PduNoOutput", "fp-pdu-a", at(80), severity="critical", host="pdu-a", moni_state="down"))
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["ups-a"])
@@ -1274,7 +1274,7 @@ class AnomalyTests(unittest.TestCase):
 
 
 def dc_vm2_topology():
-    """workload-vm2 powered by the DC branch (SNMP/Redfish) before DC-01 is deployed."""
+    """workload-vm2 powered by the DC branch (out-of-band) before DC-01 is deployed."""
     return dagmod.load_topology({"nodes": [
         {"id": "ups-a", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"]},

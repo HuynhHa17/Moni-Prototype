@@ -261,7 +261,7 @@ class Engine:
         self.recovery_hold = float(recovery_hold)
         self._residual_seen: set[int] = set()   # residual episodes already counted
         # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
-        # topology that nothing scrapes yet (oob without SNMP/Redfish targets)
+        # topology that nothing scrapes yet (oob without any out-of-band targets)
         # never reports, so a watermark waiting for it could only end
         # by timeout. It is left out of S(I) until it is deployed.
         # None (tests, library use) keeps every source of the spec.

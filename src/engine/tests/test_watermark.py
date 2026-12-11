@@ -19,7 +19,7 @@ T0 = parse_time("2026-12-10T09:00:00Z")
 
 
 def topology():
-    """DC branch (SNMP/Redfish) beside an unrelated cloud branch (Prometheus via the tunnel)."""
+    """DC branch (out-of-band) beside an unrelated cloud branch (Prometheus via the tunnel)."""
     return dagmod.load_topology({"nodes": [
         {"id": "ups-a", "kind": "ups"},
         {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"], "propagation_delay": 10},
@@ -74,8 +74,8 @@ class WatermarkTests(unittest.TestCase):
         self.assertEqual(branch_sources(self.dag, "cloud-workload"), {PROMETHEUS})
         self.assertEqual(max_propagation(self.dag, "ups-a"), 30)
 
-    def test_dc_incident_waits_for_the_snmp_lag(self):
-        """Section 3.2: a lab incident waits at most the 90 s SNMP lag."""
+    def test_dc_incident_waits_for_the_oob_lag(self):
+        """Section 3.2: a lab incident waits at most the 90 s out-of-band lag."""
         incident = IncidentClock.for_root(self.dag, "ups-a", T0, self.marks)
         self.assertEqual(incident.timeout, 180)  # 2 x max L over {prometheus 30, oob 90}
         for source in (PROMETHEUS, OOB):
@@ -83,7 +83,7 @@ class WatermarkTests(unittest.TestCase):
         self.marks.observe(OOB, T0)
 
         lock = incident.check(self.marks, T0 + 60)
-        self.assertFalse(lock.root_locked)  # SNMP mark = T0 + 60 - 90 < T0
+        self.assertFalse(lock.root_locked)  # oob mark = T0 + 60 - 90 < T0
         lock = incident.check(self.marks, T0 + 90)
         self.assertTrue(lock.root_locked)
         self.assertFalse(lock.impact_locked)  # needs t0 + D = T0 + 30
@@ -111,7 +111,7 @@ class WatermarkTests(unittest.TestCase):
     def test_unknown_source_is_never_assumed_caught_up(self):
         self.assertIsNone(self.marks.mark({OOB}, T0))
         with self.assertRaises(KeyError):
-            self.marks.observe("snmp", T0)
+            self.marks.observe("not-a-source", T0)
 
 
 class FormatTtlTests(unittest.TestCase):

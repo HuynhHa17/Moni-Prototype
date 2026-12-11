@@ -188,8 +188,8 @@ hosts:
         self.assertEqual(result["gpu.json"][0]["labels"]["target_id"], "gpu-workload-vm2")
         self.assertNotIn("192.0.2", json.dumps(result["expected.rules.yml"]))
 
-    def test_removed_profiles_are_rejected(self):
-        for profile in ("items" + "-api", "shop" + "-api", "snmp", "redfish", "node-public"):
+    def test_unknown_profile_is_rejected(self):
+        for profile in ("not-a-profile", "HTTP"):
             with self.subTest(profile=profile), self.assertRaises(ValueError):
                 render.build_targets_from_inventory({"hosts": [{"host": "h", "address": "192.0.2.21", "profiles": [profile]}]})
 
@@ -311,8 +311,6 @@ class TopologyRenderingTests(unittest.TestCase):
         dag, targets = self.compile("inventory.example.yml")
         ids = {node["id"] for node in dag["nodes"]}
         self.assertFalse(ids & {"mains", "ups-a", "pdu-a", "dc01-srv01", "sw-01", "rack-01-env"})
-        self.assertNotIn("snmp.json", targets)
-        self.assertNotIn("redfish.json", targets)
         self.assertIn("gpu.json", targets)
         nodes = nodes_by_id(dag)
         self.assertEqual(nodes["gpu-0"]["kind"], "service")
@@ -321,10 +319,8 @@ class TopologyRenderingTests(unittest.TestCase):
 
     def test_example_inventory_compiles_the_reference_topology(self):
         dag, targets = self.compile("inventory.example.yml")
-        self.assertIn("postgres.json", targets)
-        self.assertIn("vpn-tunnel.json", targets)
-        self.assertNotIn("shop" "-api.json", targets)
-        self.assertNotIn("ec2-node-" "public.json", targets)
+        self.assertEqual(targets, ["cadvisor.json", "expected.rules.yml", "gpu.json", "http.json",
+                                   "icmp.json", "node.json", "postgres.json", "vpn-tunnel.json"])
         nodes = nodes_by_id(dag)
         self.assertEqual(set(nodes), {"vpn-tunnel", "cloud-workload", "cloud-ingress", "workload-vm2",
                                       "workload-db", "node-exporter", "cadvisor", "gpu-0"})
