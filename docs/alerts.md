@@ -95,17 +95,21 @@ báo có thể mang `startsAt` mới hoặc biến mất hẳn mà không có ti
 - Engine ghép tin `firing`/`resolved` tới theo `fingerprint` vào episode đang mở
   (không phân biệt `startsAt`), chỉ tạo episode mới khi chưa có episode nào đang
   mở cùng `fingerprint`.
-- Sau khi khởi động, `Reconciler` đối chiếu với Alertmanager (`/api/v2/alerts`):
+- Sau khi khởi động và định kỳ mỗi `RECONCILE_INTERVAL` (khi còn episode đang
+  `firing`), `Reconciler` đối chiếu với Alertmanager (`/api/v2/alerts`):
   episode còn trong Alertmanager được giữ nguyên; episode không còn trong
   Alertmanager chờ `STALE_CLOSE_WAIT` rồi mới đóng (`status = resolved`,
-  `ends_at` = lúc đóng, ghi chú `"đóng do mất trạng thái sau khởi động lại"` và
-  sửa thẻ Telegram thành `RESOLVED` kèm ghi chú đó). Nếu cảnh báo còn `pending`
-  rồi firing lại trong khoảng chờ thì giữ nguyên một episode, không đóng nhầm.
+  `ends_at` = lúc đóng, ghi chú `"đóng do mất trạng thái sau khởi động lại"` lưu
+  tại `episodes.annotations_json["close_note"]` và sửa thẻ Telegram thành
+  `RESOLVED` kèm ghi chú đó). Nếu cảnh báo còn `pending` rồi firing lại trong
+  khoảng chờ thì giữ nguyên một episode, không đóng nhầm.
 - **Cơ sở tham số:** `STALE_CLOSE_WAIT` = `660 s` (11 phút) — **S**: suy từ cấu
   hình `for:` lớn nhất trong `rules/*.yml` (`10m` = `600 s` của `CpuUsageAnomaly`,
   `LogIngestionStopped`) + `evaluation_interval` (`15 s`) + `scrape_interval`
   (`15 s`) + `30 s` lề gửi Alertmanager = `660 s`, đảm bảo dài hơn `for:` lớn
-  nhất cộng chu kỳ đánh giá rule.
+  nhất cộng chu kỳ đánh giá rule. `RECONCILE_INTERVAL` = `60 s` — **S**: bằng
+  `4 × evaluation_interval` (`15 s`), đủ ngắn để phát hiện episode mất trạng
+  thái khi chỉ Prometheus khởi động lại mà không gọi Alertmanager mỗi nhịp 5 s.
 
 ## Cách đọc một cảnh báo
 
