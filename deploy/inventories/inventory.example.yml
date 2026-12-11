@@ -1,0 +1,100 @@
+# Copy to inventory.yml at the repository root (gitignored) and fill in lab IPs.
+# Never commit real lab IPs, tokens or passwords to Git.
+# Compiled by src/tools/render_targets.py into file_sd targets and .runtime/dag.json.
+
+environment: lab
+
+defaults:
+  site: onprem-lab
+  rack: rack-01
+  team: infra
+
+hosts:
+  # On-prem server VM2: node-exporter, cAdvisor, PostgreSQL 16 with postgres-exporter
+  # (INF-01) and gpu-sim, one simulated GPU exposing dcgm-exporter metric names on :9400 (Part B).
+  - host: workload-vm2
+    address: CHANGE_ME
+    site: onprem-lab
+    rack: rack-01
+    team: data
+    profiles: [node, cadvisor, postgres, icmp, gpu]
+    node_port: 9100
+    cadvisor_port: 8081
+    postgres_exporter_port: 9187
+    gpu_port: 9400
+    # L3: GPUs the exporter must report (gpu="0".."n-1"); GpuLost fires while one is absent.
+    gpu_count: 1
+    expected_containers:
+      - project: moni-workload
+        service: node-exporter
+      - project: moni-workload
+        service: cadvisor
+      - project: moni-workload
+        service: postgres
+      - project: moni-workload
+        service: postgres-exporter
+      - project: moni-workload
+        service: gpu-sim
+
+  # Cloud host on AWS EC2 t4g.micro (INF-02, INF-03):
+  # - Scraped over Tailscale (`path: tailscale`) for node, icmp and TCP vpn-tunnel.
+  # - Observed over the public Internet (`path: public`) via Caddy HTTPS /healthz
+  #   (cloud-ingress), so Engine tells a VPN cut from a real cloud failure.
+  - host: cloud-workload
+    address: 100.64.0.10
+    site: cloud-ap
+    rack: cloud
+    team: app
+    path: tailscale
+    profiles: [node, http, icmp, vpn-tcp]
+    node_port: 9100
+    vpn_tcp_port: 9100
+    vpn_node: vpn-tunnel
+    http_probes:
+      # L10: Caddy itself (/healthz never reaches a service) -> DAG node cloud-ingress.
+      - service: cloud-ingress
+        url: https://cloud.example.com/healthz
+        module: http_ingress
+        path_label: public
+        target_id: http-cloud-ingress-healthz
+
+
+# Dependency topology for the Correlation Engine (compiled to .runtime/dag.json):
+#
+#   gate: ALL (default) | ANY | K_OF_N (needs k)
+#   depends_on: operational parents (provider -> consumer), counted by the gate
+#   observed_via: observation parents (vpn-tunnel); never counted by the gate
+topology:
+  nodes:
+    - id: vpn-tunnel
+      kind: tunnel
+    - id: cloud-workload
+      kind: cloud-vm
+      observed_via: [vpn-tunnel]
+
+    # On-Prem Data Tier on workload-vm2:
+    - id: workload-vm2
+      kind: vm
+    - id: workload-db
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [postgres, postgres-exporter]
+    - id: node-exporter
+      kind: exporter
+      depends_on: [workload-vm2]
+    - id: cadvisor
+      kind: exporter
+      depends_on: [workload-vm2]
+    # GPU 0 of the simulated GPU server (gpu-sim; nvidia/dcgm-exporter on real hardware).
+    # prometheus.yml job gpu sets service="gpu-<gpu>" so GPU alerts land here, not on workload-vm2.
+    - id: gpu-0
+      kind: service
+      depends_on: [workload-vm2]
+      aliases: [gpu-sim]
+
+    # L10: the public path. Caddy (systemd on EC2) is the ingress; /healthz down roots at
+    # cloud-ingress, a dead EC2 roots at cloud-workload.
+    - id: cloud-ingress
+      kind: service
+      depends_on: [cloud-workload]
+      aliases: [caddy]

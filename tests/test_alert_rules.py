@@ -6,8 +6,8 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-RULES = sorted((ROOT / "monitoring/prometheus/rules").glob("*.yml"))
-DASHBOARDS = sorted((ROOT / "monitoring/grafana/dashboards").glob("*.json"))
+RULES = sorted((ROOT / "deploy/vm1-monitoring/prometheus/rules").glob("*.yml"))
+DASHBOARDS = sorted((ROOT / "deploy/vm1-monitoring/grafana/dashboards").glob("*.json"))
 DASHBOARD_UIDS = {json.loads(p.read_text(encoding="utf-8"))["uid"] for p in DASHBOARDS}
 CATALOG = (ROOT / "docs/alerts.md").read_text(encoding="utf-8")
 REQUIRED = ("summary", "description", "action", "dashboard", "runbook")
@@ -54,6 +54,23 @@ def rule_states():
             if name and match:
                 states[name] = match.group(1)
     return states
+
+
+def rule_types():
+    """alertname -> type label (service | collection | noise)."""
+    types = {}
+    for path in RULES:
+        name = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            match = re.match(r"\s*- alert: (\w+)", line)
+            if match:
+                name = match.group(1)
+                types[name] = None
+                continue
+            match = re.match(r"\s+type: (\S+)\s*$", line)
+            if name and match:
+                types[name] = match.group(1)
+    return types
 
 
 def rule_node_literals():
@@ -113,25 +130,22 @@ class AlertContentTests(unittest.TestCase):
 class EngineStateLabelTests(unittest.TestCase):
     """COR-04: every rule tells the Correlation Engine what kind of signal it is.
 
-    down = outage, unknown = measurement lost, buffering = on reserve,
+    down = outage, unknown = measurement lost,
     anomaly = abnormal but not an outage (never propagated through the DAG).
     The Engine treats a missing label as down, so a rule that forgets it would
     report an outage; this test makes forgetting impossible.
     """
 
     # Never correlated: Watchdog is a heartbeat, Engine* go to telegram-direct.
-    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay"}
+    EXEMPT = {"Watchdog", "EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing"}
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown",
-               "UpsOutputLost", "PduNoOutput", "ServerPowerOff", "MainsPowerLost",
-               "ServerNetworkLinkDown"}
-    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing", "DcTelemetryMissing",
-                        "SwitchUnreachable", "ExternalDeadmanDown"}
-    BUFFERING = {"UpsOnBattery", "UpsBatteryLow"}
-    ANOMALIES = {"HostHighCpu", "HostHighMemory", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
-                 "ContainerHighMemory", "ServiceSloFastBurn", "ServiceSloSlowBurn",
-                 "CpuUsageAnomaly", "HttpTrafficAnomaly", "HttpLatencyAnomaly",
-                 "ServerPsuRedundancyLost",
-                 "RackTempHigh", "RackHumidityOutOfRange", "GpuOverheat", "GpuEccErrors", "SwitchPortDown",
+               "WorkloadDatabaseDown", "CloudVmStatusCheckFailed", "GpuLost"}
+    LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
+    ANOMALIES = {"HostHighCpu", "LogIngestionStopped", "HostHighMemory", "HostRebooted", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
+                 "ContainerHighMemory",
+                 "CpuUsageAnomaly",
+                 "CloudCpuStealHigh", "CloudCpuCreditsLow",
+                 "GpuOverheat", "GpuEccDoubleBit",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
                  "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap"}
 
@@ -140,30 +154,38 @@ class EngineStateLabelTests(unittest.TestCase):
             if name in self.EXEMPT:
                 continue
             with self.subTest(alert=name):
-                self.assertIn(state, {"down", "unknown", "buffering", "anomaly"})
+                self.assertIn(state, {"down", "unknown", "anomaly"})
 
     def test_states_match_the_meaning_of_each_rule(self):
         states = rule_states()
         for group, expected in ((self.OUTAGES, "down"), (self.LOST_MEASUREMENT, "unknown"),
-                                (self.BUFFERING, "buffering"), (self.ANOMALIES, "anomaly")):
+                                (self.ANOMALIES, "anomaly")):
             for name in group:
                 with self.subTest(alert=name):
                     self.assertEqual(states.get(name), expected)
 
+    def test_every_rule_declares_type_classification_and_runbook_table_documents_it(self):
+        """MON-02: every alert (except EngineFailOpenRelay which inherits relayed labels) carries type=service|collection|noise."""
+        types = rule_types()
+        for name, rtype in types.items():
+            if name == "EngineFailOpenRelay":
+                continue
+            with self.subTest(alert=name):
+                self.assertIn(rtype, {"service", "collection", "noise"}, f"{name} missing valid type label")
+        self.assertEqual(types.get("ExporterDown"), "collection")
+        self.assertIn("| Cảnh báo | Loại (`type`) |", CATALOG)
+
 
 class InventoryTopologyContractTests(unittest.TestCase):
     """COR-05: every host, service, expected container and rule ``node`` label
-    must resolve to a node (by id or alias) in ``topology.nodes``.
+    must resolve to a node (by id or alias) in ``topology.nodes``."""
 
-    CLN-06: checked on the simulated inventory, a superset of the default one
-    (the default one is checked by the same test for its own hosts below)."""
-
-    INVENTORY = "inventory.sim.example.yml"
+    INVENTORY = "deploy/inventories/inventory.example.yml"
 
     @classmethod
     def setUpClass(cls):
-        cls.render = _load_module("moni_render_targets", ROOT / "scripts/render_targets.py")
-        cls.dagmod = _load_module("moni_webhook_dag", ROOT / "monitoring/webhook/core/dag.py")
+        cls.render = _load_module("moni_render_targets", ROOT / "src/tools/render_targets.py")
+        cls.dagmod = _load_module("moni_webhook_dag", ROOT / "src/engine/core/dag.py")
         cls.inventory = cls.render.read_inventory(ROOT / cls.INVENTORY)
         for host in cls.inventory.get("hosts", []):
             if host.get("address") == "CHANGE_ME":
@@ -204,13 +226,16 @@ class InventoryTopologyContractTests(unittest.TestCase):
                                      f"rule {alertname} emits node={literal!r} not in topology.nodes")
 
 
-class DefaultInventoryTopologyContractTests(InventoryTopologyContractTests):
-    """The default inventory (no simulated DC) is consistent on its own hosts."""
 
-    INVENTORY = "inventory.example.yml"
+class AlertmanagerMetricLabelTests(unittest.TestCase):
+    """L12b: Alertmanager 0.28.1 exports alertmanager_notifications_* with only
+    integration and reason; a receiver_name matcher selects nothing (or everything)."""
 
-    def test_rule_node_labels_resolve_in_dag(self):
-        self.skipTest("node=mains belongs to the simulated DC rules; checked on the sim inventory")
+    def test_no_rule_matches_receiver_name_on_alertmanager_metrics(self):
+        for path in RULES:
+            for match in re.finditer(r"alertmanager_\w+\{[^}]*\}", path.read_text(encoding="utf-8")):
+                with self.subTest(rule_file=path.name, selector=match.group(0)):
+                    self.assertNotIn("receiver_name", match.group(0))
 
 
 if __name__ == "__main__":

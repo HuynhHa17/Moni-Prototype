@@ -1,0 +1,65 @@
+rule_files:
+  - ../rules/anomaly.yml
+evaluation_interval: 15s
+tests:
+  - name: CPU jumping from 20% to 70% after 6h of baseline is an anomaly
+    interval: 15s
+    input_series:
+      - series: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '0.2+0x1500 0.7+0x80'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x1580'
+    promql_expr_test:
+      - expr: ALERTS{alertname="CpuUsageAnomaly",alertstate="firing"}
+        eval_time: 392m
+        exp_samples:
+          - labels: 'ALERTS{alertname="CpuUsageAnomaly",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab",type="noise"}'
+            value: 1
+
+  - name: CPU jump is still pending before 10 minutes
+    interval: 15s
+    input_series:
+      - series: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '0.2+0x1500 0.7+0x80'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x1580'
+    alert_rule_test:
+      - eval_time: 382m
+        alertname: CpuUsageAnomaly
+        exp_alerts: []
+
+  - name: Stable CPU is never an anomaly
+    interval: 15s
+    input_series:
+      - series: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '0.2+0x1580'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x1580'
+    alert_rule_test:
+      - eval_time: 392m
+        alertname: CpuUsageAnomaly
+        exp_alerts: []
+
+  - name: Cold start, less than 3h of baseline never alerts
+    interval: 15s
+    input_series:
+      - series: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '0.2+0x400 0.7+0x80'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x1580'
+    alert_rule_test:
+      - eval_time: 117m
+        alertname: CpuUsageAnomaly
+        exp_alerts: []
+
+  - name: A 10-point change is many sigmas of a flat baseline but too small to alert
+    interval: 15s
+    input_series:
+      - series: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '0.2+0x1500 0.3+0x80'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x1580'
+    alert_rule_test:
+      - eval_time: 392m
+        alertname: CpuUsageAnomaly
+        exp_alerts: []

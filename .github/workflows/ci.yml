@@ -6,15 +6,37 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Install and verify Gitleaks v8.24.2
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz
+          echo "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
+          rm -f /tmp/gitleaks.tar.gz
+      - name: Scan Git history and working tree (including evidence/)
+        run: |
+          gitleaks git --no-banner --redact -v .
+          gitleaks dir --no-banner --redact -v evidence
+
   unit-tests:
     name: Python Unit Tests
     runs-on: ubuntu-latest
     # Same major as VM1 (postgres:16-alpine): the incident dashboard SQL (DSH-12)
-    # runs on schema_pg.sql + seed_incidents.sql in tests/test_dashboard.py.
+    # and SEC-02 least-privilege roles run on PostgreSQL 16 in tests/test_dashboard.py.
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
         env:
           POSTGRES_USER: moni
           POSTGRES_PASSWORD: ci-only
@@ -27,90 +49,124 @@ jobs:
     env:
       MONI_TEST_PG_DSN: postgresql://moni:ci-only@localhost:5432/moni_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Ensure psql client
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Run root tests
         run: python -m unittest discover -s tests -v
-      - name: Run webhook tests
-        run: python -m unittest discover -s monitoring/webhook/tests -v
-      - name: Run deadman tests
-        run: python -m unittest discover -s deadman/tests -v
-      - name: Run dc-sim tests
-        run: python -m unittest discover -s workload/dc-sim/tests -v
+      - name: Run engine tests
+        run: python -m unittest discover -s src/engine/tests -v
+      - name: Run agent tests
+        run: python -m unittest discover -s src/agents/tests -v
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Render sample targets for validation
         run: |
-          python3 scripts/render_targets.py \
-            --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' inventory.example.yml) \
+          python3 src/tools/render_targets.py \
+            --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.example.yml) \
             --output-dir .runtime/prometheus/targets
-          # CLN-06: the simulated DC inventory must compile too (not used for promtool).
-          python3 scripts/render_targets.py             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' inventory.sim.example.yml)             --output-dir .runtime/sim/targets --dag-output .runtime/sim/dag.json
-      - name: Validate Docker Compose files
+      - name: Tools run by hand still start
         run: |
-          cp .env.example .env
-          docker compose -f monitoring/compose.yaml config -q
-          docker compose -f workload/compose.yaml config -q
-          docker compose -f monitoring/compose.yaml --profile sim config -q
-          docker compose -f workload/compose.yaml --profile sim config -q
-          # CLN-06: without --profile sim neither simulator nor snmp/redfish exporters start.
-          ! docker compose -f workload/compose.yaml config --services | grep -qx dc-sim
-          ! docker compose -f monitoring/compose.yaml config --services | grep -qx redfish-exporter
-          ! docker compose -f monitoring/compose.yaml config --services | grep -qx snmp-exporter
+          python3 src/tools/extract_baseline.py --help > /dev/null
+          python3 src/tools/eval_benchmark.py --help > /dev/null
+      - name: Create placeholder secret files for Alertmanager, Engine & CloudWatch
+        run: |
+          # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.
+          printf '000000000:ci-placeholder-telegram-token\n' > deploy/vm1-monitoring/alertmanager/telegram_bot_token
+          printf 'ci-placeholder-deadman-token\n' > deploy/vm1-monitoring/alertmanager/deadman_token
+          mkdir -p deploy/vm1-monitoring/prometheus/secrets
+          printf '[default]\naws_access_key_id = ci\naws_secret_access_key = ci\n' > deploy/vm1-monitoring/prometheus/secrets/aws_credentials
+      - name: Validate Docker Compose fail-closed secrets (SEC-03) and specs
+        run: |
+          # SEC-03: compose config MUST fail when required passwords in .env.example are unset
+          ! docker compose --env-file .env.example -f deploy/vm1-monitoring/compose.yaml config -q
+          ! docker compose --env-file .env.example -f deploy/vm2-workload/compose.yaml config -q
+          # Build valid synthetic CI .env with RFC-5737 / Tailscale test addresses & role passwords
+          sed -e 's/^WORKLOAD_IP=.*/WORKLOAD_IP=192.0.2.21/' \
+              -e 's/^MONITORING_BIND_IP=.*/MONITORING_BIND_IP=192.0.2.10/' \
+              -e 's/^MONITORING_TS_IP=.*/MONITORING_TS_IP=100.64.0.30/' \
+              -e 's/^WORKLOAD_APP_BIND_IP=.*/WORKLOAD_APP_BIND_IP=192.0.2.21/' \
+              -e 's/^CLOUD_TAILSCALE_IP=.*/CLOUD_TAILSCALE_IP=100.64.0.10/' \
+              -e 's/^GF_SECURITY_ADMIN_PASSWORD=.*/GF_SECURITY_ADMIN_PASSWORD=ci-gf-pass/' \
+              -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-pg-pass/' \
+              -e 's/^GRAFANA_PG_PASSWORD=.*/GRAFANA_PG_PASSWORD=ci-gf-ro-pass/' \
+              -e 's/^WORKLOAD_PG_PASSWORD=.*/WORKLOAD_PG_PASSWORD=ci-wkl-admin-pass/' \
+              -e 's/^WORKLOAD_PG_EXPORTER_PASSWORD=.*/WORKLOAD_PG_EXPORTER_PASSWORD=ci-wkl-exp-pass/' \
+              .env.example > .runtime/ci.env
+          # Deleting any single required password line must make compose config fail immediately
+          sed '/^GF_SECURITY_ADMIN_PASSWORD=/d' .runtime/ci.env > .runtime/ci_missing_pw.env
+          ! docker compose --env-file .runtime/ci_missing_pw.env -f deploy/vm1-monitoring/compose.yaml config -q
+          sed '/^WORKLOAD_PG_EXPORTER_PASSWORD=/d' .runtime/ci.env > .runtime/ci_missing_wkl_pw.env
+          ! docker compose --env-file .runtime/ci_missing_wkl_pw.env -f deploy/vm2-workload/compose.yaml config -q
+
+          docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config -q
+          docker compose --env-file .runtime/ci.env -f deploy/vm2-workload/compose.yaml config -q
+          docker compose --env-file .runtime/ci.env -f deploy/ec2-cloud/compose.yaml config -q
+          # Part B: gpu-sim always runs on VM2 (no profile).
+          docker compose --env-file .runtime/ci.env -f deploy/vm2-workload/compose.yaml config --services | grep -qx gpu-sim
+          # A-CW: cloudwatch-exporter always runs (no profile).
+          docker compose --env-file .runtime/ci.env -f deploy/vm1-monitoring/compose.yaml config --services | grep -qx cloudwatch-exporter
+      - name: Validate bootstrap.sh and demo.sh preflight & dry-run
+        run: |
+          bash -n bootstrap.sh demo.sh
+          # Verify bootstrap.sh catches CHANGE_ME placeholders & 0.0.0.0 bind IPs (SEC-01)
+          ! bash bootstrap.sh --role vm1 --dry-run --env-file .env.example
+          sed 's/^MONITORING_BIND_IP=.*/MONITORING_BIND_IP=0.0.0.0/' .runtime/ci.env > .runtime/ci_wildcard.env
+          sed -e 's/CHANGE_ME/192.0.2.21/g' \
+              -e 's|https://cloud\.example\.com|https://ci-cloud.internal|g' \
+              deploy/inventories/inventory.example.yml > .runtime/ci.inventory.yml
+          ! bash bootstrap.sh --role vm1 --dry-run --env-file .runtime/ci_wildcard.env --inventory .runtime/ci.inventory.yml
+          # Verify bootstrap.sh passes idempotently on valid RFC-5737 test configs
+          bash bootstrap.sh --role vm1 --dry-run --env-file .runtime/ci.env --inventory .runtime/ci.inventory.yml
+          bash bootstrap.sh --role vm2 --dry-run --env-file .runtime/ci.env
+          bash bootstrap.sh --role ec2 --dry-run --env-file .runtime/ci.env
+          # Verify demo.sh --dry-run across all Hybrid, On-Prem, Self-Health & GPU scenarios
+          for sc in preflight status reset vpn-cut db-down cpu-high cpu-anomaly disk-full exporter-down caddy-down engine-down engine-db-down gpu-overheat gpu-ecc gpu-lost; do
+            if [ "$sc" = "preflight" ] || [ "$sc" = "status" ] || [ "$sc" = "reset" ]; then
+              bash demo.sh --dry-run --env-file .runtime/ci.env "$sc"
+            else
+              bash demo.sh --dry-run --env-file .runtime/ci.env --vm2-ssh moni@192.0.2.21 --ec2-ssh ubuntu@100.64.0.10 "$sc" start
+              bash demo.sh --dry-run --env-file .runtime/ci.env --vm2-ssh moni@192.0.2.21 --ec2-ssh ubuntu@100.64.0.10 "$sc" stop
+            fi
+          done
       - name: Validate Prometheus config and rules with promtool
         run: |
           docker run --rm --entrypoint promtool \
-            -v "$PWD/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
-            -v "$PWD/monitoring/prometheus/rules:/etc/prometheus/rules:ro" \
+            -v "$PWD/deploy/vm1-monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            -v "$PWD/deploy/vm1-monitoring/prometheus/rules:/etc/prometheus/rules:ro" \
             -v "$PWD/.runtime/prometheus/targets:/etc/prometheus/targets:ro" \
-            prom/prometheus:v3.5.0 \
+            prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
             check config /etc/prometheus/prometheus.yml
           docker run --rm --entrypoint sh \
-            -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
-            prom/prometheus:v3.5.0 \
+            -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
             -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
-      - name: Create placeholder secret files for Alertmanager
-        run: |
-          # Real tokens live only on VM1 (gitignored); CI needs the files to exist.
-          printf '000000000:ci-placeholder-telegram-token\n' > monitoring/alertmanager/telegram_bot_token
-          printf 'ci-placeholder-deadman-token\n' > monitoring/alertmanager/deadman_token
       - name: Validate Alertmanager config with amtool
         run: |
           docker run --rm --entrypoint /bin/sh \
-            -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+            -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
             -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
             -e AM_DEADMAN_URL=https://deadman.example.com/ \
-            prom/alertmanager:v0.28.1 \
+            prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba \
             -c '
               amtool check-config /etc/alertmanager/alertmanager.yml
               sed "s/chat_id: -1000000000000\$/chat_id: ${AM_TELEGRAM_CHAT_ID:--1000000000000}/" /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
               sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:\n      - url: ${AM_DEADMAN_URL%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token|" /tmp/alertmanager.yml
               amtool check-config /tmp/alertmanager.yml
             '
-          docker run --rm --entrypoint /bin/sh \
-            -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
-            -e AM_TELEGRAM_CHAT_ID=-1001234567890 \
-            -e AM_DEADMAN_URL=https://deadman.example.com/ \
-            prom/alertmanager:v0.28.1 \
-            -c '
-              sed "s/chat_id: -1000000000000\$/chat_id: ${AM_TELEGRAM_CHAT_ID:--1000000000000}/" /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
-              printf "    webhook_configs:\n      - url: %s/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token\n" "${AM_DEADMAN_URL%/}" >> /tmp/alertmanager.yml
-              amtool check-config /tmp/alertmanager.yml
-            '
       - name: Verify Alertmanager routing (Watchdog on both routes, Engine bypass)
         run: |
           route() {
             docker run --rm --entrypoint amtool \
-              -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
-              prom/alertmanager:v0.28.1 \
+              -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
+              prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba \
               config routes test --config.file=/etc/alertmanager/alertmanager.yml \
               --verify.receivers="$1" "${@:2}"
           }
@@ -120,3 +176,18 @@ jobs:
           route telegram-direct alertname=EngineFailOpenRelay relayed_alert=HostDown
           route engine alertname=ServiceHttpDown host=workload-vm2
 
+  trivy-scan:
+    name: Container Vulnerability Scan (Trivy Warning)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build Engine local image
+        run: |
+          docker build -t moni-webhook:ci src/engine
+      - name: Scan Engine image with Trivy (advisory)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: moni-webhook:ci
+          format: table
+          exit-code: "0"
+          severity: HIGH,CRITICAL

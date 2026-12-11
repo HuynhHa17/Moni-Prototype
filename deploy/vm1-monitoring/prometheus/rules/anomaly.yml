@@ -1,0 +1,41 @@
+# Statistical anomaly detection (ANM-01, MON-02): z-score of a signal against its own
+# recent baseline, computed inside Prometheus with no extra service.
+groups:
+  - name: anomaly_baselines
+    rules:
+      # Host CPU (ratio 0..1), from resources.yml.
+      - record: anomaly:node_cpu_usage:avg5m
+        expr: avg_over_time(node:cpu_usage_ratio:rate2m[5m])
+      - record: anomaly:node_cpu_usage:mean6h
+        expr: avg_over_time(node:cpu_usage_ratio:rate2m[6h] offset 10m)
+      - record: anomaly:node_cpu_usage:stddev6h
+        expr: stddev_over_time(node:cpu_usage_ratio:rate2m[6h] offset 10m)
+      - record: anomaly:node_cpu_usage:zscore
+        expr: |
+          (anomaly:node_cpu_usage:avg5m - anomaly:node_cpu_usage:mean6h)
+            / clamp_min(anomaly:node_cpu_usage:stddev6h, 0.02)
+          and
+          count_over_time(node:cpu_usage_ratio:rate2m[6h] offset 10m) >= 720
+
+  - name: anomaly_alerts
+    rules:
+      - alert: CpuUsageAnomaly
+        expr: |
+          (
+            anomaly:node_cpu_usage:zscore > 3
+            and
+            (anomaly:node_cpu_usage:avg5m - anomaly:node_cpu_usage:mean6h) > 0.15
+          )
+          and on(job, instance, host) (up{job="node"} == 1)
+        for: 10m
+        keep_firing_for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "CPU trên {{ $labels.host }} cao bất thường so với 6 giờ trước"
+          description: "CPU trung bình 5 phút lệch {{ $value | printf \"%.1f\" }} độ lệch chuẩn so với mức nền 6 giờ (và cao hơn ít nhất 15 điểm phần trăm), liên tục 10 phút. Có thể chưa vượt ngưỡng HostHighCpu 85%; đây là bất thường, chưa phải bằng chứng dịch vụ lỗi."
+          action: "Trên {{ $labels.host }} chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình mới chiếm CPU; đối chiếu với lần triển khai hoặc tác vụ định kỳ gần nhất."
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#cpuusageanomaly"

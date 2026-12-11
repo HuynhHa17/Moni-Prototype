@@ -1,0 +1,24 @@
+# AWS CloudWatch Exporter config (service cloudwatch-exporter in deploy/vm1-monitoring/compose.yaml).
+# Collects EC2 Control Plane metrics over public HTTPS (path=public_api).
+# No instance id here on purpose: the lab account has a single EC2 instance, so no filter is needed
+# and no account detail lands in the repo.
+region: ap-southeast-2
+# CloudWatch datapoints arrive ~10 min late. With their own timestamps the samples fall
+# outside the 5 min lookback of Prometheus instant queries and rules, so aws_ec2_* looks
+# empty and the cloud rules never fire. Use the scrape time instead.
+set_timestamp: false
+period_seconds: 60
+range_seconds: 300
+metrics:
+  - aws_namespace: AWS/EC2
+    aws_metric_name: StatusCheckFailed
+    aws_dimensions: [InstanceId]
+    aws_statistics: [Maximum]
+  - aws_namespace: AWS/EC2
+    aws_metric_name: CPUUtilization
+    aws_dimensions: [InstanceId]
+    aws_statistics: [Average]
+  - aws_namespace: AWS/EC2
+    aws_metric_name: CPUCreditBalance
+    aws_dimensions: [InstanceId]
+    aws_statistics: [Minimum]

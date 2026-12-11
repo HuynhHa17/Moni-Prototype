@@ -1,0 +1,56 @@
+# Part B: GPU of the On-Prem server (gpu-sim on VM2, or nvidia/dcgm-exporter on real hardware).
+# service="gpu-<gpu>" comes from metric_relabel_configs of job gpu, so each alert lands on
+# DAG node gpu-<n>, never on host workload-vm2.
+groups:
+  - name: gpu
+    rules:
+      # L3: compared with the inventory (moni:gpu_expected from render_targets, like
+      # moni:container_expected), so a lost GPU stays lost until it comes back.
+      - alert: GpuLost
+        expr: |
+          (
+            moni:gpu_expected
+            unless on(host, gpu)
+            DCGM_FI_DEV_GPU_TEMP{job="gpu"}
+          )
+          and on(host)
+          (up{job="gpu"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+          moni_state: down
+          type: service
+        annotations:
+          summary: "GPU {{ $labels.gpu }} trên {{ $labels.host }} biến mất khỏi exporter"
+          description: "GPU {{ $labels.gpu }} có trong inventory (moni:gpu_expected) nhưng exporter không còn trả số liệu của nó, trong khi exporter vẫn trả lời (up = 1). Thường là GPU rớt khỏi bus PCIe (XID 79)."
+          action: "Xem XID gần nhất trên dashboard GPU, nvidia-smi và dmesg trên máy chủ GPU; GPU rớt bus cần reset hoặc khởi động lại máy."
+          dashboard: "/d/moni-gpu/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#gpulost"
+
+      - alert: GpuEccDoubleBit
+        expr: increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "GPU {{ $labels.gpu }} trên {{ $labels.host }} có lỗi ECC kép"
+          description: "Bộ đếm lỗi ECC kép (không sửa được) của GPU {{ $labels.gpu }} tăng trong 10 phút qua. Dữ liệu tính toán trên GPU này có thể sai."
+          action: "Ngừng giao việc mới cho GPU {{ $labels.gpu }}, xem XID (48) trên dashboard GPU và lên kế hoạch cách ly hoặc thay GPU."
+          dashboard: "/d/moni-gpu/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#gpueccdoublebit"
+
+      - alert: GpuOverheat
+        expr: DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85
+        for: 2m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "GPU {{ $labels.gpu }} trên {{ $labels.host }} quá nhiệt ({{ $value | printf \"%.0f\" }} °C)"
+          description: "Nhiệt độ GPU {{ $labels.gpu }} trên 85 °C liên tục 2 phút, gần ngưỡng giảm xung (SM clock giảm)."
+          action: "Kiểm tra quạt và luồng gió của máy chủ GPU, nhiệt độ phòng máy và tải đang chạy; xem SM clock trên dashboard GPU."
+          dashboard: "/d/moni-gpu/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#gpuoverheat"

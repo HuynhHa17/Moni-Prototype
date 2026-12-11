@@ -22,8 +22,10 @@
 
 ---
 
-**Moni-Prototype** là nền tảng giám sát hạ tầng đa lớp (máy chủ Linux, container, Cloud và trung tâm dữ liệu) kết hợp cảnh báo chuẩn SRE.  
-Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng gây lỗi (`VM2`, `VM Cloud`, `DC giả lập`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bảng Grafana, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`).
+**Moni-Prototype** là nền tảng giám sát hạ tầng đa lớp (máy chủ Linux, container, Cloud AWS EC2 và trung tâm dữ liệu mô phỏng) kết hợp tương quan sự cố chuẩn SRE, xây dựng theo đề tài **`N4.7 – Xây dựng hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu`**.  
+Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng được theo dõi (`VM2` On-Prem, `AWS EC2` Cloud, `DC mô phỏng`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bộ **7 Dashboard Grafana (`01` → `07`)**, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`, kiểm tra đường dẫn & rò rỉ dữ liệu).
+
+> **Runbook xử lý cảnh báo:** Danh mục đầy đủ toàn bộ cảnh báo và quy trình kiểm tra/xử lý từng loại nằm tại **[docs/alerts.md](docs/alerts.md)**.
 
 ---
 
@@ -48,17 +50,15 @@ Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đ
 
 ## Chiến lược cảnh báo nhiều tầng
 
-Kiến trúc chi tiết, phân vai công cụ và lý do phân tách miền lỗi nằm ở [docs/architecture.md](docs/architecture.md), quyết định kiến trúc tại [docs/architecture-decision.md](docs/architecture-decision.md) và đặc tả thuật toán tương quan tại [docs/designs/correlation-design-v12.md](docs/designs/correlation-design-v12.md).
-
 Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng dẫn xử lý tương ứng tại [docs/alerts.md](docs/alerts.md):
 
 | Tầng | Phạm vi | Danh sách Rule (Đã chạy & Kế hoạch) |
 | :--- | :--- | :--- |
 | **1. Lỗi cứng & Ngưỡng tĩnh** | Sự cố tức thời / bão hòa tài nguyên | `ServiceHttpDown` (`critical`), `HostDown`, `HostHighCpu`, `HostHighMemory`, `FilesystemAlmostFull`, `FilesystemInodesAlmostFull` |
 | **2. Mất dữ liệu & Self-Health** | Ngăn lỗi chết trong im lặng | `ExporterDown`, `ProbeScrapeFailed`, `TargetMissing` *(khớp theo `job, host, target_id`)*, `PrometheusConfigReloadFailed`, `PrometheusRuleEvaluationFailures`, `AlertmanagerNotificationFailed`, `PrometheusTSDBNearCap` |
-| **3. Triệu chứng dịch vụ (M2b)** | Chất lượng trải nghiệm người dùng | `ServiceSloFastBurn` & `ServiceSloSlowBurn` (đa cửa sổ + low-traffic guard), `ContainerDown`, `ContainerHighMemory` |
-| **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly`, `HttpTrafficAnomaly`, `HttpLatencyAnomaly` (z-score 5m so với nền 6h) |
-| **5. Cloud & công tắc người chết (CLN-03)** | Đứt hầm VPN làm node Cloud thành `UNKNOWN`; báo khi chính `VM1` im lặng | `VpnTunnelDown` + `Watchdog` → `deadman/deadman.py` trên EC2 |
+| **3. Container** | Container chết hoặc ăn quá RAM | `ContainerDown`, `ContainerHighMemory` |
+| **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly` (z-score 5m so với nền 6h) |
+| **5. Cloud & công tắc người chết (CLN-03)** | Đứt hầm VPN làm node Cloud thành `UNKNOWN`; báo khi chính `VM1` im lặng | `VpnTunnelDown` + `Watchdog` → `src/agents/deadman.py` trên EC2 |
 
 ---
 
@@ -66,31 +66,21 @@ Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng 
 
 ```text
 Moni-Prototype/
-├── monitoring/                  # [Miền 1 — VM1] Toàn bộ Monitoring Stack
-│   ├── compose.yaml
-│   ├── prometheus/              # Cấu hình scrape, recording/alerting rules & promtool tests
-│   ├── alertmanager/            # Cấu hình Pure-Transport & định tuyến bypass tự giám sát
-│   ├── grafana/                 # Provisioning & Dashboards JSON
-│   ├── blackbox/                # Cấu hình HTTP / ICMP probe
-│   └── webhook/                 # Correlation & Blast Radius Engine (~3.540 dòng Python / 14 module)
-│       ├── app.py               # Entrypoint HTTP server (/alerts, /health, /metrics — 178 dòng)
-│       ├── engine.py            # Bộ điều phối pipeline tương quan 4 bước & watermark (952 dòng)
-│       ├── core/                # Thuật toán lõi: dag.py, correlator.py, watermark.py, clock.py
-│       ├── storage/             # Lưu trữ PostgreSQL/SQLite (store.py) & đồng bộ khởi động (reconciler.py)
-│       ├── delivery/            # Chuẩn hóa payload.py, metrics.py & Telegram Notifier (notifier.py)
-│       ├── sql/                 # Schema CSDL (schema_pg.sql cho PostgreSQL 16, schema.sql cho SQLite test)
-│       └── tests/               # Bộ unit tests & property tests của Engine (7 file test)
-├── deadman/                     # [Miền 3 — EC2] Công tắc người chết (~90 dòng Python): nhận Watchdog, báo khi VM1 im lặng
-│   ├── deadman.py               # HTTP server /ping & /healthz (stdlib) + systemd service
-│   └── tests/                   # Unit tests cho deadman
-├── workload/                    # [Miền 2 — VM2] Workload thật & bộ mô phỏng DC
-│   ├── compose.yaml
-│   ├── nginx/                   # Cấu hình reverse proxy sang podinfo
-│   ├── scripts/                 # Công cụ gây tải thử nghiệm an toàn (CPU, RAM container, loopback disk)
-│   └── dc-sim/                  # [Profile sim] Mô phỏng chuỗi nguồn/tủ rack DC qua SNMP & Redfish (--profile sim)
-├── scripts/                     # Trình biên dịch targets/DAG (render_targets.py) & tạo tải HTTP (http_load.py)
-├── tests/                       # Kiểm thử tích hợp cấu hình, hợp đồng nhãn DAG & Dashboards
-└── docs/                        # 5 tài liệu cốt lõi (architecture, ADR, alerts, setup, requirements), designs/ & e2e/
+├── deploy/                      # Cấu hình hạ tầng & script vận hành, chia theo từng máy
+│   ├── vm1-monitoring/          # [Miền 1 — VM1] compose.yaml, prometheus/, alertmanager/, grafana/, blackbox/, loki/
+│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, postgres/, chaos/ (cpu-load, disktest, mem-load), gpu-sim
+│   ├── ec2-cloud/               # [Miền 3 — EC2] compose.yaml, Caddyfile, cloudwatch-exporter.yml, deadman.service
+│   └── inventories/             # deploy/inventories/inventory.example.yml
+├── src/                         # Toàn bộ mã nguồn Python, tách biệt theo từng thành phần
+│   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
+│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, gpu_sim.py (giả lập dcgm-exporter) & tests/
+│   └── tools/                   # Công cụ CLI: render_targets.py, extract_baseline.py, eval_benchmark.py
+├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark, hygiene)
+├── docs/                        # Runbook cảnh báo (alerts.md), kế hoạch benchmark (benchmark.md), ảnh (assets/)
+├── evidence/                    # Thư mục lưu CSV thực nghiệm (baseline.md, eval_live.csv) & ảnh thẻ Telegram
+├── bootstrap.sh                 # Công cụ kiểm tra preflight (CHANGE_ME, bind IP, secret) & dựng idempotent theo máy
+├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 17 kịch bản lỗi
+└── README.md
 ```
 
 ---
@@ -104,32 +94,33 @@ git clone https://github.com/HuynhHa17/Moni-Prototype.git
 cd Moni-Prototype
 
 cp .env.example .env
-cp inventory.example.yml inventory.yml
+cp deploy/inventories/inventory.example.yml inventory.yml
 ```
 
 Điền IP máy `VM2` và mật khẩu Grafana/PostgreSQL vào `.env` và `inventory.yml`, sau đó sinh danh sách target:
 
 ```bash
-python3 scripts/render_targets.py --inventory-file inventory.yml
+python3 src/tools/render_targets.py --inventory-file inventory.yml
 ```
 
-*(Vẫn tương thích ngược với chế độ `.env`: `python3 scripts/render_targets.py --env-file .env`.)*
 
 ### 2. Khởi chạy stack `VM2` (Workload) và `VM1` (Monitoring)
 
 ```bash
 # Trên VM2 (Workload)
-docker compose --env-file .env -f workload/compose.yaml up -d
+docker compose --env-file .env -f deploy/vm2-workload/compose.yaml up -d
 
 # Trên VM1 (Monitoring)
-docker compose --env-file .env -f monitoring/compose.yaml up -d
+docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d
 ```
+
+Mỗi container giữ tối đa 3 file log × 10MB (khối `x-logging` trong từng file compose). Máy đã chạy bản cũ phải thêm `--force-recreate` vào lệnh `up -d` một lần, vì giới hạn log chỉ áp dụng cho container tạo mới.
 
 ### 3. Kiểm tra sức khỏe & truy vấn lịch sử sự cố
 
 ```bash
 # Kiểm tra sẵn sàng Webhook & kết nối PostgreSQL 16
-docker compose -f monitoring/compose.yaml exec webhook \
+docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec webhook \
   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
 ```
 
@@ -143,11 +134,11 @@ Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành ph�
 <summary><strong>Sự cố dịch vụ HTTP — <code>ServiceHttpDown</code> (Critical · for: 1m)</strong></summary>
 
 ```bash
-# Gây lỗi trên VM2
-docker compose -f workload/compose.yaml stop nginx
+# Gây lỗi trên EC2 (Caddy phục vụ /healthz)
+sudo systemctl stop caddy
 
-# Khôi phục trên VM2
-docker compose -f workload/compose.yaml start nginx
+# Khôi phục trên EC2
+sudo systemctl start caddy
 ```
 Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` mới trong PostgreSQL và tự chuyển `resolved` kèm thời lượng khi bật lại.
 
@@ -158,7 +149,7 @@ Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` m�
 
 ```bash
 # Gây tải trên VM2 (worker = nproc, tự dừng sau 240 giây, ghi log ~/cpu-load.log)
-bash workload/scripts/cpu-load.sh -d 240
+bash deploy/vm2-workload/chaos/cpu-load.sh -d 240
 ```
 Xác minh trung bình 2 phút vượt 85% liên tục 3 phút bắn `HostHighCpu`, đồng thời các gai tải ngắn 30 giây không gây báo giả.
 
@@ -169,11 +160,11 @@ Xác minh trung bình 2 phút vượt 85% liên tục 3 phút bắn `HostHighCpu
 
 ```bash
 # Chạy trên phân vùng loopback 256 MiB riêng biệt tại VM2 (không chạm đĩa gốc /)
-sudo bash workload/scripts/disktest.sh setup
-sudo bash workload/scripts/disktest.sh fill 95
+sudo bash deploy/vm2-workload/chaos/disktest.sh setup
+sudo bash deploy/vm2-workload/chaos/disktest.sh fill 95
 
 # Dọn sạch và xác minh tự động resolved
-sudo bash workload/scripts/disktest.sh clean
+sudo bash deploy/vm2-workload/chaos/disktest.sh clean
 ```
 
 </details>
@@ -182,20 +173,19 @@ sudo bash workload/scripts/disktest.sh clean
 <summary><strong>Bộ kiểm chứng tự động (Unit Tests · promtool · amtool)</strong></summary>
 
 ```bash
-# Python unit tests (inventory, topology/DAG, alert runbooks, dashboard, Engine, deadman, dc-sim)
+# Python unit tests (cấp repo + từng thành phần trong src/)
 python3 -m unittest discover -s tests -v
-python3 -m unittest discover -s monitoring/webhook/tests -v
-python3 -m unittest discover -s deadman/tests -v
-python3 -m unittest discover -s workload/dc-sim/tests -v
+python3 -m unittest discover -s src/engine/tests -v
+python3 -m unittest discover -s src/agents/tests -v
 
 # Kiểm thử cú pháp và kịch bản PromQL bằng promtool
 docker run --rm --entrypoint sh \
-  -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+  -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/prometheus:ro" \
   prom/prometheus:v3.5.0 -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
 
 # Kiểm tra cú pháp cấu hình Alertmanager
 docker run --rm --entrypoint amtool \
-  -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" \
+  -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
   prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
 ```
 

@@ -1,0 +1,74 @@
+groups:
+  - name: service_availability
+    rules:
+      - alert: ServiceHttpDown
+        expr: |
+          (probe_success{job="http"} == 0)
+          and on(job, instance, host)
+          (up{job="http"} == 1)
+        for: 1m
+        keep_firing_for: 1m
+        labels:
+          severity: critical
+          moni_state: down
+          type: service
+        annotations:
+          summary: "Dịch vụ {{ $labels.service }} trên {{ $labels.host }} không đạt kiểm tra HTTP"
+          description: "Kiểm tra {{ $labels.instance }} thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả probe (up = 1). Người dùng gọi endpoint này có thể đang nhận lỗi; nguyên nhân chưa xác định."
+          action: "Kiểm tra dịch vụ trả lời URL instance (Caddy trên EC2: systemctl status caddy; Grafana trên VM1: docker compose ps grafana), xem log trên dashboard moni-logs và đường mạng từ VM1 tới host đích."
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#servicehttpdown"
+
+  - name: container_availability
+    rules:
+      - alert: ContainerDown
+        expr: |
+          (
+            moni:container_expected
+            unless on (
+              host,
+              container_label_com_docker_compose_project,
+              container_label_com_docker_compose_service
+            )
+            max by (
+              host,
+              container_label_com_docker_compose_project,
+              container_label_com_docker_compose_service
+            ) (
+              container_last_seen{job="cadvisor", name!=""} > time() - 60
+            )
+          )
+          and on(host)
+          (max by(host) (up{job="cadvisor"} == 1))
+        for: 1m
+        keep_firing_for: 1m
+        labels:
+          severity: warning
+          moni_state: down
+          type: service
+        annotations:
+          summary: "Container {{ $labels.container_label_com_docker_compose_service }} trên {{ $labels.host }} không còn được quan sát"
+          description: "Container service {{ $labels.container_label_com_docker_compose_service }} thuộc project {{ $labels.container_label_com_docker_compose_project }} không có container_last_seen mới trong 60 giây và cAdvisor trên host vẫn scrape được. Có thể container đã dừng hoặc bị xóa; cần kiểm tra trạng thái thực tế."
+          action: "Trên {{ $labels.host }}, từ repo chạy sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps và sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml logs {{ $labels.container_label_com_docker_compose_service }}; kiểm tra cAdvisor và nhãn Compose nếu container đang chạy."
+          dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#containerdown"
+
+  - name: host_availability
+    rules:
+      - alert: HostDown
+        expr: |
+          (probe_success{job="icmp"} == 0)
+          and on(job, instance, host)
+          (up{job="icmp"} == 1)
+        for: 1m
+        keep_firing_for: 1m
+        labels:
+          severity: critical
+          moni_state: down
+          type: service
+        annotations:
+          summary: "Host {{ $labels.host }} không phản hồi kiểm tra reachability (ICMP)"
+          description: "Kiểm tra ICMP tới {{ $labels.instance }} thất bại liên tục ít nhất 1 phút trong khi Prometheus vẫn thu được kết quả từ Blackbox (up = 1). Host có thể đã tắt, mất mạng hoặc bị tường lửa chặn ICMP; chưa kết luận chỉ từ node_exporter."
+          action: "Kiểm tra trạng thái nguồn máy chủ {{ $labels.host }}, đường mạng từ VM1 tới {{ $labels.instance }} và quy tắc tường lửa ICMP."
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#hostdown"

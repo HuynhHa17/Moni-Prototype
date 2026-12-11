@@ -1,0 +1,29 @@
+rule_files:
+  - ../rules/database.yml
+evaluation_interval: 15s
+tests:
+  - name: PostgreSQL exporter down fires WorkloadDatabaseDown
+    interval: 15s
+    input_series:
+      - series: 'pg_up{job="postgres",host="workload-vm2",environment="lab"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: WorkloadDatabaseDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WorkloadDatabaseDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: down
+              type: service
+              job: postgres
+              host: workload-vm2
+              environment: lab
+            exp_annotations:
+              summary: "Cơ sở dữ liệu PostgreSQL trên workload-vm2 không sẵn sàng"
+              description: "pg_up = 0 liên tục ít nhất 1 phút: postgres-exporter không kết nối được PostgreSQL trên node này, mọi client của cơ sở dữ liệu không đọc/ghi được."
+              action: "Kiểm tra container postgres và postgres-exporter trên workload-vm2 cùng dung lượng đĩa dữ liệu."
+              dashboard: "/d/moni-container/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#workloaddatabasedown"

@@ -1,0 +1,55 @@
+name: moni-cloud
+
+# Cloud host on AWS EC2 t4g.micro (arm64 Graviton2, 1 GiB RAM):
+# - node-exporter listens ONLY on ${CLOUD_TAILSCALE_IP}:9100 (Tailscale node scrape and TCP
+#   vpn-tunnel probe); it is never published through Caddy.
+# - Alloy ships container logs and deadman/caddy journald to Loki on VM1 (LOG-02).
+# Caddy and deadman run under systemd (see Caddyfile, deadman.md).
+
+# F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
+# container; Loki keeps 14 days, so local json-file logs only need to be short.
+# Log options apply only to new containers: deploy with up -d --force-recreate.
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  node-exporter:
+    image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *default-logging
+    cpus: "0.15"
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+      - --web.listen-address=${CLOUD_TAILSCALE_IP:?CLOUD_TAILSCALE_IP chưa đặt trong .env}:9100
+    volumes:
+      - /:/host:ro,rslave
+
+  # LOG-02: ships container logs (and deadman/caddy journald on EC2) to Loki on VM1.
+  # Reads docker.sock (root-equivalent on this host): accepted for the lab, like cAdvisor.
+  alloy:
+    image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
+    restart: unless-stopped
+    # L8 (cơ sở S): đo 11/12 17:20: 65/128 MiB (51%); EC2 chỉ còn khoảng 430 MB RAM dùng được. Khoảng 2,5–3 lần mức dùng đo được, đủ dư lúc
+    # Alloy giữ log chờ Loki. Ngưỡng 70% của ContainerHighMemory giữ nguyên.
+    mem_limit: 192m
+    logging: *default-logging
+    cpus: "0.25"
+    command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    environment:
+      MONI_HOST: "cloud-workload"
+      LOKI_PUSH_URL: "http://${MONITORING_TS_IP:?MONITORING_TS_IP chưa đặt trong .env}:3100/loki/api/v1/push"
+    volumes:
+      - ../common/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - alloy-data:/var/lib/alloy/data
+
+volumes:
+  alloy-data:

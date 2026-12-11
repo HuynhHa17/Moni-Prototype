@@ -3,59 +3,55 @@
 Mỗi cảnh báo có `summary`, `description`, `action`, `dashboard` và `runbook`.
 Ngưỡng và `for` là giá trị khởi đầu cho lab, chốt lại ở BSL-01.
 
+Mỗi mục bên dưới có dòng **Cơ sở tham số** cho biết ngưỡng và `for` lấy từ đâu:
+
+- **C** (chuẩn): theo tài liệu công khai, có ghi nguồn.
+- **S** (suy ra): tính từ cấu hình của chính hệ thống, có ghi phép tính.
+- **Đ** (đặt tạm): chưa có số liệu, chờ baseline/EVAL. Không đổi các giá trị này trước khi đo.
+
 Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc loại nào:
 
 | `moni_state` | Ý nghĩa | Engine xử lý | Cảnh báo |
 |---|---|---|---|
-| `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown |
+| `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown, GpuLost |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
-| `buffering` | Đang chạy dự phòng (pin UPS) | `obs = BUFFERING`, tính `TTL` | UpsOnBattery, UpsBatteryLow |
-| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | ServerPsuRedundancyLost, RackTempHigh, RackHumidityOutOfRange, Gpu*, SwitchPortDown, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, ServiceSlo*, \*Anomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | GpuEccDoubleBit, GpuOverheat, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, CpuUsageAnomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
-Rule nào không có nhãn sẽ bị Engine coi là `down`; `tests/test_alert_rules.py`
-bắt buộc mọi rule (trừ Watchdog và Engine*) khai báo nhãn này.
+Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng thời nhãn `type` (`service` | `collection` | `noise`, MON-02) phân loại rõ lỗi dịch vụ, lỗi kênh thu thập và cảnh báo nhiễu/tài nguyên sớm. `tests/test_alert_rules.py` kiểm tra bắt buộc cả hai nhãn trên toàn bộ tập luật.
 
-| Cảnh báo | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
-|---|---|---|---|---|
-| ServiceHttpDown | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
-| HostDown | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
-| ServiceSloFastBurn | critical | `slo:http_error_ratio` (5m & 1h) > 1.44% (`14.4x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 2m | host, service, instance |
-| ServiceSloSlowBurn | warning | `slo:http_error_ratio` (30m & 6h) > 0.6% (`6x`), lưu lượng > 0.2 req/s, `up{job="podinfo"} == 1` | 15m | host, service, instance |
-| ContainerDown | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
-| ContainerHighMemory | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
-| HostHighCpu | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
-| HostHighMemory | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
-| FilesystemAlmostFull | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
-| FilesystemInodesAlmostFull | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
-| MainsPowerLost | critical | mọi UPS cùng `site` có `ups_output_source` 5 (battery) hoặc 2 (none), và ít nhất 1 UPS đang chạy pin hoặc pin cạn | 0s | site (nếu có), node=`mains` |
-| UpsOutputLost | critical | `ups_output_source{job="snmp"} == 2` (none) | 30s | host (= node UPS), instance |
-| UpsOnBattery | warning | `ups_output_source{job="snmp"} == 5` (battery) | 30s | host, instance |
-| UpsBatteryLow | critical | `ups_battery_status{job="snmp"} == 3` (low) | 30s | host, instance |
-| PduNoOutput | critical | `redfish_pdu_power_on == 0` hoặc điện áp đầu vào PDU = 0 V | 30s | host (= node PDU), instance, pdu |
-| ServerPowerOff | critical | `redfish_system_power_on == 0` | 30s | host (= node máy chủ), instance, system |
-| ServerPsuRedundancyLost | warning | `redfish_psu_input_ok == 0` khi máy chủ vẫn bật | 30s | host, instance, chassis, psu |
-| DcTelemetryMissing | warning | thiết bị `snmp` (UPS, cảm biến) / `redfish` trong inventory không có số liệu | 2m | job, host, target_id |
-| RackTempHigh | warning | `rack_temperature_celsius > 32` (ENTITY-SENSOR-MIB) | 1m | host, sensor |
-| RackHumidityOutOfRange | warning | `rack_humidity_percent` < 20 hoặc > 80 | 1m | host, sensor |
-| GpuOverheat | warning | `redfish_gpu_temperature_celsius > 85` | 1m | host, gpu |
-| GpuEccErrors | critical | `redfish_gpu_ecc_uncorrectable_total > 0` | 30s | host, gpu |
-| SwitchPortDown | warning | `if_oper_status != 1` khi `if_admin_status == 1` (IF-MIB) | 30s | host, ifIndex, ifDescr |
-| SwitchUnreachable | warning | switch trong inventory không trả bảng cổng IF-MIB | 30s | job, host, target_id |
-| ServerNetworkLinkDown | critical | mọi NIC của máy chủ `LinkDown` khi máy chủ vẫn bật | 90s | host |
-| ExporterDown | warning | `up{job=~"node\|cadvisor\|podinfo\|blackbox-exporter"} == 0` (webhook có EngineDown riêng) | 1m | job, instance, host |
-| ProbeScrapeFailed | warning | `up{job=~"http\|icmp"} == 0` | 1m | job, host, instance |
-| TargetMissing | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
-| PrometheusConfigReloadFailed | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
-| PrometheusRuleEvaluationFailures | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
-| AlertmanagerNotificationFailed | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0` | 2m | integration |
-| PrometheusTSDBNearCap | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
-| CpuUsageAnomaly | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
-| HttpTrafficAnomaly | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="podinfo"} == 1` | 10m | host, service, instance |
-| HttpLatencyAnomaly | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="podinfo"} == 1` | 10m | host, service, instance |
-| Watchdog | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
-| EngineDown | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
-| EngineLagging | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
-| EngineFailOpenRelay | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) `unless on () (up{job="webhook"} == 1)` | 1m | relayed_alert + nhãn của alert gốc |
+| Cảnh báo | Loại (`type`) | Mức độ | Điều kiện | for | Đối tượng (nhãn) |
+|---|---|---|---|---|---|
+| ServiceHttpDown | `service` | critical | `probe_success == 0` và `up{job="http"} == 1` | 1m | host, service, instance |
+| HostDown | `service` | critical | `probe_success{job="icmp"} == 0` và `up{job="icmp"} == 1` | 1m | host, instance |
+| ContainerDown | `service` | warning | Container trong inventory không có `container_last_seen` mới trong 60 giây, trong khi cAdvisor trên host `up = 1` | 1m | host, project, service |
+| ContainerHighMemory | `noise` | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
+| HostHighCpu | `noise` | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
+| HostHighMemory | `noise` | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
+| HostRebooted | `noise` | info | `max_over_time − min_over_time` của `node_boot_time_seconds` trong 15m > 60s | 0 | host, instance |
+| FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
+| FilesystemInodesAlmostFull | `noise` | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
+| ExporterDown | `collection` | warning | `up{job=~"node\|cadvisor\|blackbox-exporter\|cloud-api"} == 0` | 1m | job, instance, host |
+| ProbeScrapeFailed | `collection` | warning | `up{job=~"http\|icmp\|vpn-tunnel"} == 0` | 1m | job, host, instance |
+| TargetMissing | `collection` | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
+| PrometheusConfigReloadFailed | `collection` | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
+| PrometheusRuleEvaluationFailures | `collection` | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
+| AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0`; `integration="webhook"` im khi `EngineDown`/Engine chưa sẵn sàng/`cloud-ingress` down/`VpnTunnelDown` trong 10m | 2m | integration, reason |
+| PrometheusTSDBNearCap | `collection` | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
+| CpuUsageAnomaly | `noise` | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
+| WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
+| GpuLost | `service` | critical | `moni:gpu_expected` (inventory, `gpu_count`) không có `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` tương ứng, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
+| GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
+| GpuOverheat | `service` | warning | `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` | 2m | host, gpu, service=`gpu-<n>` |
+| VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
+| CloudCpuStealHigh | `noise` | warning | `CPU steal` trên Cloud (`path="tailscale"`) > 10% | 3m | host, environment |
+| CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
+| CloudCpuCreditsLow | `noise` | warning | `aws_ec2_cpucredit_balance_minimum{job="cloud-api"} < 20` (`path="public_api"`) | 5m | dimension_InstanceId, node=`cloud-workload` |
+| LogIngestionStopped | `collection` | warning | `(sum(rate(loki_distributor_lines_received_total[10m])) or vector(0)) == 0` | 10m | host, service |
+| Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
+| EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
+| EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
+| EngineTelegramSendFailing | `collection` | critical | `increase(moni_engine_telegram_errors_total{job="webhook"}[10m]) > 0` | 5m | job, instance, reason |
+| EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
@@ -66,10 +62,30 @@ Khi gốc của một sự cố vừa khôi phục, các triệu chứng của n
 `anomaly` đã gộp vào) chờ 30 giây (`RECOVERY_GRACE`) trước khi được mở thẻ
 riêng: Prometheus cần một vòng scrape để xóa chúng, tránh thẻ "ma" vài giây.
 
+**Giai đoạn hồi phục (ENG-07).** Một sự cố DOWN (gốc là nút DAG) đã khoá gốc
+không đóng ngay khi gốc hết lỗi. Engine ghi `incidents.recovering_since`, giữ
+sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
+
+| Thẻ | Khi nào | Nội dung thêm |
+|---|---|---|
+| 🔴 / 🟠 `[CRITICAL]` / `[WARNING]` | Gốc đang lỗi | Như cũ |
+| 🟢 `[RECOVERING]` | Gốc đã ổn, còn cảnh báo hệ quả firing | "Đang hồi phục từ `HH:MM:SS` · gốc đã ổn sau `X` phút · còn `N` cảnh báo hệ quả: …" |
+| ✅ `[RESOLVED]` | Hết hệ quả, hoặc hết thời gian giữ | "Đã đóng `HH:MM:SS`"; nếu hết giờ giữ mà còn hệ quả: "Hệ quả còn đang tự hết (không mở thẻ mới): …" |
+
+- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ContainerHighMemory` của `postgres-exporter` bật sau khi gốc `workload-vm2` hồi phục). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
+- ENG-10: trên **chính nút gốc**, chỉ cảnh báo có `alertname` đã nằm trong sự cố (cùng tín hiệu bật lại) mới vào sự cố này. Tín hiệu mới trên nút gốc (ví dụ `GpuEccDoubleBit` sau `GpuLost` ở `gpu-0`) là sự cố mới, thẻ mới.
+- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ. Chỉ khi tín hiệu mở lại nằm **trên chính nút gốc** (lỗi gốc quay lại) mới có thêm tin trả lời vào thẻ `🔁 Sự cố #N mở lại: <alertname>@<nút>` (có chuông); mở lại vì hệ quả ở nút khác (ví dụ đuôi cảnh báo bất thường của một nút thuộc vùng ảnh hưởng) chỉ sửa thẻ, không reo (L4). **Cơ sở S:** lỗi gốc quay lại là cảnh báo mới với người trực, mà Telegram không reo khi sửa tin; đuôi hệ quả của một sự cố đã báo thì không cần gọi người dậy lần nữa (lab 11/12, #51 và #56 reo 2 lần vì đuôi hệ quả).
+- Hết thời gian giữ mà còn cảnh báo `anomaly` firing thì các cảnh báo đó là **residual**: không mở hay tham gia thẻ mới cho tới khi tự resolved. Lần firing mới (`starts_at` mới) xử lý bình thường.
+- Gốc lỗi lại trong lúc hồi phục: thẻ quay về 🔴, không mở sự cố mới.
+- "↪ được thay thế" chỉ còn dùng khi đổi phiên bản DAG (ENG-04).
+- Chỉ số: `moni_engine_incidents_recovering` (gauge), `moni_engine_residual_suppressed_total` (counter).
+- MTTR đo theo `recovering_since − t0` (lúc gốc hết lỗi), không theo `resolved_at`.
+- **Cơ sở tham số:** `RECOVERY_HOLD` = 900 s (biến `MONI_RECOVERY_HOLD`) — **Đ** — đặt tạm, chờ benchmark đo độ dài phần "đuôi" sau khi gốc hồi phục.
+
 **Chống nhấp nháy tại nguồn (CLN-01).** `HostDown`, `ContainerDown`,
 `ServiceHttpDown`, `ExporterDown`, `ProbeScrapeFailed` và `VpnTunnelDown` có
-`keep_firing_for: 1m`; `HostHighCpu`, `CpuUsageAnomaly`, `HttpTrafficAnomaly`
-và `HttpLatencyAnomaly` có `keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
+`keep_firing_for: 1m`; `HostHighCpu` và `CpuUsageAnomaly` có
+`keep_firing_for: 5m`. Điều kiện tắt rồi bật lại
 trong khoảng đó vẫn là **một** cảnh báo, nên Engine không mở/đóng sự cố liên
 tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ thêm đúng bằng
 `keep_firing_for`; khi đo KPI "thời gian ghi nhận phục hồi" phải trừ khoảng này.
@@ -82,7 +98,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   **Inspect → Data** (lịch sử từng alert lẻ cũng có sẵn trong chuỗi `ALERTS`
   của Prometheus).
 - `dashboard` là đường dẫn tương đối của Grafana: ghép sau địa chỉ Grafana của
-  lab, ví dụ `http://<VM1>:3000` + `/d/moni-vm2/?var-host=workload-vm2`. Không
+  lab, ví dụ `http://<VM1>:3000` + `/d/moni-host/?var-host=workload-vm2`. Không
   ghi cố định IP vào cảnh báo.
 - Nội dung cảnh báo chỉ mô tả điều quan sát được. Nguyên nhân gốc được xác định
   sau khi kiểm tra, không suy ra từ cảnh báo.
@@ -100,17 +116,20 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   `up{job="icmp"} = 0` (`ProbeScrapeFailed`) hoặc target mất khỏi discovery
   (`TargetMissing`).
 - **Hết cảnh báo:** khi `probe_success{job="icmp"} = 1` với `up{job="icmp"} = 1`.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ServiceHttpDown
 
-- **Quan sát:** kiểm tra `/health` thất bại liên tục 1 phút, trong khi
-  Prometheus vẫn nhận kết quả probe. Người dùng gọi endpoint này có thể đang
-  nhận lỗi.
-- **Kiểm tra đầu tiên:** trên host đích `docker compose ps` trong `workload/`,
-  log container Nginx, `curl` tới URL trong nhãn `instance` từ VM1.
-- **Không kết luận:** host đã tắt (Node Exporter có thể vẫn chạy) hoặc
-  nguyên nhân là tài nguyên khi chưa có số liệu.
+- **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời `ok` (`service: cloud-ingress`, module `http_ingress`).
+  - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana). Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
+- **Tương quan trên DAG (`vpn-tunnel → cloud-workload → cloud-ingress`):**
+  - `/healthz` lỗi nhưng `node-exporter` của `EC2` vẫn scrape được qua Tailscale → gốc **`cloud-ingress`** (Caddy). Kiểm `systemctl status caddy` trên `EC2`, log Caddy ở journald (`journalctl -u caddy`).
+  - `/healthz` lỗi cùng `HostDown` của `cloud-workload` → gốc là **`cloud-workload`**, `cloud-ingress` thuộc `IMPACTED`.
+  - `/healthz` vẫn đạt khi `VpnTunnelDown` → EC2 còn sống, chỉ đường Tailscale đứt; gốc **`vpn-tunnel`**.
+- **Kiểm tra đầu tiên:** trên host đích chạy `docker compose ps`, xem log container tương ứng và `curl` tới URL trong nhãn `instance` từ `VM1`.
 - **Hết cảnh báo:** khi probe mới thành công với `up = 1`.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp). Topology `cloud-ingress` phụ thuộc `cloud-workload` — **S**: Caddy chạy trên chính EC2.
 
 ## ContainerDown
 
@@ -120,7 +139,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   project/service và host, không dùng container ID hoặc tên sinh ra khi
   container được tạo.
 - **Kiểm tra đầu tiên:** trên VM workload, chạy
-  `sudo docker compose --env-file .env -f workload/compose.yaml ps` và lệnh
+  `sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml ps` và lệnh
   tương ứng với `logs <service>` từ thư mục repo; đối chiếu nhãn
   `com.docker.compose.project` và
   `com.docker.compose.service` với inventory. Kiểm tra thêm
@@ -137,12 +156,15 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   thực tế trên từng phiên bản cAdvisor trước khi chốt vận hành. Với `for: 1m`,
   thời gian firing tối thiểu xấp xỉ freshness + 1 phút, chưa kể chu kỳ scrape,
   evaluation và Alertmanager.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ContainerHighMemory
 
 - **Quan sát:** cAdvisor working set của một container có Compose labels vượt
   70% memory limit hữu hạn liên tục 2 phút. Đây là ngưỡng provisional cho lab,
   không phải giới hạn hiệu năng đã được thống nhất.
+- **Trên thẻ:** dòng "Tín hiệu" ghi `ContainerHighMemory@<host>/<service Compose>`,
+  ví dụ `ContainerHighMemory@workload-vm2/alloy` (L7), để biết container nào.
 - **Kiểm tra đầu tiên:** trên VM1 đối chiếu
   `container_memory_working_set_bytes` và
   `container_spec_memory_limit_bytes` theo cùng host/project/service/container.
@@ -159,6 +181,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Ngưỡng:** 70% trong 2 phút là provisional M2; so với baseline lab và hiệu
   chỉnh qua BSL-01. Không làm cạn RAM host hoặc tăng tải tới hard limit trong
   bài thử.
+- **Cơ sở tham số:** > 70 % `mem_limit`, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: RSS từng container so với limit).
 
 ## HostHighCpu
 
@@ -170,6 +193,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** dịch vụ lỗi hoặc chậm nếu probe HTTP vẫn đạt.
 - **Hết cảnh báo:** khi trung bình 2 phút xuống dưới **75%** (không phải 85%),
   hoặc khi mất `up = 1`.
+- **Cơ sở tham số:** > 85 % (hạ còn 75 % mới hết), `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: p99/max CPU từng máy).
 
 ## FilesystemAlmostFull
 
@@ -180,6 +204,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   trước khi xóa dữ liệu.
 - **Không kết luận:** ứng dụng đã lỗi ghi nếu ứng dụng không dùng mount đó.
 - **Hết cảnh báo:** khi mức dùng xuống dưới 90% với `up = 1`.
+- **Cơ sở tham số:** > 90 %, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (90 % là quy ước phổ biến, chưa có số liệu; baseline: tốc độ tăng đĩa → thời gian từ 90 % tới đầy).
 
 ## ExporterDown
 
@@ -192,6 +217,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** host đã tắt (cần HostDown, HST-01) hoặc dịch vụ vẫn ổn.
 - **Hết cảnh báo:** khi scrape thành công trở lại. Các cảnh báo CPU/disk của
   target đó không đánh giá trong lúc mất scrape.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## ProbeScrapeFailed
 
@@ -203,17 +229,19 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** dịch vụ HTTP lỗi hoặc vẫn đạt.
 - **Hết cảnh báo:** khi Prometheus nhận lại kết quả probe; xem probe mới để
   biết HTTP đạt hay lỗi.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## TargetMissing
 
 - **Quan sát:** target có trong inventory kỳ vọng (`expected.rules.yml`, sinh
-  bởi `scripts/render_targets.py`) nhưng Prometheus không còn series `up`
+  bởi `src/tools/render_targets.py`) nhưng Prometheus không còn series `up`
   liên tục 2 phút: target mất khỏi service discovery hoặc bị relabel loại.
-- **Kiểm tra đầu tiên:** chạy lại `scripts/render_targets.py`, xem
+- **Kiểm tra đầu tiên:** chạy lại `src/tools/render_targets.py`, xem
   `.runtime/prometheus/targets` và trang Targets của Prometheus.
 - **Không kết luận:** host hay dịch vụ ổn vì các cảnh báo khác đã hết firing;
   chúng hết vì không còn dữ liệu.
 - **Hết cảnh báo:** khi series `up` của target xuất hiện lại.
+- **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## HostHighMemory
 
@@ -221,6 +249,16 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** chạy `free -h`, `ps -eo pid,comm,%mem --sort=-%mem | head` hoặc `docker stats --no-stream` trên host đích.
 - **Không kết luận:** dịch vụ đã chết OOM nếu container và probe HTTP vẫn bình thường.
 - **Hết cảnh báo:** khi mức sử dụng RAM xuống dưới 90% với `up = 1`.
+- **Cơ sở tham số:** > 90 %, `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: phân bố RAM từng máy, nhất là EC2 1 GiB).
+
+## HostRebooted
+
+- **Quan sát:** `node_boot_time_seconds` của host đổi trong 15 phút gần nhất, tức máy vừa khởi động lại. Mức `info`: chỉ ghi nhận, ra thẻ 🟡, không báo động.
+- **Kiểm tra đầu tiên:** nếu không có lịch bảo trì, chạy `journalctl -b -1 -p err` và `last -x reboot | head` trên host để tìm nguyên nhân (kernel panic, mất điện, OOM).
+- **Không kết luận:** dịch vụ đang lỗi; sau reboot hãy xem `docker ps` và các probe để chắc mọi container đã `Up`.
+- **Hết cảnh báo:** tự hết sau 15 phút, khi cửa sổ không còn chứa thời điểm khởi động cũ.
+- **Không bắt được:** máy tắt lâu hơn 15 phút (không còn mẫu cũ trong cửa sổ); trường hợp đó đã có `HostDown`.
+- **Cơ sở tham số:** ngưỡng chênh > 60 s — **S**: lớn hơn nhiều độ nhích của `node_boot_time_seconds` khi NTP chỉnh giờ (cỡ 1 s), còn reboot thật làm giá trị nhảy bằng cả thời gian chạy trước đó. Cửa sổ `15m` — **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## FilesystemInodesAlmostFull
 
@@ -228,6 +266,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** chạy `df -i <mountpoint>` và tìm thư mục chứa nhiều file nhỏ (log/cache/tmp) để xử lý an toàn.
 - **Không kết luận:** dung lượng byte cũng đã đầy; hai chỉ số độc lập nhau.
 - **Hết cảnh báo:** khi tỷ lệ sử dụng inode xuống dưới 90% với `up = 1`.
+- **Cơ sở tham số:** > 90 %, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (như FilesystemAlmostFull).
 
 ## PrometheusConfigReloadFailed
 
@@ -235,6 +274,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** chạy `promtool check config` và `promtool check rules`, kiểm tra log container `prometheus` trên VM1.
 - **Không kết luận:** Prometheus đã dừng; Prometheus vẫn chạy với bản cấu hình hợp lệ trước đó.
 - **Hết cảnh báo:** sau khi sửa lỗi cú pháp và reload cấu hình thành công.
+- **Cơ sở tham số:** `== 0` — **S**: metric nhị phân, 0 = lần nạp cấu hình gần nhất thất bại. `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## PrometheusRuleEvaluationFailures
 
@@ -242,13 +282,21 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** mở trang Rules của Prometheus và xem log container `prometheus` để tìm biểu thức PromQL lỗi (thường do xung đột nhãn `many-to-many`).
 - **Không kết luận:** toàn bộ cảnh báo bị mất; chỉ rule lỗi không đánh giá được.
 - **Hết cảnh báo:** khi không còn lượt đánh giá lỗi trong cửa sổ 5 phút.
+- **Cơ sở tham số:** `increase[5m] > 0` — **S**: bất kỳ lỗi tính rule nào cũng là lỗi (ngưỡng 0). `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## AlertmanagerNotificationFailed
 
-- **Quan sát:** Alertmanager không gửi được thông báo tới kênh tích hợp (`webhook`, `telegram`, ...) trong 5 phút gần nhất.
+- **Quan sát:** Alertmanager không gửi được thông báo tới một kênh trong 5 phút gần nhất. Alertmanager 0.28.1 chỉ xuất nhãn `integration` và `reason`, **không có `receiver_name`** (đã kiểm `/metrics` trên VM1, L12b), nên Engine và deadman cùng là `integration="webhook"`, không tách được bằng metric. Vì vậy lỗi `webhook` bị im khi **nguyên nhân đã có cảnh báo** trong 10 phút gần nhất (L12, L12b):
+  - `EngineDown` bắn hoặc `moni_engine_ready == 0`: Engine tắt, Alertmanager còn gửi lại một lúc sau khi Engine lên;
+  - `probe_success{service="cloud-ingress"} == 0`: Caddy hỏng, đường public tới deadman mất (thẻ `cloud-ingress`, L10);
+  - `VpnTunnelDown`: đường Tailscale tới deadman mất.
+
+  Lỗi của kênh khác (`telegram`, …) luôn bắn. Điểm mù: deadman tự hỏng trong khi Engine, Caddy, VPN đều khoẻ thì rule bắn, nhưng trường hợp đó là lỗi gửi thật.
+- **Đường báo:** chỉ `telegram-direct`, không qua Engine (`BYPASS_ALERTS` của Engine và Reconciler, không vào `EngineFailOpenRelay`), vì nó nói về chính đường gửi tới Engine.
 - **Kiểm tra đầu tiên:** kiểm tra log `alertmanager`, trạng thái `webhook` (`/health`), sức khỏe PostgreSQL hoặc kết nối mạng/token Telegram.
 - **Không kết luận:** sự cố đã được xử lý; người trực hoặc kho lịch sử có thể đang bị thiếu bản ghi.
 - **Hết cảnh báo:** khi không còn lượt gửi thất bại trong cửa sổ 5 phút.
+- **Cơ sở tham số:** `increase[5m] > 0` — **S**: bất kỳ lần gửi lỗi nào cũng là lỗi (ngưỡng 0). Cửa sổ loại trừ 10 phút sau `EngineDown` — **S**: dài hơn `repeat_interval` 5m của Alertmanager, đủ để các lượt gửi lại dồn ứ hết. `for: 2m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## PrometheusTSDBNearCap
 
@@ -256,20 +304,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Kiểm tra đầu tiên:** mở trang TSDB Status của Prometheus kiểm tra số series và cardinality của các nhãn; kiểm tra dung lượng đĩa còn lại trên VM1.
 - **Không kết luận:** Prometheus đã ngừng ghi; TSDB sẽ tự cắt dữ liệu cũ sớm hơn 60 ngày khi chạm trần.
 - **Hết cảnh báo:** khi dung lượng TSDB giảm xuống dưới 85% mức trần.
-
-## ServiceSloFastBurn
-
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `podinfo` vượt 1.44% (`14.4x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ ngắn `5m` và cửa sổ dài `1h`, với lưu lượng thực tế > `0.2 req/s` và `up{job="podinfo"} == 1`. Phát hiện lỗi một phần của dịch vụ ngay cả khi một số probe Blackbox đơn lẻ vẫn trả về `200 OK`.
-- **Kiểm tra đầu tiên:** trên `{{ $labels.host }}` xem log container `podinfo` và `nginx` (`sudo docker compose --env-file .env -f workload/compose.yaml logs --tail=100 podinfo nginx`), đối chiếu tốc độ lỗi theo mã trạng thái và tài nguyên CPU/RAM của container.
-- **Không kết luận:** toàn bộ dịch vụ đã sập hoàn toàn (xem thêm `ServiceHttpDown`) hoặc host đã tắt; nếu `up{job="podinfo"} == 0` thì rule này không đánh giá (xử lý `ExporterDown` trước). Các đợt lưu lượng rất thấp (`<= 0.2 req/s`, bao gồm chỉ có probe Blackbox định kỳ 15 giây) cố ý bị lọc bởi low-traffic guard để tránh báo giả.
-- **Hết cảnh báo:** ngay khi tỷ lệ lỗi 5xx trong cửa sổ ngắn `5m` giảm xuống `<= 1.44%` với `up = 1` (không phải chờ hết cửa sổ `1h`).
-
-## ServiceSloSlowBurn
-
-- **Quan sát:** tỷ lệ phản hồi HTTP 5xx từ `podinfo` duy trì trên 0.6% (`6x` tốc độ đốt Error Budget của SLO `99.9%`) đồng thời trên cả cửa sổ `30m` và `6h`, với lưu lượng > `0.2 req/s` liên tục ít nhất 15 phút.
-- **Kiểm tra đầu tiên:** kiểm tra xu hướng lỗi rải rác trong log `podinfo` và `nginx` trên host đích, kiểm tra độ trễ upstream và mức bão hòa tài nguyên.
-- **Không kết luận:** sự cố khẩn cấp làm gián đoạn ngay lập tức toàn bộ người dùng (mức `warning` cảnh báo sớm nguy cơ cạn Error Budget nếu để kéo dài).
-- **Hết cảnh báo:** khi tỷ lệ lỗi trong cửa sổ `30m` giảm xuống `<= 0.6%` với `up = 1`.
+- **Cơ sở tham số:** `> 0.85` của 5 GiB — **S**: mẫu số lấy từ `--storage.tsdb.retention.size=5GB` trong compose VM1; 85 % chừa 0,75 GiB trước khi Prometheus tự xoá dữ liệu cũ. Tỉ lệ 85 % và `for: 5m` là **Đ** — đặt tạm, chờ baseline/EVAL.
 
 ## CpuUsageAnomaly
 
@@ -283,24 +318,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   (`moni_state: anomaly`), không lan truyền theo sơ đồ.
 - **Giới hạn:** cần ít nhất 3 giờ dữ liệu nền; tải đổi lâu dài sẽ trở thành
   nền mới sau vài giờ (khi đó để `HostHighCpu` lo phần ngưỡng tuyệt đối).
-
-## HttpTrafficAnomaly
-
-- **Quan sát:** số request/giây của dịch vụ lệch hơn 3 độ lệch chuẩn so với
-  nền 6 giờ và chênh hơn 50%, liên tục 10 phút. Giá trị âm là sụt lưu lượng,
-  dương là tăng vọt.
-- **Kiểm tra đầu tiên:** nếu sụt, kiểm tra nguồn gửi tải và đường vào nginx;
-  nếu tăng, xem log truy cập nginx tìm client hoặc đường dẫn mới.
-- **Không kết luận:** dịch vụ sập; khi sập thật đã có `ServiceHttpDown`.
-- **Giới hạn:** bỏ qua dịch vụ có nền dưới 0.2 req/s.
-
-## HttpLatencyAnomaly
-
-- **Quan sát:** độ trễ p95 lệch hơn 3 độ lệch chuẩn so với nền 6 giờ, gấp ít
-  nhất 1,5 lần và chậm hơn ít nhất 50 ms, liên tục 10 phút.
-- **Kiểm tra đầu tiên:** CPU/RAM container podinfo và host cùng thời điểm, log
-  podinfo tìm request chậm.
-- **Không kết luận:** dịch vụ lỗi; probe HTTP và tỷ lệ 5xx mới cho biết điều đó.
+- **Cơ sở tham số:** z > 3, chênh > 0,15, TB 5m so với 6h, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (z > 3 là quy ước 3-sigma; kiểm bằng EVAL-A/EVAL-B).
 
 ## Watchdog
 
@@ -312,19 +330,21 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   `EngineLagging`.
 - **Không kết luận:** hệ thống khỏe chỉ vì Watchdog đang firing.
 - **Hết cảnh báo:** không bao giờ; nếu nó tắt thì Prometheus hoặc rule đã hỏng.
+- **Cơ sở tham số:** `vector(1)`, không có `for` — **S**: dead man's switch phải luôn bắn; deadman trên EC2 báo khi tín hiệu này ngừng.
 
 ## EngineDown
 
 - **Quan sát:** Prometheus không scrape được webhook (`up{job="webhook"} == 0`)
   hoặc target biến mất (`absent`), liên tục 1 phút. Đi thẳng Telegram qua
   `telegram-direct`.
-- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps webhook`
+- **Kiểm tra đầu tiên:** `docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook`
   và `logs --tail=100 webhook` trên VM1; `/health` của webhook; scrape job
   `webhook` trong `prometheus.yml`.
 - **Không kết luận:** không có sự cố hạ tầng nào khác; trong lúc Engine chết
   thì cảnh báo không được tương quan và không có thẻ mới. Khi Engine khởi động
   lại, Reconciler tự gọi `GET /api/v2/alerts` để bù cảnh báo bỏ lỡ.
 - **Hết cảnh báo:** khi scrape webhook thành công trở lại.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
 ## EngineLagging
 
@@ -335,33 +355,49 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 - **Không kết luận:** Engine đã chết (đó là EngineDown) hay Alertmanager hỏng
   hẳn; cần xem cả hai phía.
 - **Hết cảnh báo:** khi một Watchdog đi qua Engine trở lại.
+- **Cơ sở tham số:** `> 300 s`, `for: 2m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: độ trễ xử lý tối đa thực tế của Engine).
+
+## EngineTelegramSendFailing
+
+- **Quan sát:** Engine gọi Telegram thất bại liên tục ít nhất 5 phút (`moni_engine_telegram_errors_total` tăng trong cửa sổ 10 phút). Nhãn `reason`: `chat_migrated` (nhóm lên supergroup, chat ID đổi), `rate_limited` (429), `other` (bot bị kick, token sai, mạng).
+- **Đường báo:** `telegram-direct`, không qua Engine (`BYPASS_ALERTS`). Nếu chính kênh Telegram hỏng (cùng bot, cùng chat) thì tin này cũng không tới: khi đó hb-a ngừng ping (`moni-hb-a.sh` không ping khi rule này hoặc `AlertmanagerNotificationFailed` đang active) và healthchecks.io báo qua **bot riêng** của nó, kênh duy nhất không dùng chung bot và chat với Moni.
+- **Kiểm tra đầu tiên:** log webhook trên `VM1`. Với `chat_migrated` có dòng ERROR `chat ID đã đổi thành <id>, cập nhật TELEGRAM_CHAT_ID`: sửa `TELEGRAM_CHAT_ID` trong `.env` của `VM1` và `/etc/moni-deadman/deadman.env` trên `EC2`, rồi restart webhook, alertmanager và deadman. Engine **không** tự đổi chat ID: quyết định đó thuộc người vận hành.
+- **Gửi lại (L2):** theo từng sự cố, Telegram từ chối vĩnh viễn (400/401/403) thì Engine chờ 5 s, 10 s, 20 s … tối đa 300 s mới gọi lại; 429 thì chờ đúng `retry_after`; gửi được thì xoá bộ đếm. Những vòng bị bỏ qua vì đang chờ không tính là lỗi. **Cơ sở S:** lỗi vĩnh viễn không tự hết, gửi lại mỗi vòng 5 s chỉ dội Telegram và log (lab 11/12, sự cố #48: 45 lần gửi lỗi trong 4 phút); trần 300 s vẫn giữ bộ đếm lỗi tăng trong cửa sổ 10 phút của rule.
+- **Không kết luận:** sự cố đã được báo; trong lúc rule này bắn, thẻ sự cố mới có thể không tới ai.
+- **Hết cảnh báo:** khi không còn lỗi Telegram mới trong 10 phút.
+- **Cơ sở tham số:** `increase[10m] > 0`, `for: 5m` — **S** (L1, lab 11/12: chat ID đổi, khoảng 30 phút không thẻ nào tới mà không có cảnh báo). Lỗi Telegram của Engine được gửi lại sau vài giây, nên một kênh hỏng làm bộ đếm tăng liên tục; `for: 5m` để một lỗi mạng ngắn tự hết không thành tin. Lưu ý: chỉ một lỗi lẻ cũng giữ `increase[10m] > 0` đủ 10 phút, nên vẫn có thể bắn ở phút thứ 5–10.
 
 ## EngineFailOpenRelay
 
 - **Quan sát:** Engine ngừng được Prometheus thu thập (`up{job="webhook"} != 1`)
   **hoặc** tiến trình vẫn sống nhưng mất kết nối PostgreSQL
   (`moni_engine_ready{job="webhook"} == 0`) liên tục 1 phút. Mọi alert đang
-  **firing** (không tính alert còn pending, `Watchdog`, `Engine*` và
-  `ExternalDeadmanDown`) được Prometheus chuyển thẳng qua `telegram-direct`,
+  **firing** (không tính alert còn pending, `Watchdog` và `Engine*`) được Prometheus chuyển thẳng qua `telegram-direct`,
   gom một tin mỗi phút (`group_by: ['alertname']`, `group_interval: 1m`,
   `repeat_interval: 30m`). Nhãn `relayed_alert` giữ tên alert gốc; tin Telegram
   ghi `[FIRING] <tên gốc> (<severity>)` và tóm tắt `[FAIL-OPEN] <tên gốc> (<host>)`.
-- **Kiểm tra đầu tiên:** `docker compose -f monitoring/compose.yaml ps webhook postgres`
+- **Kiểm tra đầu tiên:** `docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook postgres`
   và logs `webhook`/`postgres`; song song xử lý alert gốc theo runbook của nó.
 - **Không kết luận:** các alert này độc lập với nhau (chưa được tương quan nên
   không có gốc chung và không có vùng ảnh hưởng).
 - **Hết cảnh báo:** khi `up{job="webhook"} == 1` và `moni_engine_ready == 1`
   trở lại, hoặc khi alert gốc hết firing.
+- **Cơ sở tham số:** `for: 1m` — **S**: bằng `for` của `EngineDown`, để chuyển tiếp chỉ bắt đầu khi Engine đã được xác nhận không sẵn sàng.
 
-## ExternalDeadmanDown
+## LogIngestionStopped
 
-- **Quan sát:** Prometheus trên `VM1` không scrape được `/healthz` của tiến trình
-  `deadman` ngoài miền lỗi trên EC2 (`up{job="deadman"} == 0`) liên tục 2 phút.
-- **Kiểm tra đầu tiên:** trạng thái `systemctl status moni-deadman` trên EC2 và
-  kết nối Tailscale/HTTPS từ `VM1` sang EC2.
-- **Không kết luận:** `VM1` đã sập — `VM1` vẫn đang chạy nhưng kênh báo động
-  ngoài miền lỗi hiện mất khả năng canh chừng nếu `VM1` sập sau đó.
-- **Hết cảnh báo:** khi `VM1` scrape được `/healthz` của `deadman` trở lại.
+- **Quan sát:** Loki trên `VM1` không nhận được dòng log nào từ cả 3 máy trong
+  10 phút (`loki_distributor_lines_received_total` không tăng), hoặc Prometheus
+  không còn thấy số liệu này (Loki đã dừng).
+- **Kiểm tra đầu tiên:** trên `VM1` chạy `docker compose ps loki alloy` và
+  `docker compose logs --tail 50 loki`; trên VM2/EC2 xem
+  `docker compose logs --tail 50 alloy` và thử `curl -s http://<MONITORING_TS_IP>:3100/ready`
+  qua Tailscale.
+- **Không kết luận:** dịch vụ đang lỗi. Cảnh báo này chỉ nói log tập trung đang
+  mất, nên link **Log** trên thẻ sự cố sẽ không có dữ liệu mới; metric và cảnh
+  báo khác vẫn chạy bình thường.
+- **Hết cảnh báo:** khi Loki nhận lại dòng log (Alloy đẩy tiếp sau khi Loki lên).
+- **Cơ sở tham số:** cửa sổ `[10m]`, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: khoảng im lặng log tự nhiên dài nhất).
 
 ## VpnTunnelDown
 
@@ -375,173 +411,60 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
   máy Cloud; trạng thái instance trên bảng điều khiển của nhà cung cấp Cloud.
 - **Không kết luận:** máy ảo Cloud đã sập; từ VM1 không còn đường nào để biết.
 - **Hết cảnh báo:** khi ít nhất một target qua Tailscale phản hồi trở lại.
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
-## MainsPowerLost
+## GpuLost
 
-- **Quan sát:** mọi UPS của cùng một site (nhóm theo nhãn `site`; không có
-  nhãn thì cả lab là một site) đều đang chạy pin (`upsOutputSource = battery`)
-  hoặc đã ngắt nguồn ra (`none`), và ít nhất một UPS thật sự đang chạy pin hoặc
-  báo pin cạn (`upsBatteryStatus = depleted`). Hai UPS cùng hỏng phần cứng
-  (không có nguồn ra, pin không ở trạng thái cạn) **không** tính là mất điện lưới.
-- **Engine:** `moni_state=down` tại node `mains` (nhãn `node`), cha chung của
-  `ups-a` và `ups-b`. Một lần mất điện toàn site ra **1** sự cố gốc `mains`; các
-  UPS, PDU và `dc01-srv01` là `AT_RISK` kèm TTL pin, rồi chuyển `IMPACTED` khi
-  pin cạn, trên cùng thẻ (ENG-09). Chỉ một UPS chạy pin (`simctl on-battery
-  ups-a`) thì rule không bật, sự cố vẫn có gốc `ups-a`.
-- **Vì sao `for: 0s`:** UPS được scrape lệch nhau tối đa 30 giây. Rule phải tới
-  Engine không muộn hơn `UpsOnBattery` (`for: 30s`) của UPS thấy trước, để sự
-  cố mở ở `mains` ngay từ đầu. Nếu UpsOnBattery vẫn tới trước vài mili giây, sự
-  cố của nó được dời gốc sang `mains` và giữ nguyên thẻ.
-- **Kiểm tra đầu tiên:** điện lưới, aptomat tổng, máy phát; theo dõi thời gian
-  pin trên thẻ để tắt có kiểm soát.
-- **Hết cảnh báo:** khi ít nhất một UPS của site về lại điện lưới.
+- **Quan sát:** một GPU có trong inventory (`moni:gpu_expected{host, gpu, service}`, sinh từ `gpu_count` của host có profile `gpu`, mặc định 1) không có series `DCGM_FI_DEV_GPU_TEMP{job="gpu"}`, trong khi exporter vẫn trả lời (`up{job="gpu"} == 1`), liên tục 1 phút. Cảnh báo giữ suốt thời gian GPU vắng (L3: bản cũ dùng cửa sổ 10 phút nên tự hết sau 10 phút dù GPU vẫn mất, sự cố #48). Trên lab là `gpu-sim` lỗi `lost` (XID 79 trong 60 giây rồi GPU biến mất); trên máy thật là GPU rớt khỏi bus PCIe.
+- **Engine:** nhãn `service="gpu-<n>"` (gắn ở `metric_relabel_configs` của job `gpu`) đưa cảnh báo vào nút `gpu-0` của DAG (`depends_on: workload-vm2`). Gốc `gpu-0`, không có vùng ảnh hưởng; không đánh dấu cả `workload-vm2`.
+- **Không kết luận:** exporter chết — khi đó `up{job="gpu"} == 0` và là việc của `ExporterDown`, rule này không bắn.
+- **Kiểm tra đầu tiên:** XID gần nhất trên dashboard GPU, `nvidia-smi` và `dmesg` trên máy chủ GPU. Lab: `./demo.sh gpu-lost stop`.
+- **Hết cảnh báo:** khi series GPU xuất hiện lại.
+- **Cơ sở tham số:** so với inventory, `for: 1m` — **S**: inventory nói máy có bao nhiêu GPU (cùng cách với `moni:container_expected`), nên GPU vắng bao lâu thì cảnh báo bấy lâu; `for: 1m` (4 lần scrape) để không bắn vì một lần scrape hụt. Biểu thức chỉ dùng metric chuẩn của dcgm-exporter nên dùng được cho GPU thật; thêm GPU thì tăng `gpu_count`.
 
-## UpsOutputLost
+## GpuEccDoubleBit
 
-- **Quan sát:** UPS báo `upsOutputSource = none` (UPS-MIB) liên tục 30 giây,
-  tức UPS hỏng hoặc pin đã cạn sau một lần chạy pin.
-- **Engine:** `moni_state=down` tại node UPS; PDU cùng nhánh thành `IMPACTED`,
-  `dc01-srv01-power` và `sw-01` (cổng `K_OF_N k=1`) chỉ `DEGRADED` khi nhánh kia
-  còn điện, nên `dc01-srv01` vẫn chạy.
-- **Kiểm tra đầu tiên:** trên lab, `workload/dc-sim/simctl status` ở VM2; với UPS
-  thật, màn hình/nhật ký UPS và aptomat đầu vào.
-- **Hết cảnh báo:** khi UPS cấp điện ra trở lại (`normal` hoặc `battery`).
-
-## UpsOnBattery
-
-- **Quan sát:** `upsOutputSource = battery` liên tục 30 giây: mất điện lưới
-  nhưng thiết bị phía sau vẫn có điện.
-- **Engine:** `moni_state=buffering`; Prometheus tính số giây pin còn lại từ
-  `ups_battery_runtime_seconds{ups="<node>"}` (bản ghi trong `rules/dc.yml`,
-  `upsEstimatedMinutesRemaining × 60`) và gắn vào annotation `ttl_seconds`.
-  Engine đọc `TTL = ttl_seconds − (now − last_received_at)` để báo nhóm
-  `AT_RISK` kèm thời gian còn lại (thiếu hoặc không phải số thì `TTL = ?`, node
-  vẫn `AT_RISK` — CLN-04).
-- **Kiểm tra đầu tiên:** nguồn lưới của nhánh này; ước lượng thời gian pin.
-- **Hết cảnh báo:** khi UPS về điện lưới, hoặc chuyển thành UpsOutputLost khi
-  pin cạn.
-- **Pin cạn (ENG-09):** UpsOnBattery hết ngay khi pin cạn, còn UpsOutputLost
-  phải đủ 30 giây mới bật. Engine giữ sự cố của gốc đang chạy pin thêm 90 giây
-  (`BUFFERING_HOLD`) chờ tín hiệu sập: cùng sự cố, cùng thẻ được nâng mức,
-  `AT_RISK` thành `IMPACTED`, không mở sự cố mới. Đổi lại, khi UPS về điện
-  lưới thật thì thẻ chuyển ✅ RESOLVED chậm tối đa 90 giây. Dấu vết trong CSDL:
-
-  ```sql
-  SELECT ev.received_at, ep.alertname, ev.status, ev.outcome, ie.incident_id
-  FROM events ev JOIN episodes ep ON ep.id = ev.episode_id
-  JOIN incident_episodes ie ON ie.episode_id = ep.id
-  WHERE ep.alertname IN ('UpsOnBattery', 'UpsBatteryLow', 'UpsOutputLost')
-  ORDER BY ev.id;
-  ```
-
-## UpsBatteryLow
-
-- **Quan sát:** `upsBatteryStatus = low` liên tục 30 giây (dc-sim báo low khi
-  còn dưới 300 giây pin).
-- **Engine:** vẫn là `buffering` trên cùng node UPS, mức `critical`.
-- **Kiểm tra đầu tiên:** tắt có kiểm soát tải phía sau hoặc chuyển tải sang
-  nhánh nguồn còn lại.
-- **Hết cảnh báo:** khi pin hồi phục/điện lưới trở lại, hoặc UPS ngắt nguồn ra
-  (UpsOutputLost thay thế).
-
-## PduNoOutput
-
-- **Quan sát:** Redfish của PDU báo `PowerState Off` hoặc đầu vào `0 V`
-  liên tục 30 giây.
-- **Không kết luận:** PDU hỏng. Nếu UPS cùng nhánh cũng có UpsOutputLost thì
-  Engine gom về một sự cố gốc ở UPS; PDU chỉ là nạn nhân (`IMPACTED`).
-- **Kiểm tra đầu tiên:** `PowerState` và `Mains/AC1` của PDU, rồi UPS cấp cho nó.
-- **Hết cảnh báo:** khi PDU bật và đầu vào có điện.
-
-## ServerPowerOff
-
-- **Quan sát:** BMC báo `PowerState Off` liên tục 30 giây (lab: cả hai PSU
-  mất điện).
-- **Engine:** `moni_state=down` tại `dc01-srv01`; nếu cả `pdu-a` và `pdu-b`
-  đều đang sập, sự cố gốc nằm ở phía nguồn và máy chủ là `IMPACTED`.
-- **Kiểm tra đầu tiên:** PDU A/B và UPS phía trên trước khi bật lại máy chủ.
-- **Hết cảnh báo:** khi BMC báo `PowerState On`.
-
-## ServerPsuRedundancyLost
-
-- **Quan sát:** một PSU của máy chủ mất điện đầu vào trong khi máy chủ vẫn
-  chạy, liên tục 30 giây.
-- **Engine:** `moni_state=anomaly`: không lan truyền; được gộp vào sự cố nguồn
-  đang mở (ví dụ UPS B hỏng) vì máy chủ nằm trong nhánh của gốc.
-- **Kiểm tra đầu tiên:** nhánh PDU/UPS cấp cho PSU ghi trong nhãn `psu`.
-- **Hết cảnh báo:** khi PSU có điện trở lại hoặc máy chủ tắt hẳn (ServerPowerOff).
-
-## DcTelemetryMissing
-
-- **Quan sát:** thiết bị có `profiles: [snmp]` hoặc `[redfish]` trong inventory
-  nhưng không có `ups_output_source` / `redfish_up == 1` ít nhất 2 phút.
-- **Engine:** `moni_state=unknown`: điện của thiết bị **chưa xác định**, không
-  phải đã mất điện.
-- **Kiểm tra đầu tiên:** container `dc-sim` trên VM2
-  (`docker compose -f workload/compose.yaml --profile sim ps`), `snmp-exporter`
-  và `redfish-exporter` trên VM1, tường lửa VM2 cho UDP 1161-1164 và TCP
-  8001-8003 từ VM1.
-- **Hết cảnh báo:** khi số liệu nguồn của thiết bị quay lại.
-
-## RackTempHigh
-
-- **Quan sát:** cảm biến tủ `rack-01-env` (ENTITY-SENSOR-MIB, sensor 1,
-  `entPhySensorType = celsius`) báo trên 32 °C liên tục 1 phút.
-- **Engine:** `anomaly` trên node `rack-01-env`: thẻ "Bất thường" riêng, không
-  lan truyền.
-- **Kiểm tra đầu tiên:** điều hòa, quạt, cửa tủ; nhiệt độ GPU của `dc01-srv01`.
-- **Hết cảnh báo:** khi nhiệt độ về dưới 32 °C (lab: `simctl temp 24`).
-
-## RackHumidityOutOfRange
-
-- **Quan sát:** độ ẩm tương đối (sensor 2, `percentRH`) dưới 20% hoặc trên 80%
-  liên tục 1 phút.
-- **Kiểm tra đầu tiên:** máy tạo/hút ẩm, điều hòa phòng máy.
-- **Hết cảnh báo:** khi độ ẩm về trong khoảng 20–80% (lab: `simctl humidity 45`).
+- **Quan sát:** bộ đếm lỗi ECC kép `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` tăng trong 10 phút qua (`moni_state: anomaly`, critical). Lab: `gpu-sim` lỗi `ecc` (bộ đếm +1, XID 48).
+- **Kiểm tra đầu tiên:** XID trên dashboard GPU; ngừng giao việc mới cho GPU đó.
+- **Hết cảnh báo:** 10 phút sau lần tăng cuối (bộ đếm không bao giờ giảm, như phần cứng thật).
+- **Cơ sở tham số:** `> 0`, `for: 0m` — **C**: lỗi ECC kép là lỗi bộ nhớ không sửa được; NVIDIA khuyến nghị cách ly GPU. Lưu ý: trong `default-counters.csv` của dcgm-exporter, dòng `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` bị comment; máy GPU thật phải bật nó trong file counters.
 
 ## GpuOverheat
 
-- **Quan sát:** Redfish `Processors/GPU0/ProcessorMetrics.TemperatureCelsius`
-  của `dc01-srv01` trên 85 °C liên tục 1 phút.
-- **Engine:** `anomaly` trên `dc01-srv01`; gộp vào sự cố đang mở nếu máy chủ
-  nằm trong nhánh của gốc (ví dụ đang mất điện một nhánh).
-- **Kiểm tra đầu tiên:** quạt máy chủ, RackTempHigh, tải GPU.
-- **Hết cảnh báo:** khi nhiệt độ GPU về dưới 85 °C (lab: `simctl gpu-cool`).
+- **Quan sát:** `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` liên tục 2 phút (`moni_state: anomaly`, warning). Lab: `gpu-sim` lỗi `fan` (nhiệt mục tiêu `max(95, bình thường + 30)` °C, leo dần qua 3–4 phút, SM clock giảm xuống 1000 MHz khi ≥ 87 °C). Mức sàn 95 °C (L9) — **S**: quạt hỏng thì GPU quá nhiệt ở mọi mức tải, kể cả lúc nghỉ; bản cũ chỉ +30 °C nên GPU nghỉ đứng ở khoảng 65 °C và không có thẻ.
+- **Kiểm tra đầu tiên:** quạt, luồng gió, nhiệt độ phòng máy và SM clock trên dashboard GPU.
+- **Hết cảnh báo:** khi nhiệt độ về dưới 85 °C.
+- **Cơ sở tham số:** 85 °C, `for: 2m` — **Đ**: gần ngưỡng giảm xung của GPU datacenter; chờ baseline.
 
-## GpuEccErrors
+**Tên metric:** theo `default-counters.csv` của NVIDIA dcgm-exporter tới bản 4.8.x. Từ 4.9.0 NVIDIA đổi tên có hậu tố đơn vị (vd `DCGM_FI_DEV_GPU_TEMP_CELSIUS`); dùng exporter mới thì phải đổi tên trong `rules/gpu.yml` và dashboard GPU.
 
-- **Quan sát:** `CacheMetricsTotal.LifeTime.UncorrectableECCErrorCount` của
-  GPU lớn hơn 0.
-- **Kiểm tra đầu tiên:** nhật ký driver GPU; rút GPU khỏi lịch chạy job.
-- **Không kết luận:** máy chủ sập — máy chủ vẫn chạy, chỉ GPU không còn tin cậy.
-- **Hết cảnh báo:** khi bộ đếm về 0 (GPU được thay; lab: `simctl gpu-cool`).
+## WorkloadDatabaseDown
 
-## SwitchPortDown
+- **Quan sát:** `pg_up{job="postgres"} == 0` liên tục 1 phút trên `VM2`: `postgres-exporter` còn chạy nhưng không kết nối được PostgreSQL.
+- **Engine:** gốc là **`workload-db`**; trong DAG không có nút nào phụ thuộc nó nên vùng ảnh hưởng rỗng.
+- **Kiểm tra đầu tiên:** `docker compose -f deploy/vm2-workload/compose.yaml ps postgres postgres-exporter` và `docker compose -f deploy/vm2-workload/compose.yaml logs postgres`.
+- **Hết cảnh báo:** khi PostgreSQL khởi động lại (`pg_up == 1`).
+- **Cơ sở tham số:** `for: 1m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: đếm các đợt thất bại ngắn tự hết để chọn số lần liên tiếp).
 
-- **Quan sát:** cổng của `sw-01` đang bật (`ifAdminStatus = up`) nhưng
-  `ifOperStatus` không phải up, liên tục 30 giây. Nhãn `ifDescr` cho biết thiết
-  bị cắm vào cổng (ví dụ `Gi1/0/1 dc01-srv01 NIC1`).
-- **Engine:** `anomaly` trên node `sw-01`. Máy chủ còn NIC thứ hai nên chưa mất mạng.
-- **Kiểm tra đầu tiên:** cáp, module quang, card mạng phía máy chủ.
-- **Hết cảnh báo:** khi cổng có link trở lại (lab: `simctl port-up <cổng>`).
+## CloudCpuStealHigh
 
-## SwitchUnreachable
+- **Quan sát:** tỷ lệ `CPU steal` của máy Cloud (`mode="steal"`, `path="tailscale"`) vượt `10%` liên tục 3 phút (`moni_state: anomaly`).
+- **Kiểm tra đầu tiên:** `CPUCreditBalance` trên AWS CloudWatch và mức tải nền trên EC2.
+- **Hết cảnh báo:** khi `CPU steal` giảm xuống dưới `10%`.
+- **Cơ sở tham số:** steal > 10 %, `for: 3m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: steal của EC2 t4g).
 
-- **Quan sát:** `sw-01` có trong inventory (module `if_mib`) nhưng không trả
-  bảng cổng IF-MIB ít nhất 30 giây.
-- **Engine:** `moni_state=unknown` tại `sw-01`. Nếu đồng thời
-  `dc01-srv01` mất hết mạng (ServerNetworkLinkDown), Engine mở **một** sự cố gốc
-  `sw-01` với máy chủ IMPACTED. Rule này chờ 30 giây, ServerNetworkLinkDown chờ
-  90 giây, để switch luôn tới Engine trước.
-- **Kiểm tra đầu tiên:** nguồn, đèn và cổng console của switch.
-- **Hết cảnh báo:** khi switch trả lời SNMP trở lại (lab: `simctl switch-up`).
+## CloudVmStatusCheckFailed
 
-## ServerNetworkLinkDown
+- **Quan sát:** `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` từ `cloudwatch-exporter` trên VM1 (`path="public_api"`) liên tục 1 phút.
+- **Thu thập:** job `cloud-api` (`static_configs` `cloudwatch-exporter:9106`), `scrape_interval: 120s`, `scrape_timeout: 60s`. Khoá AWS chỉ nằm trong `deploy/vm1-monitoring/prometheus/secrets/aws_credentials` (IAM chỉ đọc), không qua biến môi trường. Exporter chết thì `ExporterDown` mở thẻ riêng (`service: cloudwatch-exporter`), không đánh dấu `cloud-workload`.
+- **Kiểm tra đầu tiên:** trạng thái Instance/System Status Checks trong AWS EC2 Console (`ap-southeast-2`).
+- **Hết cảnh báo:** khi AWS báo status check đạt (`0`).
+- **Cơ sở tham số:** `> 0` — **C**: định nghĩa metric `StatusCheckFailed` của AWS EC2 (1 = kiểm tra trạng thái thất bại). `for: 1m` là **Đ** — đặt tạm, chờ baseline/EVAL. `scrape_interval: 120s` — **S**: EC2 basic monitoring về ở mức 1–5 phút nên 120 s đủ bắt; chi phí API khoảng 3 metric × 720 lần/ngày ≈ 0,02 USD/ngày (~0,65 USD/tháng). Số liệu CloudWatch trễ khoảng 10 phút so với thực tế (độ trễ của AWS) — **C**; exporter dùng giờ scrape làm timestamp (`set_timestamp: false`), nếu không mẫu nằm ngoài cửa sổ 5 phút của rule và rule không bao giờ bắn.
 
-- **Quan sát:** máy chủ vẫn bật (Redfish `PowerState On`) nhưng mọi
-  `EthernetInterfaces` báo `LinkDown`, liên tục 90 giây.
-- **Engine:** `moni_state=down` tại `dc01-srv01`. Node này cần cả
-  `dc01-srv01-power` và `sw-01` (cổng `ALL`, DC-05); nếu `sw-01` đang chưa xác
-  định thì sự cố gốc là `sw-01`.
-- **Kiểm tra đầu tiên:** SwitchUnreachable / SwitchPortDown, cáp của cả hai NIC.
-- **Hết cảnh báo:** khi ít nhất một NIC có link trở lại.
+## CloudCpuCreditsLow
+
+- **Quan sát:** `aws_ec2_cpucredit_balance_minimum{job="cloud-api"} < 20` liên tục 5 phút (`moni_state: anomaly`, `type: noise`).
+- **Kiểm tra đầu tiên:** giảm tải CPU nền trên EC2 `t4g.micro` (`arm64`) hoặc cân nhắc nâng loại instance.
+- **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
+- **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại). Số liệu CloudWatch trễ khoảng 10 phút so với thực tế (độ trễ của AWS) — **C**; exporter dùng giờ scrape làm timestamp (`set_timestamp: false`), nếu không mẫu nằm ngoài cửa sổ 5 phút của rule và rule không bao giờ bắn.
+

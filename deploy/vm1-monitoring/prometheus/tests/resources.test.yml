@@ -1,0 +1,484 @@
+rule_files:
+  - ../rules/resources.yml
+evaluation_interval: 15s
+tests:
+  - name: Sustained high CPU fires only on the busy host
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+0.75x40'
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="1",mode="idle"}'
+        values: '0+0.75x40'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x40'
+      - series: 'node_cpu_seconds_total{job="node",instance="beta:9100",host="beta",environment="lab",cpu="0",mode="idle"}'
+        values: '0+13.5x40'
+      - series: 'up{job="node",instance="beta:9100",host="beta",environment="lab"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HostHighCpu
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: HostHighCpu
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: alpha:9100
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "CPU trên alpha vượt 85%"
+              description: "CPU dùng 95% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
+              action: "Trên alpha chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#hosthighcpu"
+
+  # Hysteresis: 95 % (6 min) -> 80 % (6 min) -> 70 %. A single 85 % threshold
+  # would resolve at 80 %; with hysteresis it stays firing until < 75 %.
+  - name: High CPU stays firing between 75 and 85 percent and clears below 75
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+0.75x24 21+3x24 97.5+4.5x60'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x110'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 5m
+        exp_samples:
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab",type="noise"}'
+            value: 1
+      - expr: 'node:cpu_usage_ratio:rate2m'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'node:cpu_usage_ratio:rate2m{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+            value: 0.8
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ALERTS{alertname="HostHighCpu",alertstate="firing",severity="warning",moni_state="anomaly",job="node",instance="alpha:9100",host="alpha",environment="lab",type="noise"}'
+            value: 1
+      # keep_firing_for: 5m (CLN-01) holds it five more minutes.
+      - expr: 'ALERTS{alertname="HostHighCpu"}'
+        eval_time: 22m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostHighCpu
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: alpha:9100
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "CPU trên alpha vượt 85%"
+              description: "CPU dùng 80% (trung bình 2 phút). Cảnh báo bật khi trên 85% liên tục ít nhất 3 phút và chỉ tắt khi xuống dưới 75%. Đây là quan sát tài nguyên, chưa phải bằng chứng dịch vụ lỗi."
+              action: "Trên alpha chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để tìm tiến trình chiếm CPU; đối chiếu panel HTTP trên dashboard Host."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#hosthighcpu"
+
+  - name: Hovering between 75 and 85 percent never turns the alert on
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+3x80'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x80'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu"}'
+        eval_time: 15m
+        exp_samples: []
+
+  - name: Short CPU spike does not fire
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+0.75x8 6+13.5x32'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 4m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 6m
+        exp_samples: []
+
+  - name: CPU below threshold does not fire
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+3x40'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu"}'
+        eval_time: 8m
+        exp_samples: []
+
+  - name: Failed scrape is not evaluated as CPU
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+0.75x40'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="HostHighCpu"}'
+        eval_time: 8m
+        exp_samples: []
+
+  - name: CPU back under threshold resolves the alert
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node",instance="alpha:9100",host="alpha",environment="lab",cpu="0",mode="idle"}'
+        values: '0+0.75x24 18+13.5x44'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x68'
+    promql_expr_test:
+      - expr: 'count by(host) (ALERTS{alertname="HostHighCpu",alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{host="alpha"}'
+            value: 1
+      - expr: 'ALERTS{alertname="HostHighCpu",alertstate="firing"}'
+        eval_time: 14m
+        exp_samples: []
+
+  - name: Test filesystem above threshold fires only for its mountpoint
+    interval: 15s
+    input_series:
+      - series: 'node_filesystem_size_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '1000x20'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '50x20'
+      - series: 'node_filesystem_size_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/sda2",fstype="ext4",mountpoint="/"}'
+        values: '1000x20'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/sda2",fstype="ext4",mountpoint="/"}'
+        values: '600x20'
+      - series: 'node_filesystem_size_bytes{job="node",instance="alpha:9100",host="alpha",device="tmpfs",fstype="tmpfs",mountpoint="/run"}'
+        values: '1000x20'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="alpha:9100",host="alpha",device="tmpfs",fstype="tmpfs",mountpoint="/run"}'
+        values: '10x20'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FilesystemAlmostFull
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FilesystemAlmostFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: alpha:9100
+              host: alpha
+              device: /dev/loop0
+              fstype: ext4
+              mountpoint: /mnt/moni-disktest
+            exp_annotations:
+              summary: "Filesystem /mnt/moni-disktest trên alpha dùng trên 90%"
+              description: "/mnt/moni-disktest (/dev/loop0, ext4) đã dùng 95% theo dung lượng ứng dụng còn ghi được, liên tục ít nhất 2 phút. Chỉ ứng dụng ghi vào mount này mới có thể bị ảnh hưởng."
+              action: "Trên alpha chạy df -h /mnt/moni-disktest và du -xh --max-depth=1 /mnt/moni-disktest | sort -h | tail để tìm thư mục lớn; xác nhận mount đúng trước khi xóa dữ liệu."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#filesystemalmostfull"
+
+  - name: Filesystem below threshold does not fire
+    interval: 15s
+    input_series:
+      - series: 'node_filesystem_size_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '1000x20'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '150x20'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="FilesystemAlmostFull"}'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: Failed scrape is not evaluated as disk usage
+    interval: 15s
+    input_series:
+      - series: 'node_filesystem_size_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '1000x20'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '50x20'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="FilesystemAlmostFull"}'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: Freeing space resolves the alert
+    interval: 15s
+    input_series:
+      - series: 'node_filesystem_size_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '1000x32'
+      - series: 'node_filesystem_avail_bytes{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '50x16 990x16'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '1x32'
+    promql_expr_test:
+      - expr: 'count by(mountpoint) (ALERTS{alertname="FilesystemAlmostFull",alertstate="firing"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{mountpoint="/mnt/moni-disktest"}'
+            value: 1
+      - expr: 'ALERTS{alertname="FilesystemAlmostFull",alertstate="firing"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Sustained high memory fires HostHighMemory
+    interval: 15s
+    input_series:
+      - series: 'node_memory_MemTotal_bytes{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1000x32'
+      - series: 'node_memory_MemAvailable_bytes{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '50x32'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha",environment="lab"}'
+        values: '1x32'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: HostHighMemory
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: HostHighMemory
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: alpha:9100
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "RAM trên alpha vượt 90%"
+              description: "RAM khả dụng còn dưới 10% (đã dùng 95%) liên tục ít nhất 3 phút. Host có nguy cơ kích hoạt OOM killer nếu bộ nhớ tiếp tục tăng."
+              action: "Trên alpha chạy free -h và ps -eo pid,comm,%mem --sort=-%mem | head hoặc docker stats --no-stream để xác định tiến trình/container chiếm RAM."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#hosthighmemory"
+
+  - name: High inode usage fires FilesystemInodesAlmostFull
+    interval: 15s
+    input_series:
+      - series: 'node_filesystem_files{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '1000x20'
+      - series: 'node_filesystem_files_free{job="node",instance="alpha:9100",host="alpha",device="/dev/loop0",fstype="ext4",mountpoint="/mnt/moni-disktest"}'
+        values: '40x20'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FilesystemInodesAlmostFull
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FilesystemInodesAlmostFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: alpha:9100
+              host: alpha
+              device: /dev/loop0
+              fstype: ext4
+              mountpoint: /mnt/moni-disktest
+            exp_annotations:
+              summary: "Inode trên /mnt/moni-disktest (alpha) dùng trên 90%"
+              description: "/mnt/moni-disktest (/dev/loop0, ext4) đã dùng 96% số inode liên tục ít nhất 2 phút. Ứng dụng có thể báo hết đĩa dù dung lượng byte vẫn còn trống."
+              action: "Trên alpha chạy df -i /mnt/moni-disktest và tìm thư mục chứa nhiều file nhỏ bất thường để dọn dẹp an toàn."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#filesysteminodesalmostfull"
+
+  - name: Sustained container working set above its finite limit fires ContainerHighMemory
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",instance="192.0.2.21:8081",host="alpha",environment="lab",site="test",rack="rack-1",team="app",id="/docker/test-id",name="moni-workload-memory-test-1",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '750x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",instance="192.0.2.21:8081",host="alpha",environment="lab",site="test",rack="rack-1",team="app",id="/docker/test-id",name="moni-workload-memory-test-1",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'container_last_seen{job="cadvisor",instance="192.0.2.21:8081",host="alpha",name="moni-workload-memory-test-1"}'
+        values: '0+15x24'
+      - series: 'up{job="cadvisor",instance="192.0.2.21:8081",host="alpha"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ContainerHighMemory
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ContainerHighMemory
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: cadvisor
+              host: alpha
+              environment: lab
+              site: test
+              rack: rack-1
+              team: app
+              container_label_com_docker_compose_project: moni-workload
+              container_label_com_docker_compose_service: memory-test
+              name: moni-workload-memory-test-1
+            exp_annotations:
+              summary: "Container moni-workload-memory-test-1 trên alpha dùng nhiều RAM"
+              description: "Working set của moni-workload/memory-test là 75.0% hard memory limit trong ít nhất 2 phút. Đây là ngưỡng cảnh báo dưới hard limit, không phải bằng chứng container đã OOM."
+              action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect, xem log container trên dashboard moni-logs trước khi xem xét thay đổi limit."
+              dashboard: "/d/moni-container/?var-host=alpha"
+              runbook: "docs/alerts.md#containerhighmemory"
+
+  - name: Normal container memory usage does not fire
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '600x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="memory-test"}'
+        values: '0+15x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Short high-memory spike clears before the for duration
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '750x4 600x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x28'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="memory-test"}'
+        values: '0+15x28'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x28'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Zero unlimited missing limits stale stopped or unlabeled containers do not fire ContainerHighMemory
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/zero",name="zero-limit",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/zero",name="zero-limit",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '0x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="zero-limit"}'
+        values: '0+15x24'
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/unlimited",name="unlimited",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/unlimited",name="unlimited",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '9223372036854771712x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="unlimited"}'
+        values: '0+15x24'
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/missing",name="missing-limit",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="missing-limit"}'
+        values: '0+15x24'
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/stopped",name="stopped-container",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/stopped",name="stopped-container",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="stopped-container"}'
+        values: '0+15x3 45+0x20'
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/adhoc",name="adhoc-run"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/adhoc",name="adhoc-run"}'
+        values: '1000x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="adhoc-run"}'
+        values: '0+15x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory",alertstate="firing"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: Failed cAdvisor scrape is not evaluated as container memory
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '900x24'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x24'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="memory-test"}'
+        values: '0+15x24'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '0x24'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="ContainerHighMemory"}'
+        eval_time: 5m
+        exp_samples: []
+
+  - name: ContainerHighMemory resolves after working set falls below threshold
+    interval: 15s
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '750x14 600x14'
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor",host="alpha",id="/docker/test-id",name="memory-test",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="memory-test"}'
+        values: '1000x28'
+      - series: 'container_last_seen{job="cadvisor",host="alpha",name="memory-test"}'
+        values: '0+15x28'
+      - series: 'up{job="cadvisor",host="alpha"}'
+        values: '1x28'
+    promql_expr_test:
+      - expr: 'count by(host) (ALERTS{alertname="ContainerHighMemory",alertstate="firing"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{host="alpha"}'
+            value: 1
+      - expr: 'ALERTS{alertname="ContainerHighMemory",alertstate="firing"}'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: HostRebooted fires on a real reboot only and clears after 15m
+    interval: 1m
+    input_series:
+      # gamma reboots at 11m: boot time jumps by its whole previous uptime.
+      - series: 'node_boot_time_seconds{job="node",instance="gamma:9100",host="gamma"}'
+        values: '1000x10 90000x30'
+      # delta only gets a 1 s NTP step on its boot time: not a reboot.
+      - series: 'node_boot_time_seconds{job="node",instance="delta:9100",host="delta"}'
+        values: '1000x10 1001x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HostRebooted
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HostRebooted
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: gamma:9100
+              host: gamma
+            exp_annotations:
+              summary: "gamma vừa khởi động lại"
+              description: "Thời điểm khởi động của máy đã thay đổi trong 15 phút gần nhất: máy đã reboot. Chỉ ghi nhận, không phải bằng chứng dịch vụ đang lỗi."
+              action: "Nếu không có lịch bảo trì, trên gamma chạy journalctl -b -1 -p err và last -x reboot | head để tìm nguyên nhân (kernel panic, mất điện, OOM)."
+              dashboard: "/d/moni-host/?var-host=gamma"
+              runbook: "docs/alerts.md#hostrebooted"
+      - eval_time: 30m
+        alertname: HostRebooted
+        exp_alerts: []

@@ -1,0 +1,1468 @@
+{
+  "uid": "moni-incidents",
+  "title": "02 · Sự cố gốc & Vùng ảnh hưởng",
+  "description": "Các sự cố Correlation Engine đã gom (gốc, 3 lớp vùng ảnh hưởng, trạng thái chốt), đọc thẳng từ PostgreSQL (DSH-12).",
+  "tags": [
+    "moni",
+    "incidents",
+    "engine"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "15s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "01 · Tổng quan",
+      "type": "link",
+      "url": "/d/moni-overview/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "02 · Sự cố",
+      "type": "link",
+      "url": "/d/moni-incidents/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "03 · Cloud & Hybrid",
+      "type": "link",
+      "url": "/d/moni-cloud/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "04 · Máy chủ",
+      "type": "link",
+      "url": "/d/moni-host/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Container",
+      "type": "link",
+      "url": "/d/moni-container/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "06 · GPU",
+      "type": "link",
+      "url": "/d/moni-gpu/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "07 · Log",
+      "type": "link",
+      "url": "/d/moni-logs/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "loai",
+        "label": "Loại sự cố",
+        "type": "custom",
+        "query": "Thật : real,Thử nghiệm : test,Tất cả : all",
+        "current": {
+          "text": "Thật",
+          "value": "real"
+        },
+        "options": [
+          {
+            "text": "Thật",
+            "value": "real",
+            "selected": true
+          },
+          {
+            "text": "Thử nghiệm",
+            "value": "test",
+            "selected": false
+          },
+          {
+            "text": "Tất cả",
+            "value": "all",
+            "selected": false
+          }
+        ],
+        "description": "Thử nghiệm = t0 nằm trong cửa sổ test_windows (benchmark/demo) ±30 s và +900 s thẻ đuôi (view incidents_labeled).",
+        "hide": 0,
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "name": "incident",
+        "label": "Sự cố",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "postgres-history"
+        },
+        "definition": "SELECT id AS __value, id || ' · ' || root_cause || ' (' || status || ')' AS __text FROM incidents_labeled WHERE ('${loai}' = 'all' OR is_test = ('${loai}' = 'test')) ORDER BY (status = 'open') DESC, id DESC LIMIT 200",
+        "query": "SELECT id AS __value, id || ' · ' || root_cause || ' (' || status || ')' AS __text FROM incidents_labeled WHERE ('${loai}' = 'all' OR is_test = ('${loai}' = 'test')) ORDER BY (status = 'open') DESC, id DESC LIMIT 200",
+        "refresh": 2,
+        "sort": 0,
+        "multi": false,
+        "includeAll": false,
+        "current": {},
+        "options": [],
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Sự cố đang mở",
+      "description": "Số sự cố Engine đang mở (không phụ thuộc khoảng thời gian).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Sự cố đang mở\" FROM incidents_labeled WHERE status = 'open' AND ('${loai}' = 'all' OR is_test = ('${loai}' = 'test'))"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Cảnh báo thô",
+      "description": "Số lần cảnh báo bắt đầu (episodes) trong khoảng thời gian, trừ Watchdog và Engine*.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 5,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Cảnh báo thô\" FROM episodes WHERE $__timeFilter(starts_at) AND alertname NOT IN ('Watchdog', 'EngineDown', 'EngineLagging', 'EngineFailOpenRelay') AND ('${loai}' = 'all' OR EXISTS (SELECT 1 FROM test_window_ranges r WHERE starts_at BETWEEN r.lo AND r.hi) = ('${loai}' = 'test'))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Sự cố",
+      "description": "Số sự cố có t0 trong khoảng thời gian.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Sự cố\" FROM incidents_labeled WHERE $__timeFilter(t0) AND ('${loai}' = 'all' OR is_test = ('${loai}' = 'test'))"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Tỷ lệ gom",
+      "description": "Cảnh báo thô chia cho số sự cố: Engine gom bao nhiêu cảnh báo vào một thẻ.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "noValue": "—",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round(raw::numeric / NULLIF(inc, 0), 2) AS \"Cảnh báo / sự cố\" FROM (SELECT count(*) FROM episodes WHERE $__timeFilter(starts_at) AND alertname NOT IN ('Watchdog', 'EngineDown', 'EngineLagging', 'EngineFailOpenRelay') AND ('${loai}' = 'all' OR EXISTS (SELECT 1 FROM test_window_ranges r WHERE starts_at BETWEEN r.lo AND r.hi) = ('${loai}' = 'test'))) AS r(raw), (SELECT count(*) FROM incidents_labeled WHERE $__timeFilter(t0) AND ('${loai}' = 'all' OR is_test = ('${loai}' = 'test'))) AS c(inc)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Chốt do hết giờ chờ",
+      "description": "Phần trăm sự cố đã chốt gốc mà phải chốt do T_max (stabilized_by_timeout). Càng thấp càng tốt.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 10
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round(100.0 * avg(stabilized_by_timeout), 1) AS \"Chốt do hết giờ\" FROM incidents_labeled WHERE $__timeFilter(t0) AND root_locked_at IS NOT NULL AND ('${loai}' = 'all' OR is_test = ('${loai}' = 'test'))"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Sự cố (đang mở và trong khoảng thời gian)",
+      "description": "Mỗi dòng là một sự cố Engine đã gom. 3 cột IMPACTED/DEGRADED/UNKNOWN bóc từ blast_radius_json. Bấm số sự cố để xem các cảnh báo thành phần bên dưới.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true,
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "Chưa có sự cố"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Đóng lúc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "Đang mở"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chốt gốc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "chưa chốt"
+              },
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chốt ảnh hưởng"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "chưa chốt"
+              },
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sự cố"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 76
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Xem sự cố #${__value.raw}",
+                    "url": "/d/moni-incidents/?var-incident=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trạng thái"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "open": {
+                        "text": "ĐANG MỞ",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "resolved": {
+                        "text": "ĐÃ ĐÓNG",
+                        "color": "green",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 105
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mức độ"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": {
+                        "text": "critical",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "warning": {
+                        "text": "warning",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "info": {
+                        "text": "info",
+                        "color": "blue",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chốt do"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "hết giờ chờ": {
+                        "text": "hết giờ chờ",
+                        "color": "yellow",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "IMPACTED"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DEGRADED"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "UNKNOWN"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gốc"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "t0"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 155
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Đóng lúc"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 155
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "dag_version"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lần thử"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "thật"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        },
+        "sortBy": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", i.dag_version AS \"dag_version\", i.test_run_id AS \"Lần thử\" FROM incidents_labeled i WHERE ($__timeFilter(i.t0) OR i.status = 'open') AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
+        }
+      ]
+    },
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Sự cố đang chọn: #${incident}",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Vùng ảnh hưởng của sự cố #${incident}",
+      "description": "3 lớp của sự cố đang chọn (biến incident ở đầu trang hoặc bấm số sự cố trong bảng trên).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "Chọn một sự cố"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lớp"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "IMPACTED": {
+                        "text": "IMPACTED",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "DEGRADED": {
+                        "text": "DEGRADED",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "UNKNOWN": {
+                        "text": "UNKNOWN",
+                        "color": "gray",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Số node"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT l.level AS \"Lớp\", count(x.n) AS \"Số node\", COALESCE(string_agg(x.n, ', ' ORDER BY x.n), '—') AS \"Node\" FROM incidents_labeled i CROSS JOIN (VALUES (1, 'IMPACTED', 'impacted'), (2, 'DEGRADED', 'degraded'), (3, 'UNKNOWN', 'unknown')) AS l(ord, level, key) LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(i.blast_radius_json -> l.key, '[]'::jsonb)) AS x(n) ON true WHERE i.id = NULLIF('${incident}', '')::bigint GROUP BY l.ord, l.level ORDER BY l.ord"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Cảnh báo thành phần của sự cố #${incident}",
+      "description": "Các cảnh báo nối vào sự cố qua incident_episodes: root (gốc) trước, symptom (triệu chứng) sau.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 16,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "Chọn một sự cố"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Vai trò"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "root": {
+                        "text": "GỐC",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "symptom": {
+                        "text": "TRIỆU CHỨNG",
+                        "color": "blue",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cảnh báo"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 195
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Đối tượng"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "moni_state"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Loại tín hiệu"
+              },
+              {
+                "id": "custom.width",
+                "value": 115
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "down": {
+                        "text": "Sập (down)",
+                        "color": "red"
+                      },
+                      "anomaly": {
+                        "text": "Bất thường",
+                        "color": "orange"
+                      },
+                      "unknown": {
+                        "text": "Mù quan sát",
+                        "color": "gray"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trạng thái"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "firing": {
+                        "text": "ĐANG NỔ",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "resolved": {
+                        "text": "ĐÃ ĐÓNG",
+                        "color": "green",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kết thúc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "Đang nổ"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mức độ"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gắn vào sự cố"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT ie.role AS \"Vai trò\", e.alertname AS \"Cảnh báo\", COALESCE(e.labels_json ->> 'node', e.service, e.host, '—') AS \"Đối tượng\", e.severity AS \"Mức độ\", COALESCE(e.labels_json ->> 'moni_state', 'down') AS \"moni_state\", e.status AS \"Trạng thái\", e.starts_at AS \"Bắt đầu\", e.ends_at AS \"Kết thúc\", ie.linked_at AS \"Gắn vào sự cố\" FROM incident_episodes ie JOIN episodes e ON e.id = ie.episode_id WHERE ie.incident_id = NULLIF('${incident}', '')::bigint ORDER BY (ie.role = 'root') DESC, e.starts_at, e.id"
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Gửi Telegram (notification_log)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Tin đã gửi",
+      "description": "Số lần sendMessage thành công (thẻ mới và tin báo tăng CRITICAL).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Tin đã gửi\" FROM notification_log n JOIN incidents_labeled i ON i.id = n.incident_id WHERE $__timeFilter(n.sent_at) AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) AND n.action = 'send' AND n.ok"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Lần gửi/sửa lỗi",
+      "description": "sendMessage/editMessageText Telegram trả lỗi.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 26,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Lỗi\" FROM notification_log n JOIN incidents_labeled i ON i.id = n.incident_id WHERE $__timeFilter(n.sent_at) AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) AND NOT n.ok"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "t0 → thẻ p50",
+      "description": "Từ t0 của sự cố tới lần gửi thẻ thành công đầu tiên (notification_log). Không có dữ liệu thì để trống.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY s) AS \"p50\" FROM (SELECT EXTRACT(EPOCH FROM min(n.sent_at) - i.t0) AS s FROM notification_log n JOIN incidents_labeled i ON i.id = n.incident_id WHERE n.action = 'send' AND n.ok AND $__timeFilter(i.t0) AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) GROUP BY i.id, i.t0) AS x"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "t0 → thẻ p90",
+      "description": "Như p50, phân vị 90.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 26,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY s) AS \"p90\" FROM (SELECT EXTRACT(EPOCH FROM min(n.sent_at) - i.t0) AS s FROM notification_log n JOIN incidents_labeled i ON i.id = n.incident_id WHERE n.action = 'send' AND n.ok AND $__timeFilter(i.t0) AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) GROUP BY i.id, i.t0) AS x"
+        }
+      ]
+    }
+  ]
+}

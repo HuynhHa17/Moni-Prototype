@@ -1,0 +1,18 @@
+groups:
+  - name: workload_database
+    rules:
+      - alert: WorkloadDatabaseDown
+        expr: pg_up{job="postgres"} == 0
+        for: 1m
+        keep_firing_for: 1m
+        labels:
+          severity: critical
+          moni_state: down
+          type: service
+        annotations:
+          summary: "Cơ sở dữ liệu PostgreSQL trên {{ $labels.host }} không sẵn sàng"
+          description: "pg_up = 0 liên tục ít nhất 1 phút: postgres-exporter không kết nối được PostgreSQL trên node này, mọi client của cơ sở dữ liệu không đọc/ghi được."
+          action: "Kiểm tra container postgres và postgres-exporter trên {{ $labels.host }} cùng dung lượng đĩa dữ liệu."
+          dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#workloaddatabasedown"
+

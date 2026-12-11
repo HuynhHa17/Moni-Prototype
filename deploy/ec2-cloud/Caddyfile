@@ -1,0 +1,45 @@
+# Public HTTPS endpoint on EC2 (t4g.micro arm64), SEC-04:
+# - / answers a static page; /healthz is answered by Caddy itself (L10, DAG node
+#   cloud-ingress, probed by Blackbox over the Internet).
+# - POST /ping (max_size 16KB) -> deadman :9097 (SEC-04).
+# - Never proxies node-exporter (:9100) or anything else on the host.
+{
+	servers {
+		timeouts {
+			read_header 5s
+			read_body   10s
+			write       15s
+			idle        30s
+		}
+	}
+}
+
+cloud.example.com {
+	@deadman_post {
+		method POST
+		path /ping
+	}
+	handle @deadman_post {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:9097
+	}
+
+	@deadman_other_method {
+		not method POST
+		path /ping
+	}
+	handle @deadman_other_method {
+		respond "Method Not Allowed" 405
+	}
+
+	# L10: Caddy answers this itself; Blackbox probe service=cloud-ingress.
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle {
+		respond "Moni cloud endpoint" 200
+	}
+}

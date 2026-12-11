@@ -1,0 +1,247 @@
+name: moni-monitoring
+
+# F2: log rotation for every service. Cơ sở S: at most 3 x 10MB = 30MB per
+# container; Loki keeps 14 days, so local json-file logs only need to be short.
+# Log options apply only to new containers: deploy with up -d --force-recreate.
+x-logging: &default-logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    restart: unless-stopped
+    mem_limit: 1536m
+    logging: *default-logging
+    cpus: "1.5"
+    ports:
+      - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:${PROMETHEUS_PORT:-9090}:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=60d
+      - --storage.tsdb.retention.size=5GB
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - type: bind
+        source: ../../.runtime/prometheus/targets
+        target: /etc/prometheus/targets
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.26.0@sha256:92e05d5fe0df01d3980518dc42f07b778a8997048b57392ebc7f7391ebd7bb06
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    cpus: "0.25"
+    cap_add:
+      - NET_RAW
+    command:
+      - --config.file=/etc/blackbox_exporter/config.yml
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.1@sha256:d00a542e409ee618a4edc67da14dd48c5da66726bbd5537ab2af9c1dfc442c8a
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    cpus: "0.25"
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    volumes:
+      - /:/host:ro,rslave
+
+  postgres:
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    cpus: "0.5"
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-moni_history}"
+      POSTGRES_USER: "${POSTGRES_USER:-moni}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD chưa đặt trong .env}"
+      GRAFANA_PG_PASSWORD: "${GRAFANA_PG_PASSWORD:?GRAFANA_PG_PASSWORD chưa đặt trong .env}"
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-moni} -d ${POSTGRES_DB:-moni_history}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../../src/engine/sql/schema_pg.sql:/docker-entrypoint-initdb.d/00-schema.sql:ro
+      - ./postgres/init/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+      - ./postgres/init/01-roles.sql:/etc/moni-pg-init/01-roles.sql:ro
+
+  grafana:
+    image: grafana/grafana:12.3.0@sha256:70d9599b186ce287be0d2c5ba9a78acb2e86c1a68c9c41449454d0fc3eeb84e8
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    cpus: "0.75"
+    depends_on:
+      prometheus:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_USER: "${GF_SECURITY_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD chưa đặt trong .env}"
+      POSTGRES_DB: "${POSTGRES_DB:-moni_history}"
+      GRAFANA_PG_PASSWORD: "${GRAFANA_PG_PASSWORD:?GRAFANA_PG_PASSWORD chưa đặt trong .env}"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    cpus: "0.25"
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    # TELEGRAM_CHAT_ID and DEADMAN_URL come from .env: Alertmanager 0.28 cannot
+    # read chat_id or webhook URLs from environment variables, so compose
+    # renders /tmp/alertmanager.yml at container start (zero hand edits on VM1).
+    environment:
+      AM_TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:--1000000000000}"
+      AM_DEADMAN_URL: "${DEADMAN_URL:-}"
+      # L11: second path to the same deadman over Tailscale (http://<EC2 Tailscale IP>:9097).
+      AM_DEADMAN_TS_URL: "${DEADMAN_TS_URL:-}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sed "s/chat_id: -1000000000000$$/chat_id: $${AM_TELEGRAM_CHAT_ID:--1000000000000}/" \
+          /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
+        dm_hooks=""
+        for dm_url in "$$AM_DEADMAN_URL" "$$AM_DEADMAN_TS_URL"; do
+          [ -n "$$dm_url" ] || continue
+          dm_hooks="$$dm_hooks\n      - url: $${dm_url%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token"
+        done
+        if [ -n "$$dm_hooks" ]; then
+          sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:$$dm_hooks|" /tmp/alertmanager.yml
+        else
+          sed -i '/# __DEADMAN_WEBHOOK__/d' /tmp/alertmanager.yml
+        fi
+        amtool check-config /tmp/alertmanager.yml
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml \
+          --storage.path=/alertmanager --cluster.listen-address=
+    volumes:
+      # alertmanager.yml plus the gitignored secret files telegram_bot_token
+      # and deadman_token (validated by bootstrap.sh).
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+
+  webhook:
+    build: ../../src/engine
+    image: moni-webhook:local
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    cpus: "0.5"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WEBHOOK_DSN: "postgresql://${POSTGRES_USER:-moni}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD chưa đặt trong .env}@postgres:5432/${POSTGRES_DB:-moni_history}"
+      WEBHOOK_DB: /data/history.db
+      WEBHOOK_DAG: /etc/moni/dag.json
+      PROMETHEUS_URL: http://prometheus:9090
+      ALERTMANAGER_URL: http://alertmanager:9093
+      # SEC-05: read Telegram bot token from mounted read-only secret file (not env).
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      # LOG-04: base URL for the "Log" link on each card (Grafana as seen from the on-call phone).
+      GRAFANA_URL: "${GRAFANA_URL:-http://${MONITORING_BIND_IP}:${GRAFANA_PORT:-3000}}"
+    volumes:
+      - webhook-data:/data
+      - ./alertmanager/telegram_bot_token:/run/secrets/telegram_bot_token:ro
+      - type: bind
+        source: ../../.runtime
+        target: /etc/moni
+        read_only: true
+        bind:
+          create_host_path: false
+
+  # LOG-01: central log store. VM2/EC2 Alloy push over Tailscale only.
+  loki:
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    cpus: "0.5"
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    ports:
+      - "${MONITORING_BIND_IP:?MONITORING_BIND_IP chưa đặt trong .env}:3100:3100"
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+
+  # LOG-02: ships container logs (and deadman/caddy journald on EC2) to Loki on VM1.
+  # Reads docker.sock (root-equivalent on this host): accepted for the lab, like cAdvisor.
+  # Listens inside the compose network only (no published port) so Prometheus scrapes alloy:12345.
+  alloy:
+    image: grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9  # multi-arch (EC2 is arm64)
+    restart: unless-stopped
+    # L8 (cơ sở S): đo 11/12 17:20: 99/128 MiB (78%). Khoảng 2,5–3 lần mức dùng đo được, đủ dư lúc
+    # Alloy giữ log chờ Loki. Ngưỡng 70% của ContainerHighMemory giữ nguyên.
+    mem_limit: 256m
+    logging: *default-logging
+    cpus: "0.25"
+    command: ["run", "--server.http.listen-addr=:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    environment:
+      MONI_HOST: "monitoring-vm1"
+      LOKI_PUSH_URL: "http://loki:3100/loki/api/v1/push"
+    volumes:
+      - ../common/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - alloy-data:/var/lib/alloy/data
+
+  # AWS CloudWatch exporter (A-CW): EC2 status check and CPU credit from the AWS API.
+  # Keys come from a read-only credentials file, never from environment (docker inspect).
+  # create_host_path: false -> compose refuses to start when the file is missing (fail-closed).
+  cloudwatch-exporter:
+    image: prom/cloudwatch-exporter:v0.16.0@sha256:71c2e988af061257ecec8dadf7ff1c98831bc82842e97a893b3eb7ede383b59f
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    cpus: "0.25"
+    environment:
+      AWS_SHARED_CREDENTIALS_FILE: /run/secrets/aws_credentials
+      AWS_REGION: ap-southeast-2
+    volumes:
+      - ../ec2-cloud/cloudwatch-exporter.yml:/config/config.yml:ro
+      - type: bind
+        source: ./prometheus/secrets/aws_credentials
+        target: /run/secrets/aws_credentials
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - /config/config.yml
+
+volumes:
+  prometheus-data:
+  grafana-data:
+  alertmanager-data:
+  webhook-data:
+  postgres-data:
+  loki-data:
+  alloy-data:
