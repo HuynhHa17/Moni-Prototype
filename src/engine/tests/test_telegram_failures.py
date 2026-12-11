@@ -33,6 +33,73 @@ class MigratingTelegram(FakeTelegram):
         raise notmod.TelegramChatMigrated(MIGRATED["parameters"]["migrate_to_chat_id"], MIGRATED["description"])
 
 
+class RefusingTelegram(FakeTelegram):
+    """Telegram answers every call with a permanent 4xx (bad chat, bot kicked...)."""
+
+    def __init__(self, clock, code=400):
+        super().__init__(clock)
+        self.code = code
+        self.attempts = 0
+        self.refusing = True
+
+    def send(self, chat_id, text, reply_to=None):
+        self.attempts += 1
+        if self.refusing:
+            raise notmod.TelegramError(f"sendMessage: {self.code} Bad Request: chat not found", code=self.code)
+        return super().send(chat_id, text, reply_to)
+
+
+class BackoffTests(unittest.TestCase):
+    """L2: lab 11/12 #48, 45 failed sends in 4 minutes (one every 5 s)."""
+
+    def rig(self, code=400):
+        clock = SimulatedClock(at(30))
+        rig = Rig(self, clock=clock, telegram=RefusingTelegram(clock, code))
+        rig.send(alert("HostDown", "fp-h", at(30), host="workload-vm2", severity="critical"))
+        return rig
+
+    def test_l2_permanent_4xx_backs_off(self):
+        for code in (400, 401, 403):
+            with self.subTest(code=code):
+                rig = self.rig(code)
+                for _ in range(10):
+                    rig.clock.advance(5)
+                    rig.engine.tick()
+                self.assertLessEqual(rig.tg.attempts, 5)
+
+    def test_l2_backoff_is_capped_at_300s_and_cleared_by_a_success(self):
+        rig = self.rig()
+        for _ in range(240):  # 20 minutes of ticks every 5 s
+            rig.clock.advance(5)
+            rig.engine.tick()
+        attempts = rig.tg.attempts
+        self.assertGreaterEqual(attempts, 6, "keeps retrying, at least every 300 s")
+        rig.tg.refusing = False
+        for _ in range(60):
+            rig.clock.advance(5)
+            rig.engine.tick()
+        self.assertEqual(len(rig.tg.of("send")), 1, "the card goes out once Telegram accepts it")
+
+    def test_l2_429_waits_retry_after(self):
+        clock = SimulatedClock(at(30))
+
+        class Timed(FakeTelegram):
+            def send(self, chat_id, text, reply_to=None):
+                self.tries = getattr(self, "tries", []) + [self.clock.now()]
+                return super().send(chat_id, text, reply_to)
+
+        tg = Timed(clock, fail_429=[60] * 8)
+        rig = Rig(self, clock=clock, telegram=tg)
+        rig.send(alert("HostDown", "fp-h", at(30), host="workload-vm2", severity="critical"))
+        for _ in range(40):
+            rig.clock.advance(5)
+            rig.engine.tick()
+        gaps = [b - a for a, b in zip(tg.tries, tg.tries[1:])]
+        self.assertTrue(gaps)
+        self.assertGreaterEqual(min(gaps), 60, "never retried before retry_after")
+        self.assertEqual(len(tg.of("send")), 1)
+
+
 class ChatMigratedTests(unittest.TestCase):
     def test_l1_client_raises_chat_migrated_with_the_new_id(self):
         client = notmod.TelegramClient("123:abc", opener=http_error(MIGRATED))
