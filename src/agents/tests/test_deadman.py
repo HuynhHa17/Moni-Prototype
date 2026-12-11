@@ -24,7 +24,9 @@ class DeadmanTests(unittest.TestCase):
         cls.dm = importlib.import_module("deadman")
 
     def setUp(self):
-        self.dm.state.update(last=1000.0, silent=False)
+        # L11: one timestamp per path; tests start with only the public path, as before.
+        self.dm.state.update(last_ping_public=1000.0, last_ping_tailscale=1000.0, silent=False, path_stale=set())
+        self.dm.TS_ENABLED = False
 
     def test_silent_only_after_threshold_and_only_once(self):
         self.assertIsNone(self.dm.check(1180.0))
@@ -87,7 +89,58 @@ class DeadmanTests(unittest.TestCase):
             resp = conn.getresponse()
             self.assertEqual(resp.status, 200)
             conn.close()
-            self.assertGreater(self.dm.state["last"], 1000.0)
+            self.assertGreater(self.dm.state["last_ping_public"], 1000.0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_l11_only_public_path_stale_warns_once_and_is_not_lab_silence(self):
+        self.dm.TS_ENABLED = True
+        self.dm.ping(1170.0, channel="tailscale")
+        msg = self.dm.check(1181.0, prober=lambda: False)
+        self.assertIsNotNone(msg)
+        self.assertIn("đường public", msg)
+        self.assertIn("Tailscale vẫn có", msg)
+        self.assertNotIn("Cả phòng lab", msg)
+        self.assertNotIn("Lõi giám sát im lặng", msg)
+        self.dm.ping(1230.0, channel="tailscale")
+        self.assertIsNone(self.dm.check(1240.0, prober=lambda: False), "one message per transition")
+        self.assertFalse(self.dm.state["silent"])
+
+    def test_l11_only_tailscale_path_stale_warns_for_tailscale(self):
+        self.dm.TS_ENABLED = True
+        self.dm.ping(1170.0, channel="public")
+        msg = self.dm.check(1181.0, prober=lambda: False)
+        self.assertIn("đường Tailscale", msg)
+        self.assertNotIn("Cả phòng lab", msg)
+
+    def test_l11_both_paths_stale_is_lab_silence(self):
+        self.dm.TS_ENABLED = True
+        self.assertIn("Cả phòng lab", self.dm.check(1181.0, prober=lambda: False))
+        self.assertTrue(self.dm.state["silent"])
+
+    def test_l11_tailscale_listener_needs_the_same_bearer_token(self):
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.dm.make_handler("tailscale"))
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/ping", body=b"{}")
+            self.assertEqual(conn.getresponse().status, 401)
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("POST", "/ping")
+            conn.putheader("Authorization", "Bearer x")
+            conn.putheader("Content-Length", str(10 * 1024 * 1024))
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 413)
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/ping", body=b"{}", headers={"Authorization": "Bearer x"})
+            self.assertEqual(conn.getresponse().status, 200)
+            conn.close()
+            self.assertGreater(self.dm.state["last_ping_tailscale"], 1000.0)
+            self.assertEqual(self.dm.state["last_ping_public"], 1000.0)
         finally:
             srv.shutdown()
             srv.server_close()
