@@ -87,7 +87,7 @@ class StoreTest(unittest.TestCase):
 class IncidentStoreTest(unittest.TestCase):
     """ADR-05.6 tables: dag_snapshots, incidents, incident_episodes, notifications."""
 
-    DAG = {"dag_version": "8ec2c5d7c5d5", "order": ["ups-a"], "nodes": [{"id": "ups-a"}]}
+    DAG = {"dag_version": "8ec2c5d7c5d5", "order": ["feed-a"], "nodes": [{"id": "feed-a"}]}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -111,31 +111,31 @@ class IncidentStoreTest(unittest.TestCase):
 
     def test_incident_needs_a_known_dag_version(self):
         with self.assertRaises(sqlite3.IntegrityError):
-            store.open_incident(self.conn, "ups-a", "000000000000", "2026-12-10T09:00:00.000Z")
+            store.open_incident(self.conn, "feed-a", "000000000000", "2026-12-10T09:00:00.000Z")
 
     def test_one_open_incident_per_root_and_update(self):
         store.save_dag_snapshot(self.conn, self.DAG)
-        first = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
-        again = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:30.000Z")
+        first = store.open_incident(self.conn, "feed-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        again = store.open_incident(self.conn, "feed-a", "8ec2c5d7c5d5", "2026-12-10T09:00:30.000Z")
         self.assertEqual(first, again)
         store.update_incident(self.conn, first, root_locked_at="2026-12-10T09:01:30.000Z",
                               stabilized_by_timeout=True,
-                              blast_radius_json={"at_risk": ["pdu-a"]})
+                              blast_radius_json={"degraded": ["rail-a"]})
         incident = store.get_incident(self.conn, first)
         self.assertEqual(incident["root_locked_at"], "2026-12-10T09:01:30.000Z")
         self.assertTrue(incident["stabilized_by_timeout"])
-        self.assertEqual(incident["blast_radius"], {"at_risk": ["pdu-a"]})
+        self.assertEqual(incident["blast_radius"], {"degraded": ["rail-a"]})
         with self.assertRaises(ValueError):
             store.update_incident(self.conn, first, root_cause="other")
         store.resolve_incident(self.conn, first, "2026-12-10T09:30:00.000Z")
         self.assertEqual(store.get_incident(self.conn, first)["status"], "resolved")
-        newer = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T10:00:00.000Z")
+        newer = store.open_incident(self.conn, "feed-a", "8ec2c5d7c5d5", "2026-12-10T10:00:00.000Z")
         self.assertNotEqual(newer, first)
 
     def test_one_episode_belongs_to_several_incidents(self):
         store.save_dag_snapshot(self.conn, self.DAG)
-        a = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
-        b = store.open_incident(self.conn, "ups-b", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        a = store.open_incident(self.conn, "feed-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        b = store.open_incident(self.conn, "feed-b", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
         store.link_episode(self.conn, a, self.episode_id, "symptom")
         store.link_episode(self.conn, b, self.episode_id, "symptom")
         store.link_episode(self.conn, a, self.episode_id, "root")
@@ -146,7 +146,7 @@ class IncidentStoreTest(unittest.TestCase):
 
     def test_notification_keeps_message_id_and_hash(self):
         store.save_dag_snapshot(self.conn, self.DAG)
-        incident = store.open_incident(self.conn, "ups-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
+        incident = store.open_incident(self.conn, "feed-a", "8ec2c5d7c5d5", "2026-12-10T09:00:00.000Z")
         self.assertIsNone(store.get_notification(self.conn, incident, "telegram"))
         store.upsert_notification(self.conn, incident, "telegram", 4711, "hash-1")
         store.upsert_notification(self.conn, incident, "telegram", 4711, "hash-2")

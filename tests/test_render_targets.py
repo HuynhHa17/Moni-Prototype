@@ -306,11 +306,9 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertRegex(dag["dag_version"], r"^[0-9a-f]{12}$")
         return dag, targets
 
-    def test_example_inventory_has_no_dc_simulation_and_has_gpu(self):
-        """Part B: the UPS/PDU/switch simulation is gone; the DC tier is one GPU (gpu-sim)."""
+    def test_example_inventory_has_the_gpu(self):
+        """Part B: the GPU tier is one simulated GPU (gpu-sim) on VM2."""
         dag, targets = self.compile("inventory.example.yml")
-        ids = {node["id"] for node in dag["nodes"]}
-        self.assertFalse(ids & {"mains", "ups-a", "pdu-a", "dc01-srv01", "sw-01", "rack-01-env"})
         self.assertIn("gpu.json", targets)
         nodes = nodes_by_id(dag)
         self.assertEqual(nodes["gpu-0"]["kind"], "service")

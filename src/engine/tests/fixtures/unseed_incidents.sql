@@ -3,9 +3,9 @@
 -- Real Engine data is never touched. Deletes follow the foreign keys.
 --
 -- On VM1:
---   sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+--   sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
 --     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
---     < monitoring/webhook/tests/fixtures/unseed_incidents.sql
+--     < src/engine/tests/fixtures/unseed_incidents.sql
 
 BEGIN;
 

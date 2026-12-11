@@ -130,7 +130,7 @@ class AlertContentTests(unittest.TestCase):
 class EngineStateLabelTests(unittest.TestCase):
     """COR-04: every rule tells the Correlation Engine what kind of signal it is.
 
-    down = outage, unknown = measurement lost, buffering = on reserve,
+    down = outage, unknown = measurement lost,
     anomaly = abnormal but not an outage (never propagated through the DAG).
     The Engine treats a missing label as down, so a rule that forgets it would
     report an outage; this test makes forgetting impossible.
@@ -141,7 +141,6 @@ class EngineStateLabelTests(unittest.TestCase):
     OUTAGES = {"HostDown", "ContainerDown", "ServiceHttpDown", "VpnTunnelDown",
                "WorkloadDatabaseDown", "CloudVmStatusCheckFailed", "GpuLost"}
     LOST_MEASUREMENT = {"ExporterDown", "ProbeScrapeFailed", "TargetMissing"}
-    BUFFERING: set[str] = set()  # no rule uses buffering since the UPS simulation was removed (Part B)
     ANOMALIES = {"HostHighCpu", "LogIngestionStopped", "HostHighMemory", "HostRebooted", "FilesystemAlmostFull", "FilesystemInodesAlmostFull",
                  "ContainerHighMemory",
                  "CpuUsageAnomaly",
@@ -155,12 +154,12 @@ class EngineStateLabelTests(unittest.TestCase):
             if name in self.EXEMPT:
                 continue
             with self.subTest(alert=name):
-                self.assertIn(state, {"down", "unknown", "buffering", "anomaly"})
+                self.assertIn(state, {"down", "unknown", "anomaly"})
 
     def test_states_match_the_meaning_of_each_rule(self):
         states = rule_states()
         for group, expected in ((self.OUTAGES, "down"), (self.LOST_MEASUREMENT, "unknown"),
-                                (self.BUFFERING, "buffering"), (self.ANOMALIES, "anomaly")):
+                                (self.ANOMALIES, "anomaly")):
             for name in group:
                 with self.subTest(alert=name):
                     self.assertEqual(states.get(name), expected)

@@ -187,6 +187,6 @@ groups:
         annotations:
           summary: "Container {{ $labels.name }} trên {{ $labels.host }} dùng nhiều RAM"
           description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} là {{ $value | printf \"%.1f\" }}% hard memory limit trong ít nhất 2 phút. Đây là ngưỡng cảnh báo dưới hard limit, không phải bằng chứng container đã OOM."
-          action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect; nếu container thử nghiệm đang chạy, dừng script container-memory-load.py trước khi xem xét thay đổi limit."
+          action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect, xem log container trên dashboard moni-logs trước khi xem xét thay đổi limit."
           dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#containerhighmemory"

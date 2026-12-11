@@ -72,6 +72,10 @@ jobs:
           python3 src/tools/render_targets.py \
             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.example.yml) \
             --output-dir .runtime/prometheus/targets
+      - name: Tools run by hand still start
+        run: |
+          python3 src/tools/extract_baseline.py --help > /dev/null
+          python3 src/tools/eval_benchmark.py --help > /dev/null
       - name: Create placeholder secret files for Alertmanager, Engine & CloudWatch
         run: |
           # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.

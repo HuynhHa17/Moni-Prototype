@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 import os
 import pathlib
 import sqlite3
@@ -9,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from core.clock import RealClock, format_time, parse_time
-from core.correlator import DOWN, UNKNOWN, UP, Buffering, attribute, evaluate, format_ttl
+from core.correlator import DOWN, UNKNOWN, UP, attribute
 from core.dag import Dag, load_json as load_dag_json
 from core.watermark import (
     DEFAULT_LAGS, MAX_TIMEOUT, PROMETHEUS, IncidentClock, Watermarks, descendants, source_of,
@@ -32,9 +31,7 @@ log = logging.getLogger("webhook")
 #   1. Ingest       -> episodes / events
 #   2. Correlator   -> evaluate / attribute, incidents,
 #                      incident_episodes
-#   3. TTL          -> annotation ttl_seconds of the buffering alert (CLN-04);
-#                      missing or not a number gives "TTL = ?"
-#   4. Notifier     -> Telegram, sent at once, then edited in place
+#   3. Notifier     -> Telegram, sent at once, then edited in place
 #
 # CLN-01: no flap step. Prometheus' keep_firing_for holds a flapping alert
 # firing at the source, so it never opens and closes incidents in a loop.
@@ -50,14 +47,14 @@ log = logging.getLogger("webhook")
 # engine_last_processed_timestamp_seconds is set before any of them.
 
 WATCHDOG = "Watchdog"
-STATE_LABEL = "moni_state"   # down (default) | buffering | unknown | anomaly
+STATE_LABEL = "moni_state"   # down (default) | unknown | anomaly
 # moni_state: anomaly marks a symptom that is not an outage (high CPU, memory,
-# disk, SLO burn, z-score anomalies). It never becomes obs(v): it does not
+# disk, z-score anomalies). It never becomes obs(v): it does not
 # propagate through the DAG and has no blast radius. It joins an open incident
 # whose branch covers its node, or else gets an anomaly card of its own.
 ANOMALY = "anomaly"
 ANOMALY_PREFIX = "anomaly:"
-VALID_STATES = frozenset({"down", "buffering", "unknown", ANOMALY})
+VALID_STATES = frozenset({"down", "unknown", ANOMALY})
 # Alert label -> DAG node, most specific first: a service alert lands on the
 # service node, not on its machine. A value only matches a node id or alias.
 NODE_LABELS = ("node", "service", "container_label_com_docker_compose_service", "host")
@@ -90,14 +87,6 @@ ANOMALY_CHAIN_WINDOW = 180.0
 # already opened its own (not yet root-locked) card, that card is relocated to
 # the ancestor's root in place, so the result stays one card.
 ANOMALY_CHAIN_SKEW = 30.0
-# ENG-09: a UPS that runs out of battery stops matching UpsOnBattery at once,
-# while UpsOutputLost needs its own `for: 30s` (+ one evaluation, + the resolve
-# riding Alertmanager's group_interval). Inside that gap the root has no firing
-# episode at all. A root whose last root episode was `buffering` and resolved
-# less than this long ago is therefore held as still buffering: the incident
-# and its card stay put and are upgraded in place when the down alert lands.
-# A genuine return to mains costs this much delay on the RESOLVED card.
-BUFFERING_HOLD = 90.0
 
 
 @dataclass
@@ -119,9 +108,6 @@ class IncidentView:
     superseded_by: int | None = None     # ENG-04: its alerts still fire under another incident
     superseded_root: str = ""
     episode_ids: list = field(default_factory=list)
-    ttl: dict = field(default_factory=dict)
-    ttl_seconds: dict = field(default_factory=dict)   # AT_RISK node -> seconds (None = TTL = ?)
-    root_ttl: str | None = None
     root_locked: bool = False
     impact_locked: bool = False
     stabilized_by_timeout: bool = False
@@ -142,7 +128,6 @@ class IncidentView:
             "incident_id": self.incident_id, "root_cause": self.root_cause,
             "status": self.status, "severity": self.severity,
             "blast_radius": self.blast_radius, "alerts": self.alerts,
-            "ttl": self.ttl, "root_ttl": self.root_ttl,
             "root_locked": self.root_locked, "impact_locked": self.impact_locked,
             "stabilized_by_timeout": self.stabilized_by_timeout,
             "t0": self.t0, "dag_version": self.dag_version,
@@ -209,38 +194,11 @@ def _alert_name(ep: dict) -> str:
 
 
 
-TTL_ANNOTATION = "ttl_seconds"
-
-
-def _ttl_of(episodes: list, now: float) -> tuple:
-    """(seconds left, has_annotation) of a buffering node (CLN-04).
-
-    Prometheus puts the reserve in the alert's ``ttl_seconds`` annotation;
-    Alertmanager resends it only every repeat_interval, so the time since the
-    payload was received is taken off. Missing or not a number: None (TTL = ?).
-    """
-    left, seen = [], False
-    for ep in episodes:
-        if (ep["labels"].get(STATE_LABEL) or "").lower() != "buffering":
-            continue
-        raw = (ep.get("annotations") or {}).get(TTL_ANNOTATION)
-        if raw is None:
-            continue
-        seen = True
-        try:
-            value = float(str(raw).strip())
-            received = parse_time(ep.get("last_received_at") or ep["starts_at"])
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(value):
-            left.append(max(0.0, value - max(0.0, now - received)))
-    return (min(left) if left else None), seen
 
 class Engine:
     def __init__(self, db_target, clock=None, dag=None, notifier=None,
                  watermarks=None,
                  metrics=None, recovery_grace=RECOVERY_GRACE,
-                 active_sources=None, buffering_hold=BUFFERING_HOLD,
                  anomaly_chain_window=ANOMALY_CHAIN_WINDOW,
                  anomaly_chain_skew=ANOMALY_CHAIN_SKEW,
                  recovery_hold=RECOVERY_HOLD):
@@ -255,18 +213,10 @@ class Engine:
         self.watermarks = watermarks or Watermarks(lags)
         self.metrics = metrics or METRICS
         self.recovery_grace = float(recovery_grace)
-        self.buffering_hold = float(buffering_hold)
         self.anomaly_chain_window = float(anomaly_chain_window)
         self.anomaly_chain_skew = float(anomaly_chain_skew)
         self.recovery_hold = float(recovery_hold)
         self._residual_seen: set[int] = set()   # residual episodes already counted
-        # Telemetry sources actually deployed (ENGINE_SOURCES). A source of the
-        # topology that nothing scrapes yet (oob without any out-of-band targets)
-        # never reports, so a watermark waiting for it could only end
-        # by timeout. It is left out of S(I) until it is deployed.
-        # None (tests, library use) keeps every source of the spec.
-        self.active_sources = (set(DEFAULT_LAGS) if active_sources is None
-                               else set(active_sources) | {PROMETHEUS})
         self.reconciler = None
 
         self._lock = threading.RLock()
@@ -278,8 +228,7 @@ class Engine:
         self._dag_saved = False
         self._hydrated = False
         self._last_watchdog_at: float | None = None
-        self._obs: dict = {}
-        self._ttl: dict = {}     # buffering node -> (seconds left or None, has ttl_seconds)
+        self._obs: dict = {}     # last round's obs(v), for tests and debugging
         self._try_hydrate()
 
     # -- configuration -----------------------------------------------------------
@@ -316,19 +265,13 @@ class Engine:
         telegram = RateLimitedTelegram(client, clock)
         notifier = Notifier(telegram, chat_id, clock)
         prometheus = os.environ.get("PROMETHEUS_URL", "")
-        active = {s.strip() for s in os.environ.get("ENGINE_SOURCES", PROMETHEUS).split(",") if s.strip()}
-        unknown = active - set(DEFAULT_LAGS)
-        if unknown:
-            log.warning("ENGINE_SOURCES có nguồn không biết, bỏ qua: %s", ", ".join(sorted(unknown)))
-        log.info("watermark chờ các nguồn: %s", ", ".join(sorted(active & set(DEFAULT_LAGS) | {PROMETHEUS})))
         try:
             recovery_hold = float(os.environ.get("MONI_RECOVERY_HOLD", "") or RECOVERY_HOLD)
         except ValueError:
             log.warning("MONI_RECOVERY_HOLD không phải số, dùng mặc định %.0fs", RECOVERY_HOLD)
             recovery_hold = RECOVERY_HOLD
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
-                     metrics=metrics, recovery_hold=recovery_hold,
-                     active_sources=active & set(DEFAULT_LAGS))
+                     metrics=metrics, recovery_hold=recovery_hold)
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
                                        prometheus_url=prometheus)
@@ -486,10 +429,8 @@ class Engine:
                         outcomes[index] = outcome
                     stage = "correlator"
                     views, created = self._correlate(conn, now)                       # 2
-                    self._forecast(views)                                              # 3
-                    self._store_ttl(conn, views, now)
                     stage = "notifier"
-                    self._notify(conn, views, deferred_sends)                          # 4
+                    self._notify(conn, views, deferred_sends)                          # 3
                     self._watermark(conn, views, now, deferred_sends)   # side channel, after the Notifier
                 finally:
                     conn.close()
@@ -530,8 +471,6 @@ class Engine:
                 try:
                     self._ensure_hydrated(conn)
                     views, created = self._correlate(conn, now)
-                    self._forecast(views)
-                    self._store_ttl(conn, views, now)
                     self._notify(conn, views, deferred_sends)
                     self._watermark(conn, views, now, deferred_sends)
                 finally:
@@ -674,39 +613,8 @@ class Engine:
                     states.append(UNKNOWN)
                     continue
             raw = str(ep["labels"].get(STATE_LABEL, "down")).lower()
-            states.append(Buffering(None) if raw == "buffering" else UNKNOWN if raw == "unknown" else DOWN)
-        if DOWN in states:
-            state = DOWN
-        elif any(isinstance(s, Buffering) for s in states):
-            state = Buffering(None)
-        else:
-            state = UNKNOWN
-        return state
-
-    def _held_roots(self, conn, open_incs, obs, now) -> dict[str, list]:
-        """ENG-09: roots of open incidents still inside their buffering hold.
-
-        Returns root -> its (resolved) root episodes. Read from the database,
-        so a restart inside the hold keeps it.
-        """
-        held: dict[str, list] = {}
-        if self.buffering_hold <= 0:
-            return held
-        for inc in open_incs:
-            root = inc["root_cause"]
-            if root not in self.dag.nodes or root in obs or root in held:
-                continue
-            eps = store.root_episodes(conn, inc["id"])
-            if not eps or any(ep["status"] != "resolved" or not ep["resolved_at"] for ep in eps):
-                continue
-            try:
-                last = max(eps, key=lambda ep: parse_time(ep["resolved_at"]))
-                since = now - parse_time(last["resolved_at"])
-            except (TypeError, ValueError):
-                continue
-            if str(last["labels"].get(STATE_LABEL, "")).lower() == "buffering" and since < self.buffering_hold:
-                held[root] = eps
-        return held
+            states.append(UNKNOWN if raw == "unknown" else DOWN)
+        return DOWN if DOWN in states else UNKNOWN
 
     @property
     def _observers(self) -> set:
@@ -740,23 +648,14 @@ class Engine:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
         obs = {node: self._observe(eps) for node, eps in by_node.items()}
-        self._ttl = {node: _ttl_of(eps, now) for node, eps in by_node.items()
-                     if isinstance(obs[node], Buffering)}
         # CLN-03: while an observation channel (e.g. vpn-tunnel) is DOWN, only
         # episodes traversing that channel (or lacking a path label) become
         # UNKNOWN; independent out-of-band paths (public, public_api) keep their state.
         for src, child in self.dag.observations:
             if obs.get(src) == DOWN and child in by_node:
                 obs[child] = self._observe(by_node[child], channel_down=True)
-                if not isinstance(obs[child], Buffering):
-                    self._ttl.pop(child, None)
-        open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
-        held = self._held_roots(conn, open_incs.values(), obs, now)
-        for root in held:
-            obs[root] = Buffering(None)
-            log.info("%s: hết tín hiệu chạy pin, giữ sự cố tới %.0fs chờ tín hiệu sập (ENG-09)",
-                     root, self.buffering_hold)
         self._obs = obs
+        open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
         attribution = attribute(self.dag, obs)
         raw_roots = list(attribution.roots)
         raw_root_set = set(raw_roots)
@@ -872,7 +771,7 @@ class Engine:
                     store.reopen_incident(conn, inc_id, stamp)
                     log.info("sự cố #%s: mở lại trong thời gian giữ hồi phục để nhận hệ quả mới", inc_id)
                     # L4: ring only when the root itself comes back; a consequence on
-                    # another node (an SLO tail) only edits the card.
+                    # another node (a consequence tail) only edits the card.
                     root = open_incs.get(inc_id, {}).get("root_cause") or store.get_incident(conn, inc_id)["root_cause"]
                     on_root = sorted({f"{ep['alertname']}@{root}" for ep in recovery_eps[inc_id]
                                       if self.node_of(ep["labels"]) == root})
@@ -969,11 +868,10 @@ class Engine:
                 _, best_anc = min(candidates)
                 anomaly_parent[node] = anomaly_parent.get(best_anc, best_anc)
 
-        def build(inc_id, root, node, eps_root, symptoms, radius, t0, held_eps=()):
+        def build(inc_id, root, node, eps_root, symptoms, radius, t0):
             inc = store.get_incident(conn, inc_id)
             linked = list(eps_root) + list(symptoms)
-            severity = _max_severity([ep.get("severity") for ep in linked]
-                                     + ([inc["severity"]] if held_eps else []))
+            severity = _max_severity([ep.get("severity") for ep in linked])
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:
@@ -985,7 +883,7 @@ class Engine:
             view = IncidentView(
                 incident_id=inc_id, root_cause=root, root_node=node, t0=inc["t0"],
                 severity=severity, blast_radius=radius,
-                alerts=sorted({_alert_name(ep) for ep in list(linked) + list(held_eps)}),
+                alerts=sorted({_alert_name(ep) for ep in linked}),
                 keys=[episode_key(ep["fingerprint"], ep["starts_at"]) for ep in linked],
                 episode_ids=[ep["id"] for ep in linked],
                 root_locked=inc["root_locked_at"] is not None,
@@ -1018,10 +916,7 @@ class Engine:
                         for ep in by_node.get(n, [])]
             symptoms += [ep for n in sorted(home_eps) if anomaly_home[n] == root
                          for ep in home_eps[n]]
-            if eps_root:
-                t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
-            else:  # held (ENG-09): only an open incident can be held
-                t0 = by_root[root]["t0"]
+            t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
             relocated_from = None
             inc = by_root.get(root)
             if inc is None:
@@ -1045,8 +940,7 @@ class Engine:
                 created.add(inc_id)
             else:
                 inc_id = inc["id"]
-            view = build(inc_id, root, root, eps_root, symptoms, radius, t0,
-                         held_eps=held.get(root, ()) if not eps_root else ())
+            view = build(inc_id, root, root, eps_root, symptoms, radius, t0)
             view.created = inc_id in created
             view.relocated_from = relocated_from
 
@@ -1189,45 +1083,7 @@ class Engine:
                                         if v.status == "open" and v.recovering_since))
         return list(views.values()), created
 
-    # -- 3. TTL -----------------------------------------------------------------------------
-
-    def _forecast(self, views) -> None:
-        """Fill TTLs of AT_RISK nodes from the buffering alerts' ttl_seconds. Never raises."""
-        try:
-            buffering = [n for n, s in self._obs.items() if isinstance(s, Buffering)]
-            if not buffering:
-                return
-            ttl_obs = dict(self._obs)
-            reported = set()
-            for node in buffering:
-                ttl, has_annotation = self._ttl.get(node, (None, False))
-                ttl_obs[node] = Buffering(ttl)
-                if has_annotation:
-                    reported.add(node)
-            verdicts = evaluate(self.dag, ttl_obs)
-            for view in views:
-                if view.status != "open":
-                    continue
-                at_risk = view.blast_radius.get("at_risk", [])
-                view.ttl = {n: format_ttl(verdicts[n].ttl) for n in at_risk}
-                view.ttl_seconds = {n: verdicts[n].ttl for n in at_risk}
-                if view.root_node in reported:
-                    view.root_ttl = format_ttl(ttl_obs[view.root_node].ttl)
-        except Exception as exc:
-            log.warning("TTL bỏ qua vòng này (TTL = ?): %s", exc)
-
-    def _store_ttl(self, conn, views, now) -> None:
-        """Keep the latest AT_RISK TTLs in blast_radius_json (key at_risk_ttl,
-        seconds, null = TTL = ?) for the incident dashboard (DSH-12). The four
-        level lists are untouched, so cards and every other reader are unchanged."""
-        for view in views:
-            if view.status != "open" or not view.ttl_seconds:
-                continue
-            ttl = {n: None if s is None else int(round(s)) for n, s in sorted(view.ttl_seconds.items())}
-            store.update_incident(conn, view.incident_id, updated_at=format_time(now),
-                                  blast_radius_json={**view.blast_radius, "at_risk_ttl": ttl})
-
-    # -- 4. Notifier ----------------------------------------------------------------------------
+    # -- 3. Notifier ----------------------------------------------------------------------------
 
     def _notify(self, conn, views, deferred_sends: list | None = None) -> None:
         """Step 5. A Telegram error skips that card; a later round retries it."""
@@ -1258,7 +1114,6 @@ class Engine:
             root = inc["root_cause"]
             if root in self.dag.nodes:
                 clock = IncidentClock.for_root(self.dag, root, t0, self.watermarks)
-                clock.sources = (clock.sources & self.active_sources) or {PROMETHEUS}
                 clock._timeout = min(MAX_TIMEOUT, 2 * max(self.watermarks.lag(s) for s in clock.sources))
             else:
                 lag = self.watermarks.lag(PROMETHEUS)

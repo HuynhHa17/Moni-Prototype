@@ -1,4 +1,4 @@
-"""PR 2a: clock, watermark and the TTL text of a card."""
+"""PR 2a: clock and watermark."""
 
 import io
 import json
@@ -10,21 +10,21 @@ import urllib.error
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from core import dag as dagmod  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
-from core.correlator import format_ttl  # noqa: E402
 from core.watermark import (  # noqa: E402
-    OOB, PROMETHEUS, IncidentClock, Watermarks, branch_sources, max_propagation,
+    PROMETHEUS, IncidentClock, Watermarks, branch_sources, max_propagation,
 )
 
 T0 = parse_time("2026-12-10T09:00:00Z")
+SLOW = "slow"   # a second telemetry source with a longer lag, declared per node (source: slow)
 
 
 def topology():
-    """DC branch (out-of-band) beside an unrelated cloud branch (Prometheus via the tunnel)."""
+    """A branch read from the slow source beside an unrelated cloud branch (Prometheus via the tunnel)."""
     return dagmod.load_topology({"nodes": [
-        {"id": "ups-a", "kind": "ups"},
-        {"id": "pdu-a", "kind": "pdu", "depends_on": ["ups-a"], "propagation_delay": 10},
-        {"id": "dc01-srv01", "kind": "server", "depends_on": ["pdu-a"], "propagation_delay": 20},
-        {"id": "web", "depends_on": ["dc01-srv01"]},
+        {"id": "feed-a", "kind": "power", "source": SLOW},
+        {"id": "rail-a", "kind": "power", "source": SLOW, "depends_on": ["feed-a"], "propagation_delay": 10},
+        {"id": "srv-01", "kind": "host", "source": SLOW, "depends_on": ["rail-a"], "propagation_delay": 20},
+        {"id": "web", "depends_on": ["srv-01"]},
         {"id": "vpn-tunnel"},
         {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
     ]})
@@ -67,23 +67,23 @@ class ClockTests(unittest.TestCase):
 class WatermarkTests(unittest.TestCase):
     def setUp(self):
         self.dag = topology()
-        self.marks = Watermarks()
+        self.marks = Watermarks({PROMETHEUS: 30, SLOW: 90})
 
     def test_branch_sources_and_max_propagation(self):
-        self.assertEqual(branch_sources(self.dag, "ups-a"), {OOB, PROMETHEUS})
+        self.assertEqual(branch_sources(self.dag, "feed-a"), {SLOW, PROMETHEUS})
         self.assertEqual(branch_sources(self.dag, "cloud-workload"), {PROMETHEUS})
-        self.assertEqual(max_propagation(self.dag, "ups-a"), 30)
+        self.assertEqual(max_propagation(self.dag, "feed-a"), 30)
 
-    def test_dc_incident_waits_for_the_oob_lag(self):
-        """Section 3.2: a lab incident waits at most the 90 s out-of-band lag."""
-        incident = IncidentClock.for_root(self.dag, "ups-a", T0, self.marks)
-        self.assertEqual(incident.timeout, 180)  # 2 x max L over {prometheus 30, oob 90}
-        for source in (PROMETHEUS, OOB):
+    def test_incident_waits_for_the_slowest_source_of_its_branch(self):
+        """Section 3.2: an incident waits for the 90 s lag of the slow source of its branch."""
+        incident = IncidentClock.for_root(self.dag, "feed-a", T0, self.marks)
+        self.assertEqual(incident.timeout, 180)  # 2 x max L over {prometheus 30, slow 90}
+        for source in (PROMETHEUS, SLOW):
             self.marks.set_alive(source, True)
-        self.marks.observe(OOB, T0)
+        self.marks.observe(SLOW, T0)
 
         lock = incident.check(self.marks, T0 + 60)
-        self.assertFalse(lock.root_locked)  # oob mark = T0 + 60 - 90 < T0
+        self.assertFalse(lock.root_locked)  # slow mark = T0 + 60 - 90 < T0
         lock = incident.check(self.marks, T0 + 90)
         self.assertTrue(lock.root_locked)
         self.assertFalse(lock.impact_locked)  # needs t0 + D = T0 + 30
@@ -92,10 +92,10 @@ class WatermarkTests(unittest.TestCase):
         self.assertFalse(lock.stabilized_by_timeout)
 
     def test_stuck_source_locks_by_timeout_after_t_max(self):
-        incident = IncidentClock.for_root(self.dag, "ups-a", T0, self.marks)
+        incident = IncidentClock.for_root(self.dag, "feed-a", T0, self.marks)
         self.marks.set_alive(PROMETHEUS, True)
-        self.marks.observe(OOB, T0 - 30)
-        self.marks.set_alive(OOB, False)  # up == 0: its mark stands still at T0 - 120
+        self.marks.observe(SLOW, T0 - 30)
+        self.marks.set_alive(SLOW, False)  # up == 0: its mark stands still at T0 - 120
         self.assertFalse(incident.check(self.marks, T0 + 179).root_locked)
         lock = incident.check(self.marks, T0 + 180)
         self.assertTrue(lock.root_locked)
@@ -104,22 +104,14 @@ class WatermarkTests(unittest.TestCase):
         self.assertTrue(incident.check(self.marks, T0 + 30 + 180).impact_locked)
 
     def test_timeout_is_capped_at_ten_minutes(self):
-        marks = Watermarks({PROMETHEUS: 30, OOB: 900})
-        incident = IncidentClock.for_root(self.dag, "ups-a", T0, marks)
+        marks = Watermarks({PROMETHEUS: 30, SLOW: 900})
+        incident = IncidentClock.for_root(self.dag, "feed-a", T0, marks)
         self.assertEqual(incident.timeout, 600)
 
     def test_unknown_source_is_never_assumed_caught_up(self):
-        self.assertIsNone(self.marks.mark({OOB}, T0))
+        self.assertIsNone(self.marks.mark({SLOW}, T0))
         with self.assertRaises(KeyError):
             self.marks.observe("not-a-source", T0)
-
-
-class FormatTtlTests(unittest.TestCase):
-    def test_format(self):
-        self.assertEqual(format_ttl(None), "TTL = ?")
-        self.assertEqual(format_ttl(750), "TTL = 12m30s")
-        self.assertEqual(format_ttl(3900), "TTL = 1h05m")
-        self.assertEqual(format_ttl(42), "TTL = 42s")
 
 
 if __name__ == "__main__":

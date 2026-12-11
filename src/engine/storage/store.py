@@ -179,7 +179,7 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
             (received_at, episode_id),
         )
         if alert["status"] == "firing":
-            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            # A resend carries fresh annotations.
             conn.execute(
                 "UPDATE episodes SET annotations_json = ? WHERE id = ?",
                 (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
@@ -242,7 +242,7 @@ def _record_one_pg(cur, alert, group_key, received_at):
             (received_at, episode_id),
         )
         if alert["status"] == "firing":
-            # CLN-04: a resend carries fresh annotations (ttl_seconds).
+            # A resend carries fresh annotations.
             cur.execute(
                 "UPDATE episodes SET annotations_json = %s::jsonb WHERE id = %s",
                 (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
@@ -578,7 +578,7 @@ def _as_json(value):
     return value if value is not None else {}
 
 
-# Demo rows of monitoring/webhook/tests/fixtures/seed_incidents.sql (DSH-12b).
+# Demo rows of src/engine/tests/fixtures/seed_incidents.sql (DSH-12b).
 # The Engine never reads them back: no correlation, no hydration, no Telegram.
 # Alertmanager fingerprints are hex, so the "seed-" prefix cannot clash.
 SEED_DAG_VERSION = "seed-dsh12"
@@ -686,25 +686,6 @@ def linked_episodes(conn, incident_id) -> list[dict]:
                 " ORDER BY e.starts_at, e.id",
                 (incident_id,), fetch="all")
     return [{"alertname": r[0], "host": r[1], "service": r[2]} for r in rows]
-
-
-def root_episodes(conn, incident_id) -> list[dict]:
-    """Root-role episodes of an incident with the time their resolve reached the Engine.
-
-    ``resolved_at`` is the ``received_at`` of the latest resolve event (Engine
-    clock, not Prometheus event time), None while the episode still fires.
-    """
-    rows = _run(conn,
-                "SELECT e.alertname, e.host, e.service, e.status, e.labels_json,"
-                " (SELECT MAX(ev.received_at) FROM events ev"
-                "   WHERE ev.episode_id = e.id AND ev.status = 'resolved')"
-                " FROM incident_episodes ie JOIN episodes e ON e.id = ie.episode_id"
-                " WHERE ie.incident_id = ? AND ie.role = 'root' ORDER BY e.starts_at, e.id",
-                (incident_id,), fetch="all")
-    return [{
-        "alertname": r[0], "host": r[1], "service": r[2], "status": r[3],
-        "labels": _as_json(r[4]), "resolved_at": _as_text_time(r[5]),
-    } for r in rows]
 
 
 def open_incidents(conn) -> list[dict]:

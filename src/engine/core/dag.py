@@ -45,7 +45,7 @@ class Node:
     k: int | None = None
     source: str = ""
     aliases: tuple[str, ...] = ()   # other names alerts use for this node (e.g. a Compose service)
-    simulated: bool = False         # CLN-06: fed by dc-sim, not by real hardware
+    simulated: bool = False         # CLN-06: fed by a simulator (gpu-sim), not by real hardware
 
     def quorum(self, n: int) -> int:
         """q(v): how many of the n operational parents must still serve."""
@@ -207,10 +207,10 @@ def load_topology(topology: dict) -> Dag:
 
     Each entry of ``topology.nodes`` has an ``id``, optional ``kind``,
     ``gate`` (ALL by default), ``k`` (K_OF_N only),
-    ``source`` (telemetry source for the watermark: prometheus or oob),
+    ``source`` (telemetry source for the watermark; default prometheus),
     ``aliases`` (other names alerts use for the node, such as the Compose
     service ``postgres`` of the node ``workload-db``), ``simulated`` (true for
-    nodes fed by dc-sim; cards mark them "(mô phỏng)"),
+    nodes fed by a simulator such as gpu-sim; cards mark them "(mô phỏng)"),
     ``propagation_delay`` (default for its in-edges), ``depends_on``
     (parent ids, or mappings ``{id, propagation_delay}``) and
     ``observed_via`` (observation parents such as ``vpn-tunnel``).
@@ -257,7 +257,7 @@ def load_topology(topology: dict) -> Dag:
                           for a_idx, a in enumerate(_as_list(raw.get("aliases"), f"{where}.aliases"))),
         )
         if nodes[nid].source and not _ID_RE.fullmatch(nodes[nid].source):
-            raise DagError(f"{where}.source must be a label such as prometheus or oob")
+            raise DagError(f"{where}.source must be a label such as prometheus")
         default_delay = _delay(raw.get("propagation_delay", 0), f"{where}.propagation_delay")
         pending.append((
             nid,

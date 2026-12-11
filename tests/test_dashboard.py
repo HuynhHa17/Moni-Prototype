@@ -288,15 +288,14 @@ class IncidentsDashboardTests(unittest.TestCase):
         overview = json.loads((ROOT / "deploy/vm1-monitoring/grafana/dashboards/overview.json").read_text(encoding="utf-8"))
         self.assertTrue(any("/d/moni-incidents/" in link["url"] for link in overview["links"]))
 
-    def test_incident_table_has_every_column_and_the_four_levels(self):
+    def test_incident_table_has_every_column_and_the_three_levels(self):
         sql = self.panels[10]["targets"][0]["rawSql"]
         for column in ("i.id", "i.status", "i.root_cause", "i.severity", "i.t0", "i.resolved_at",
                        "i.dag_version", "i.root_locked_at", "i.impact_locked_at",
                        "i.stabilized_by_timeout"):
             self.assertIn(column, sql)
-        for level in ("impacted", "degraded", "at_risk", "unknown"):
+        for level in ("impacted", "degraded", "unknown"):
             self.assertIn(f"blast_radius_json -> '{level}'", sql)
-        self.assertIn("at_risk_ttl", sql, "AT_RISK carries its TTL")
         self.assertIn("i.status = 'open'", sql, "open incidents stay listed whatever the range")
         links = json.dumps(self.panels[10]["fieldConfig"]["overrides"])
         self.assertIn("var-incident=${__value.raw}", links)
@@ -306,7 +305,7 @@ class IncidentsDashboardTests(unittest.TestCase):
         self.assertIn("incident_episodes", episodes)
         self.assertIn("ie.role", episodes)
         levels = self.panels[11]["targets"][0]["rawSql"]
-        for label in ("IMPACTED", "DEGRADED", "AT_RISK", "UNKNOWN"):
+        for label in ("IMPACTED", "DEGRADED", "UNKNOWN"):
             self.assertIn(f"'{label}'", levels)
         for sql in (episodes, levels):
             self.assertIn("NULLIF('${incident}', '')::bigint", sql, "no SQL error before a choice")
@@ -338,7 +337,7 @@ class IncidentsDashboardTests(unittest.TestCase):
         self.assertEqual(per_column["Chốt gốc"], "chưa chốt")
         self.assertEqual(per_column["Chốt ảnh hưởng"], "chưa chốt")
         sql = table["targets"][0]["rawSql"]
-        self.assertEqual(sql.count("'—') AS"), 4, "IMPACTED/DEGRADED/AT_RISK/UNKNOWN show — when empty")
+        self.assertEqual(sql.count("'—') AS"), 3, "IMPACTED/DEGRADED/UNKNOWN show — when empty")
         self.assertNotIn("ELSE '' END AS", sql, "no blank strings that look like missing data")
 
     def test_test_incident_filter_applies_to_every_query(self):
@@ -362,8 +361,8 @@ class IncidentsDashboardTests(unittest.TestCase):
         order = [seed.index(f"INSERT INTO {table} ")
                  for table in ("dag_snapshots", "episodes", "incidents", "incident_episodes")]
         self.assertEqual(order, sorted(order))
-        for needle in ('"impacted": ["', '"degraded": ["', '"at_risk": ["', '"unknown": ["',
-                       '"at_risk_ttl"', "'open'", "'resolved'", "'root'", "'symptom'", "anomaly:"):
+        for needle in ('"impacted": ["', '"unknown": ["',
+                       "'open'", "'resolved'", "'root'", "'symptom'", "anomaly:"):
             self.assertIn(needle, seed)
         self.assertEqual(seed.count("\nON CONFLICT DO NOTHING;"), 4, "safe to load twice")
         self.assertLess(seed.index("RAISE EXCEPTION"), seed.index("INSERT INTO dag_snapshots "),
@@ -484,7 +483,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             cls.run_sql(SCHEMA_PG.read_text(encoding="utf-8"))
             cls.run_sql("INSERT INTO dag_snapshots VALUES ('real', '{}', now());"
                         " INSERT INTO incidents (root_cause, dag_version, t0, created_at, updated_at)"
-                        " VALUES ('moni-proxy', 'real', now(), now(), now());")
+                        " VALUES ('workload-db', 'real', now(), now(), now());")
             seed = SEED.read_text(encoding="utf-8")
             with self.assertRaises(AssertionError) as refused:
                 cls.run_sql(seed)
@@ -495,7 +494,7 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
             self.assertEqual(cls.run_sql("SELECT count(*) FROM incidents"), [["8"]])
 
             cls.run_sql((SEED.parent / "unseed_incidents.sql").read_text(encoding="utf-8"))
-            self.assertEqual(cls.run_sql("SELECT id, root_cause FROM incidents"), [["1", "moni-proxy"]])
+            self.assertEqual(cls.run_sql("SELECT id, root_cause FROM incidents"), [["1", "workload-db"]])
             self.assertEqual(cls.run_sql("SELECT count(*) FROM episodes"), [["0"]])
             self.assertEqual(cls.run_sql("SELECT dag_version FROM dag_snapshots"), [["real"]])
         finally:
@@ -509,30 +508,28 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         self.assertEqual(self.query("Tỷ lệ gom"), [["1.57"]])
         self.assertEqual(self.query("Chốt do hết giờ chờ"), [["16.7"]])
 
-    def test_incident_table_splits_the_four_levels_with_ttl(self):
+    def test_incident_table_splits_the_three_levels(self):
         rows = {row[0]: row for row in self.query("Sự cố (đang mở và trong khoảng thời gian)")}
         self.assertEqual(list(rows)[:4], ["900006", "900003", "900002", "900001"], "open first, newest first")
-        impacted, degraded, at_risk, unknown = 6, 7, 8, 9
-        self.assertEqual(rows["900001"][impacted], "inventory-api")
-        self.assertEqual(rows["900002"][degraded], "dc01-srv01")
-        self.assertEqual(rows["900003"][at_risk], "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)")
+        impacted, degraded, unknown = 6, 7, 8
+        self.assertEqual(rows["900001"][impacted], "cloud-ingress")
+        self.assertEqual(rows["900004"][impacted], "gpu-0, workload-db")
         self.assertEqual(rows["900004"][unknown], "cadvisor, node-exporter")
-        self.assertEqual(rows["900005"][12], "hết giờ chờ")
+        self.assertEqual(rows["900005"][11], "hết giờ chờ")
         self.assertNotIn("FLAPPING", rows["900005"], "CLN-01: no Flapping column")
-        self.assertEqual(rows["900006"][impacted:unknown + 1], ["—", "—", "—", "—"], "anomaly: no blast radius")
+        self.assertEqual(rows["900006"][impacted:unknown + 1], ["—", "—", "—"], "anomaly: no blast radius")
         self.assertEqual(rows["900001"][degraded], "—")
         self.assertEqual(rows["900001"][5], "", "open: NULL, shown as 'Đang mở' by the column override")
 
     def test_selected_incident_levels_and_episodes(self):
-        levels = self.query("Vùng ảnh hưởng của sự cố #${incident}", incident="900003")
-        self.assertEqual(levels, [["IMPACTED", "0", "—"], ["DEGRADED", "0", "—"],
-                                  ["AT_RISK", "2", "dc01-srv01 (TTL = 12m30s), pdu-b (TTL = ?)"],
-                                  ["UNKNOWN", "0", "—"]])
+        levels = self.query("Vùng ảnh hưởng của sự cố #${incident}", incident="900004")
+        self.assertEqual(levels, [["IMPACTED", "2", "gpu-0, workload-db"], ["DEGRADED", "0", "—"],
+                                  ["UNKNOWN", "2", "cadvisor, node-exporter"]])
         episodes = self.query("Cảnh báo thành phần của sự cố #${incident}", incident="900001")
         self.assertEqual([(r[0], r[1], r[2], r[4]) for r in episodes],
-                         [("root", "ServiceHttpDown", "moni-proxy", "down"),
-                          ("symptom", "ServiceHttpDown", "inventory-api", "down"),
-                          ("symptom", "CpuUsageAnomaly", "inventory-api", "anomaly")])
+                         [("root", "HostDown", "cloud-workload", "down"),
+                          ("symptom", "ServiceHttpDown", "cloud-ingress", "down"),
+                          ("symptom", "CloudCpuStealHigh", "cloud-workload", "anomaly")])
         self.assertEqual(self.query("Cảnh báo thành phần của sự cố #${incident}", incident=""), [])
 
 

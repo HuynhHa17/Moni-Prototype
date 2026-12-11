@@ -12,9 +12,8 @@ node v, computes:
 for each r in R, re-run evaluate with obs(r) := UP, the other roots kept as
 observed and every non-root set to NONE.
 
-Observations are plain values: ``UP``, ``DOWN``, ``UNKNOWN``, ``NONE`` or
-``Buffering(ttl)`` with ttl in seconds (``None`` when it is unknown, shown
-as ``TTL = ?``). A node missing from ``obs`` is ``NONE``.
+Observations are plain values: ``UP``, ``DOWN``, ``UNKNOWN`` or ``NONE``.
+A node missing from ``obs`` is ``NONE``.
 """
 
 from __future__ import annotations
@@ -31,17 +30,9 @@ NONE = "NONE"
 HEALTHY = "HEALTHY"
 IMPACTED = "IMPACTED"
 DEGRADED = "DEGRADED"
-AT_RISK = "AT_RISK"
 
 # Problem labels, in the order they are reported.
-LEVELS = (IMPACTED, DEGRADED, AT_RISK, UNKNOWN)
-
-
-@dataclass(frozen=True)
-class Buffering:
-    """Still serving on a finite reserve, such as a UPS on battery."""
-
-    ttl: float | None = None
+LEVELS = (IMPACTED, DEGRADED, UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -49,7 +40,6 @@ class Verdict:
     """C(v): the final labels of a node plus its flags."""
 
     labels: frozenset
-    ttl: float | None = None
     topology_mismatch: bool = False
     redundancy_unverified: bool = False
 
@@ -63,26 +53,10 @@ class Verdict:
             return DOWN
         if UNKNOWN in self.labels:
             return UNKNOWN
-        if AT_RISK in self.labels:
-            return Buffering(self.ttl)
         return HEALTHY
 
 
 _HEALTHY = Verdict(frozenset({HEALTHY}))
-
-
-def _add_ttl(ttl, delay):
-    return None if ttl is None else ttl + delay
-
-
-def _min_ttl(a, b):
-    if a is None or b is None:
-        return None
-    return min(a, b)
-
-
-def _sort_key(ttl):
-    return (ttl is None, ttl if ttl is not None else 0.0)
 
 
 def infer(n: int, q: int, passed: list) -> Verdict:
@@ -91,7 +65,6 @@ def infer(n: int, q: int, passed: list) -> Verdict:
         return _HEALTHY
     d = sum(1 for state in passed if state == DOWN)
     u = sum(1 for state in passed if state == UNKNOWN)
-    buffering = sorted((s.ttl for s in passed if isinstance(s, Buffering)), key=_sort_key)
     h_now = n - d - u
 
     if h_now + u < q:
@@ -99,32 +72,16 @@ def infer(n: int, q: int, passed: list) -> Verdict:
     if h_now < q:
         return Verdict(frozenset({UNKNOWN}))
 
-    labels: set[str] = set()
-    ttl = None
-    if h_now < n and d >= 1:
-        labels.add(DEGRADED)
-    j = h_now - q + 1
-    if j <= len(buffering):
-        labels.add(AT_RISK)
-        ttl = buffering[j - 1]
     unverified = d == 0 and u > 0
-    if not labels:
-        return Verdict(frozenset({HEALTHY}), redundancy_unverified=unverified)
-    return Verdict(frozenset(labels), ttl=ttl, redundancy_unverified=unverified)
+    if h_now < n and d >= 1:
+        return Verdict(frozenset({DEGRADED}), redundancy_unverified=unverified)
+    return Verdict(frozenset({HEALTHY}), redundancy_unverified=unverified)
 
 
 def merge(observed, inferred: Verdict) -> Verdict:
-    """Step B: combine obs(v) with inf(v) into C(v) (the 9-row table)."""
+    """Step B: combine obs(v) with inf(v) into C(v)."""
     if observed == DOWN:
         return Verdict(frozenset({IMPACTED}))
-    if isinstance(observed, Buffering):
-        ttl = observed.ttl
-        if AT_RISK in inferred.labels:
-            ttl = _min_ttl(ttl, inferred.ttl)
-        labels = {AT_RISK}
-        if DEGRADED in inferred.labels:
-            labels.add(DEGRADED)
-        return Verdict(frozenset(labels), ttl=ttl)
     if observed == UP:
         if IMPACTED in inferred.labels:
             return Verdict(frozenset({HEALTHY}), topology_mismatch=True)
@@ -134,11 +91,7 @@ def merge(observed, inferred: Verdict) -> Verdict:
     if observed == UNKNOWN:
         if IMPACTED in inferred.labels:
             return Verdict(frozenset({IMPACTED}))
-        kept = inferred.labels & {DEGRADED, AT_RISK}
-        return Verdict(
-            frozenset({UNKNOWN} | kept),
-            ttl=inferred.ttl if AT_RISK in kept else None,
-        )
+        return Verdict(frozenset({UNKNOWN} | (inferred.labels & {DEGRADED})))
     if observed == NONE:
         return inferred
     raise ValueError(f"unknown observation {observed!r}")
@@ -150,12 +103,7 @@ def _walk(dag: Dag, obs: dict) -> tuple[dict[str, Verdict], dict[str, Verdict]]:
     inferred: dict[str, Verdict] = {}
     for nid in dag.order:
         edges = dag.parents(nid)
-        passed = []
-        for edge in edges:
-            state = verdicts[edge.parent].passdown()
-            if isinstance(state, Buffering):
-                state = Buffering(_add_ttl(state.ttl, edge.propagation_delay))
-            passed.append(state)
+        passed = [verdicts[edge.parent].passdown() for edge in edges]
         inferred[nid] = infer(len(edges), dag.nodes[nid].quorum(len(edges)), passed)
         verdicts[nid] = merge(obs.get(nid, NONE), inferred[nid])
     return verdicts, inferred
@@ -241,17 +189,3 @@ def attribute(dag: Dag, obs: dict) -> Attribution:
                     overdetermined.add((nid, label))
 
     return Attribution(roots=roots, verdicts=verdicts, impact=impact, overdetermined=overdetermined)
-
-
-def format_ttl(ttl: float | None) -> str:
-    """Human text for a card: ``TTL = 12m30s`` or ``TTL = ?``."""
-    if ttl is None:
-        return "TTL = ?"
-    seconds = int(round(ttl))
-    minutes, seconds = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"TTL = {hours}h{minutes:02d}m"
-    if minutes:
-        return f"TTL = {minutes}m{seconds:02d}s"
-    return f"TTL = {seconds}s"

@@ -413,22 +413,16 @@ def render_card(card: dict) -> str:
         lines.append("• Không khớp topology: nhãn service/host của cảnh báo không có trong DAG "
                      "(kiểm tra rule hoặc inventory)")
     radius = card.get("blast_radius") or {}
-    ttls = card.get("ttl") or {}
     impacted = [label(n) for n in radius.get("impacted") or []]
     degraded = [label(n) for n in radius.get("degraded") or []]
-    at_risk = [f"{label(n)} ({ttls.get(n, 'TTL = ?')})" for n in radius.get("at_risk", [])]
     unknown = [label(n) for n in radius.get("unknown") or []]
 
     if impacted:
         lines.append(f"• IMPACTED: {', '.join(impacted)}")
     if degraded:
         lines.append(f"• DEGRADED: {', '.join(degraded)}")
-    if at_risk:
-        lines.append(f"• AT_RISK: {', '.join(at_risk)}")
     if unknown:
         lines.append(f"• UNKNOWN: {', '.join(unknown)}")
-    if card.get("root_ttl"):
-        lines.append(f"• Dự phòng gốc: {card['root_ttl']}")
 
     alerts = card.get("alerts") or []
     if alerts:

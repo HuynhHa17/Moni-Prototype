@@ -3,8 +3,8 @@
 -- Fills the Correlation Engine tables of schema_pg.sql so the dashboard can be
 -- built and demoed before real incidents exist. Covers open and resolved
 -- incidents, critical and warning, locked / not yet locked / locked by timeout,
--- flapping, an anomaly card, a per-alert card, and the four blast radius levels
--- (IMPACTED, DEGRADED, AT_RISK with TTL, UNKNOWN).
+-- flapping, an anomaly card, a per-alert card, and the blast radius levels
+-- of the reference topology (IMPACTED, UNKNOWN).
 --
 -- Insert order follows the foreign keys:
 --   dag_snapshots -> episodes -> incidents -> incident_episodes
@@ -19,13 +19,13 @@
 -- (dag_version seed-dsh12, fingerprints seed-*), so they never reach Telegram.
 --
 -- Load into an empty / demo database:
---   sudo docker compose --env-file .env -f monitoring/compose.yaml exec -T postgres \
+--   sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
 --     sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
---     < monitoring/webhook/tests/fixtures/seed_incidents.sql
+--     < src/engine/tests/fixtures/seed_incidents.sql
 -- Load anyway next to real incidents (you know the figures will be mixed):
---   (echo "SET moni.allow_seed = 'on';"; cat monitoring/webhook/tests/fixtures/seed_incidents.sql) \
+--   (echo "SET moni.allow_seed = 'on';"; cat src/engine/tests/fixtures/seed_incidents.sql) \
 --     | sudo docker compose ... exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
--- Remove: monitoring/webhook/tests/fixtures/unseed_incidents.sql
+-- Remove: src/engine/tests/fixtures/unseed_incidents.sql
 
 BEGIN;
 
@@ -45,45 +45,45 @@ $guard$;
 
 -- 1. dag_snapshots ----------------------------------------------------------------
 INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES
-    ('seed-dsh12', '{"seed": "DSH-12", "nodes": ["ups-a", "ups-b", "pdu-a", "pdu-b", "dc01-srv01",
-      "vpn-tunnel", "cloud-workload", "workload-vm2", "moni-proxy", "inventory-api", "node-exporter", "cadvisor"]}',
+    ('seed-dsh12', '{"seed": "DSH-12", "nodes": ["vpn-tunnel", "cloud-workload", "cloud-ingress",
+      "workload-vm2", "workload-db", "node-exporter", "cadvisor", "gpu-0"]}',
      now() - interval '1 day')
 ON CONFLICT DO NOTHING;
 
 -- 2. episodes (one row per alert firing) -------------------------------------------
 INSERT INTO episodes (id, fingerprint, starts_at, alertname, host, service, severity, labels_json,
                       status, ends_at, first_received_at, last_received_at) VALUES
-    -- #900001: moni-proxy down, inventory-api behind it (open, not locked yet)
-    (900001, 'seed-proxy-http', now() - interval '6 minutes', 'ServiceHttpDown', 'workload-vm2', 'moni-proxy',
-     'critical', '{"alertname": "ServiceHttpDown", "service": "moni-proxy", "moni_state": "down"}',
+    -- #900001: cloud-workload down, cloud-ingress behind it (open, not locked yet)
+    (900001, 'seed-ec2-down', now() - interval '6 minutes', 'HostDown', 'cloud-workload', NULL,
+     'critical', '{"alertname": "HostDown", "host": "cloud-workload", "moni_state": "down"}',
      'firing', NULL, now() - interval '6 minutes', now() - interval '1 minute'),
-    (900002, 'seed-inventory-api-http', now() - interval '6 minutes', 'ServiceHttpDown', 'workload-vm2', 'inventory-api',
-     'critical', '{"alertname": "ServiceHttpDown", "service": "inventory-api", "moni_state": "down"}',
+    (900002, 'seed-ingress-http', now() - interval '6 minutes', 'ServiceHttpDown', 'cloud-workload', 'cloud-ingress',
+     'critical', '{"alertname": "ServiceHttpDown", "service": "cloud-ingress", "moni_state": "down"}',
      'firing', NULL, now() - interval '6 minutes', now() - interval '1 minute'),
-    (900003, 'seed-inventory-api-cpu', now() - interval '4 minutes', 'CpuUsageAnomaly', 'workload-vm2', 'inventory-api',
-     'critical', '{"alertname": "CpuUsageAnomaly", "service": "inventory-api", "moni_state": "anomaly"}',
+    (900003, 'seed-ec2-steal', now() - interval '4 minutes', 'CloudCpuStealHigh', 'cloud-workload', NULL,
+     'warning', '{"alertname": "CloudCpuStealHigh", "host": "cloud-workload", "moni_state": "anomaly"}',
      'firing', NULL, now() - interval '4 minutes', now() - interval '1 minute'),
-    -- #900002: pdu-a down, dc01-srv01 still on pdu-b (open, root locked)
-    (900004, 'seed-pdu-a', now() - interval '25 minutes', 'PduOutletDown', NULL, NULL,
-     'critical', '{"alertname": "PduOutletDown", "node": "pdu-a", "moni_state": "down"}',
+    -- #900002: GPU 0 lost (open, root locked)
+    (900004, 'seed-gpu-lost', now() - interval '25 minutes', 'GpuLost', 'workload-vm2', 'gpu-0',
+     'critical', '{"alertname": "GpuLost", "service": "gpu-0", "moni_state": "down"}',
      'firing', NULL, now() - interval '25 minutes', now() - interval '1 minute'),
-    -- #900003: ups-b on battery (open, both locked), dependants AT_RISK with TTL
-    (900005, 'seed-ups-b', now() - interval '12 minutes', 'UpsOnBattery', NULL, NULL,
-     'warning', '{"alertname": "UpsOnBattery", "node": "ups-b", "moni_state": "buffering"}',
+    -- #900003: PostgreSQL on VM2 down (open, both locked)
+    (900005, 'seed-db-down', now() - interval '12 minutes', 'WorkloadDatabaseDown', 'workload-vm2', 'postgres',
+     'critical', '{"alertname": "WorkloadDatabaseDown", "service": "postgres", "moni_state": "down"}',
      'firing', NULL, now() - interval '12 minutes', now() - interval '1 minute'),
     -- #900004: workload-vm2 down (resolved)
     (900006, 'seed-vm2-down', now() - interval '3 hours', 'HostDown', 'workload-vm2', NULL,
      'critical', '{"alertname": "HostDown", "host": "workload-vm2", "moni_state": "down"}',
      'resolved', now() - interval '150 minutes', now() - interval '3 hours', now() - interval '150 minutes'),
-    (900007, 'seed-vm2-proxy', now() - interval '179 minutes', 'ServiceHttpDown', 'workload-vm2', 'moni-proxy',
-     'critical', '{"alertname": "ServiceHttpDown", "service": "moni-proxy", "moni_state": "down"}',
+    (900007, 'seed-vm2-db', now() - interval '179 minutes', 'WorkloadDatabaseDown', 'workload-vm2', 'postgres',
+     'critical', '{"alertname": "WorkloadDatabaseDown", "service": "postgres", "moni_state": "down"}',
      'resolved', now() - interval '150 minutes', now() - interval '179 minutes', now() - interval '150 minutes'),
     (900008, 'seed-vm2-exporter', now() - interval '179 minutes', 'ExporterDown', 'workload-vm2', NULL,
      'warning', '{"alertname": "ExporterDown", "node": "node-exporter", "moni_state": "unknown"}',
      'resolved', now() - interval '150 minutes', now() - interval '179 minutes', now() - interval '150 minutes'),
     -- #900005: VPN tunnel lost, cloud-workload unknown (resolved, locked by timeout, flapping)
-    (900009, 'seed-vpn', now() - interval '5 hours', 'TunnelDown', NULL, NULL,
-     'warning', '{"alertname": "TunnelDown", "node": "vpn-tunnel", "moni_state": "down"}',
+    (900009, 'seed-vpn', now() - interval '5 hours', 'VpnTunnelDown', NULL, NULL,
+     'warning', '{"alertname": "VpnTunnelDown", "node": "vpn-tunnel", "moni_state": "down"}',
      'resolved', now() - interval '270 minutes', now() - interval '5 hours', now() - interval '270 minutes'),
     -- #900006: CPU anomaly on workload-vm2 (open anomaly card, no blast radius)
     (900010, 'seed-cpu', now() - interval '9 minutes', 'HostHighCpu', 'workload-vm2', NULL,
@@ -98,27 +98,26 @@ ON CONFLICT DO NOTHING;
 -- 3. incidents --------------------------------------------------------------------
 INSERT INTO incidents (id, root_cause, dag_version, status, severity, t0, root_locked_at, impact_locked_at,
                        stabilized_by_timeout, flapping, blast_radius_json, resolved_at, created_at, updated_at) VALUES
-    (900001, 'moni-proxy', 'seed-dsh12', 'open', 'critical', now() - interval '6 minutes',
+    (900001, 'cloud-workload', 'seed-dsh12', 'open', 'critical', now() - interval '6 minutes',
      NULL, NULL, 0, 0,
-     '{"impacted": ["inventory-api"], "degraded": [], "at_risk": [], "unknown": []}',
+     '{"impacted": ["cloud-ingress"], "degraded": [], "unknown": []}',
      NULL, now() - interval '6 minutes', now() - interval '1 minute'),
-    (900002, 'pdu-a', 'seed-dsh12', 'open', 'critical', now() - interval '25 minutes',
+    (900002, 'gpu-0', 'seed-dsh12', 'open', 'critical', now() - interval '25 minutes',
      now() - interval '24 minutes', NULL, 0, 0,
-     '{"impacted": [], "degraded": ["dc01-srv01"], "at_risk": [], "unknown": []}',
+     '{"impacted": [], "degraded": [], "unknown": []}',
      NULL, now() - interval '25 minutes', now() - interval '1 minute'),
-    (900003, 'ups-b', 'seed-dsh12', 'open', 'warning', now() - interval '12 minutes',
+    (900003, 'workload-db', 'seed-dsh12', 'open', 'critical', now() - interval '12 minutes',
      now() - interval '11 minutes', now() - interval '10 minutes', 0, 0,
-     '{"impacted": [], "degraded": [], "at_risk": ["dc01-srv01", "pdu-b"], "unknown": [],
-       "at_risk_ttl": {"dc01-srv01": 750, "pdu-b": null}}',
+     '{"impacted": [], "degraded": [], "unknown": []}',
      NULL, now() - interval '12 minutes', now() - interval '1 minute'),
     (900004, 'workload-vm2', 'seed-dsh12', 'resolved', 'critical', now() - interval '3 hours',
      now() - interval '179 minutes', now() - interval '178 minutes', 0, 0,
-     '{"impacted": ["moni-proxy", "inventory-api"], "degraded": [], "at_risk": [],
+     '{"impacted": ["gpu-0", "workload-db"], "degraded": [],
        "unknown": ["cadvisor", "node-exporter"]}',
      now() - interval '150 minutes', now() - interval '3 hours', now() - interval '150 minutes'),
     (900005, 'vpn-tunnel', 'seed-dsh12', 'resolved', 'warning', now() - interval '5 hours',
      now() - interval '295 minutes', now() - interval '295 minutes', 1, 1,
-     '{"impacted": [], "degraded": [], "at_risk": [], "unknown": ["cloud-workload"]}',
+     '{"impacted": [], "degraded": [], "unknown": ["cloud-workload"]}',
      now() - interval '270 minutes', now() - interval '5 hours', now() - interval '270 minutes'),
     (900006, 'anomaly:workload-vm2', 'seed-dsh12', 'open', 'warning', now() - interval '9 minutes',
      now() - interval '8 minutes', now() - interval '8 minutes', 0, 0,

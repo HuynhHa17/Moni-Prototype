@@ -1,7 +1,7 @@
 {
   "uid": "moni-incidents",
   "title": "02 · Sự cố gốc & Vùng ảnh hưởng",
-  "description": "Các sự cố Correlation Engine đã gom (gốc, 4 lớp vùng ảnh hưởng, trạng thái chốt), đọc thẳng từ PostgreSQL (DSH-12).",
+  "description": "Các sự cố Correlation Engine đã gom (gốc, 3 lớp vùng ảnh hưởng, trạng thái chốt), đọc thẳng từ PostgreSQL (DSH-12).",
   "tags": [
     "moni",
     "incidents",
@@ -447,7 +447,7 @@
       "id": 10,
       "type": "table",
       "title": "Sự cố (đang mở và trong khoảng thời gian)",
-      "description": "Mỗi dòng là một sự cố Engine đã gom. 4 cột IMPACTED/DEGRADED/AT_RISK/UNKNOWN bóc từ blast_radius_json; TTL của AT_RISK là giá trị ở lần cập nhật cuối. Bấm số sự cố để xem các cảnh báo thành phần bên dưới.",
+      "description": "Mỗi dòng là một sự cố Engine đã gom. 3 cột IMPACTED/DEGRADED/UNKNOWN bóc từ blast_radius_json. Bấm số sự cố để xem các cảnh báo thành phần bên dưới.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres-history"
@@ -721,35 +721,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "AT_RISK (TTL)"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "yellow"
-                }
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-text"
-                }
-              },
-              {
-                "id": "custom.wrapText",
-                "value": true
-              },
-              {
-                "id": "custom.width",
-                "value": 135
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "UNKNOWN"
             },
             "properties": [
@@ -863,7 +834,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n || ' (' || CASE WHEN x.ttl IS NULL THEN 'TTL = ?' WHEN x.ttl >= 3600 THEN 'TTL = ' || x.ttl / 3600 || 'h' || lpad(((x.ttl % 3600) / 60)::text, 2, '0') || 'm' WHEN x.ttl >= 60 THEN 'TTL = ' || x.ttl / 60 || 'm' || lpad((x.ttl % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || x.ttl || 's' END || ')', ', ' ORDER BY x.n) FROM (SELECT a.n, (i.blast_radius_json -> 'at_risk_ttl' ->> a.n)::int AS ttl FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'at_risk', '[]'::jsonb)) AS a(n)) AS x), '—') AS \"AT_RISK (TTL)\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", i.dag_version AS \"dag_version\", i.test_run_id AS \"Lần thử\" FROM incidents_labeled i WHERE ($__timeFilter(i.t0) OR i.status = 'open') AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
+          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", i.dag_version AS \"dag_version\", i.test_run_id AS \"Lần thử\" FROM incidents_labeled i WHERE ($__timeFilter(i.t0) OR i.status = 'open') AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
         }
       ]
     },
@@ -884,7 +855,7 @@
       "id": 11,
       "type": "table",
       "title": "Vùng ảnh hưởng của sự cố #${incident}",
-      "description": "4 lớp của sự cố đang chọn (biến incident ở đầu trang hoặc bấm số sự cố trong bảng trên).",
+      "description": "3 lớp của sự cố đang chọn (biến incident ở đầu trang hoặc bấm số sự cố trong bảng trên).",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "postgres-history"
@@ -928,15 +899,10 @@
                         "color": "orange",
                         "index": 1
                       },
-                      "AT_RISK": {
-                        "text": "AT_RISK",
-                        "color": "yellow",
-                        "index": 2
-                      },
                       "UNKNOWN": {
                         "text": "UNKNOWN",
                         "color": "gray",
-                        "index": 3
+                        "index": 2
                       }
                     }
                   }
@@ -1001,7 +967,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT l.level AS \"Lớp\", count(x.n) AS \"Số node\", COALESCE(string_agg(x.n || CASE WHEN l.key = 'at_risk' THEN ' (' || CASE WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int IS NULL THEN 'TTL = ?' WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int >= 3600 THEN 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int / 3600 || 'h' || lpad((((i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int % 3600) / 60)::text, 2, '0') || 'm' WHEN (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int >= 60 THEN 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int / 60 || 'm' || lpad(((i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int % 60)::text, 2, '0') || 's' ELSE 'TTL = ' || (i.blast_radius_json -> 'at_risk_ttl' ->> x.n)::int || 's' END || ')' ELSE '' END, ', ' ORDER BY x.n), '—') AS \"Node\" FROM incidents_labeled i CROSS JOIN (VALUES (1, 'IMPACTED', 'impacted'), (2, 'DEGRADED', 'degraded'), (3, 'AT_RISK', 'at_risk'), (4, 'UNKNOWN', 'unknown')) AS l(ord, level, key) LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(i.blast_radius_json -> l.key, '[]'::jsonb)) AS x(n) ON true WHERE i.id = NULLIF('${incident}', '')::bigint GROUP BY l.ord, l.level ORDER BY l.ord"
+          "rawSql": "SELECT l.level AS \"Lớp\", count(x.n) AS \"Số node\", COALESCE(string_agg(x.n, ', ' ORDER BY x.n), '—') AS \"Node\" FROM incidents_labeled i CROSS JOIN (VALUES (1, 'IMPACTED', 'impacted'), (2, 'DEGRADED', 'degraded'), (3, 'UNKNOWN', 'unknown')) AS l(ord, level, key) LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(i.blast_radius_json -> l.key, '[]'::jsonb)) AS x(n) ON true WHERE i.id = NULLIF('${incident}', '')::bigint GROUP BY l.ord, l.level ORDER BY l.ord"
         }
       ]
     },
@@ -1125,10 +1091,6 @@
                       "unknown": {
                         "text": "Mù quan sát",
                         "color": "gray"
-                      },
-                      "buffering": {
-                        "text": "Dự phòng",
-                        "color": "yellow"
                       }
                     }
                   }

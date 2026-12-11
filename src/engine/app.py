@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from core.correlator import DOWN, UNKNOWN, UP, Buffering
+from core.correlator import DOWN, UNKNOWN, UP
 from delivery.metrics import METRICS, Metrics
 from delivery.payload import (
     MAX_BODY, VALID_STATUS, ZERO_TIME, PayloadError, normalize_alert, parse_payload,
@@ -20,7 +20,7 @@ from engine import (
 from storage import store
 
 __all__ = [
-    "ANOMALY", "ANOMALY_PREFIX", "BYPASS_ALERTS", "Buffering", "DOWN", "Engine",
+    "ANOMALY", "ANOMALY_PREFIX", "BYPASS_ALERTS", "DOWN", "Engine",
     "HEALTH_SCOPE", "Handler", "IncidentView", "MAX_BODY", "METRICS", "Metrics",
     "NODE_LABELS", "PayloadError", "RECOVERY_GRACE", "SEVERITY_ORDER", "STATE_LABEL",
     "UNKNOWN", "UP", "VALID_STATES", "VALID_STATUS", "WATCHDOG", "ZERO_TIME",

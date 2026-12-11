@@ -165,8 +165,6 @@ services:
       # SEC-05: read Telegram bot token from mounted read-only secret file (not env).
       TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
-      # Telemetry sources the watermark waits for: prometheus, plus oob with DC-01.
-      ENGINE_SOURCES: ${ENGINE_SOURCES:-prometheus}
       # LOG-04: base URL for the "Log" link on each card (Grafana as seen from the on-call phone).
       GRAFANA_URL: "${GRAFANA_URL:-http://${MONITORING_BIND_IP}:${GRAFANA_PORT:-3000}}"
     volumes:

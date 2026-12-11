@@ -26,7 +26,6 @@ STALE_PATH_PATTERNS = [
     (r"(?<![A-Za-z0-9_/-])monitoring/grafana", "use deploy/vm1-monitoring/grafana"),
     (r"(?<![A-Za-z0-9_/-])monitoring/webhook", "use src/engine"),
     (r"(?<![A-Za-z0-9_/-])workload/scripts/", "use deploy/vm2-workload/chaos/"),
-    (r"(?<![A-Za-z0-9_/-])workload/dc-sim", "use deploy/dc-sim or src/dcsim/simctl"),
     (r"(?<![A-Za-z0-9_/-])scripts/render_targets\.py", "use src/tools/render_targets.py"),
     (r"(?<![A-Za-z0-9_/-])deadman/README\.md", "use deploy/ec2-cloud/deadman.md"),
     (r"(?<![A-Za-z0-9_/-])deadman/deadman\.py", "use src/agents/deadman.py"),

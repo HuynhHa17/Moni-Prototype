@@ -25,21 +25,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 PROMETHEUS = "prometheus"
-OOB = "oob"          # out-of-band telemetry (UPS, PDU, BMC)
 
-DEFAULT_LAGS = {PROMETHEUS: 30.0, OOB: 90.0}
+DEFAULT_LAGS = {PROMETHEUS: 30.0}
 MAX_TIMEOUT = 600.0
-
-_KIND_SOURCES = {
-    "ups": OOB, "pdu": OOB, "bmc": OOB, "server": OOB,
-}
 
 
 def source_of(node) -> str:
-    """Telemetry source of a DAG node: its ``source`` field, else by ``kind``."""
-    if getattr(node, "source", ""):
-        return node.source
-    return _KIND_SOURCES.get(getattr(node, "kind", ""), PROMETHEUS)
+    """Telemetry source of a DAG node: its ``source`` field, else Prometheus."""
+    return getattr(node, "source", "") or PROMETHEUS
 
 
 def branch_sources(dag, root: str) -> set[str]:
