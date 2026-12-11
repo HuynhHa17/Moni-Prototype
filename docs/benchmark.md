@@ -4,7 +4,7 @@
 
 ## Số lần thử
 
-Một lần thử mất khoảng 20–25 phút: phát hiện, `RECOVERY_HOLD` 15 phút, rồi nghỉ. Vì vậy không chạy N=20 cho mọi kịch bản.
+Một lần thử mất ít nhất 15 phút cộng thời gian phát hiện. Lần thử kế chỉ bắt đầu sau `resolved_at` của lần trước + `RECOVERY_HOLD` (900 s) + 30 s, vì lặp lại cùng tín hiệu trên cùng gốc trong thời gian giữ được gom thành flap vào sự cố cũ (ENG-10). Thực tế mỗi lần thử khoảng 20–35 phút: phát hiện, chờ sự cố đóng, giữ 15 phút, nghỉ. Vì vậy không chạy N=20 cho mọi kịch bản.
 
 | Nhóm | Kịch bản | N |
 |---|---|---|
@@ -13,7 +13,7 @@ Một lần thử mất khoảng 20–25 phút: phát hiện, `RECOVERY_HOLD` 15
 | Tài nguyên | cpu-high, disk-full | 5 |
 | Anomaly dài (~15 phút mới bắn) | cpu-anomaly, traffic-drop | 5 |
 
-Tổng cộng khoảng 2 ngày chạy tự động, chạy qua đêm được. N=10 chỉ đủ cho p50/p90 thô, nên báo cáo phải ghi rõ N kèm khoảng tin cậy. `vm2_host_outage` làm tay 3 lần (tắt nguồn VM2).
+Tổng cộng 120 lần thử × khoảng 20–35 phút, tức khoảng 40–70 giờ (1,7–2,9 ngày) chạy tự động, chạy qua đêm được. N=10 chỉ đủ cho p50/p90 thô, nên báo cáo phải ghi rõ N kèm khoảng tin cậy. `vm2_host_outage` làm tay 3 lần (tắt nguồn VM2).
 
 ## Một lần thử đo gì
 
@@ -31,7 +31,7 @@ Tổng cộng khoảng 2 ngày chạy tự động, chạy qua đêm được. N
 
 Chỉ tính các sự cố tạo từ `t0 − 5 s`, hoặc có episode mới từ `t0 − 5 s`. Nếu DB lỗi, giá trị là `ERROR`: lần thử đó không tính vào tỉ lệ đúng, và bảng tổng kết ghi số lần lỗi đo. Công cụ không bao giờ điền giá trị kỳ vọng thay cho số đo.
 
-Giữa hai lần thử, công cụ chờ đến khi không còn sự cố mở và `ALERTS` chỉ còn `Watchdog`. Thời gian chờ tối thiểu là `--cooldown` (mặc định 300 s), tối đa 45 phút. Quá 45 phút thì lần sau vẫn chạy và được ghi `dirty_start=1`.
+Giữa hai lần thử, công cụ chờ qua `resolved_at` của lần trước + `RECOVERY_HOLD` + 30 s, và đến khi không còn sự cố mở, `ALERTS` chỉ còn `Watchdog`. Thời gian chờ tối thiểu là `--cooldown` (mặc định 300 s), tối đa 45 phút. Quá 45 phút thì lần sau vẫn chạy và được ghi `dirty_start=1`.
 
 ## Tách sự cố thử nghiệm
 

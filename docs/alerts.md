@@ -77,8 +77,9 @@ sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
 | 🟢 `[RECOVERING]` | Gốc đã ổn, còn cảnh báo hệ quả firing | "Đang hồi phục từ `HH:MM:SS` · gốc đã ổn sau `X` phút · còn `N` cảnh báo hệ quả: …" |
 | ✅ `[RESOLVED]` | Hết hệ quả, hoặc hết thời gian giữ | "Đã đóng `HH:MM:SS`"; nếu hết giờ giữ mà còn hệ quả: "Hệ quả còn đang tự hết (không mở thẻ mới): …" |
 
-- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc gốc hoặc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ServiceSloSlowBurn` bắt đầu sau khi ngân sách lỗi bị đốt). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
-- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ.
+- Trong lúc hồi phục, cảnh báo `anomaly` đã nằm trong sự cố thì ở lại. Cảnh báo `anomaly` **mới** (từ `recovering_since − 30 s`) ở nút thuộc vùng ảnh hưởng cũng vào sự cố này (ví dụ `ServiceSloSlowBurn` bắt đầu sau khi ngân sách lỗi bị đốt). Nút ngoài vùng ảnh hưởng vẫn ra thẻ riêng.
+- ENG-10: trên **chính nút gốc**, chỉ cảnh báo có `alertname` đã nằm trong sự cố (cùng tín hiệu bật lại) mới vào sự cố này. Tín hiệu mới trên nút gốc (ví dụ `GpuEccDoubleBit` sau `GpuLost` ở `gpu-0`) là sự cố mới, thẻ mới.
+- Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ, kèm một tin trả lời vào thẻ `🔁 Sự cố #N mở lại: <alertname>@<nút>` (có chuông). **Cơ sở S:** mở lại là cảnh báo mới với người trực, mà Telegram không reo khi sửa tin.
 - Hết thời gian giữ mà còn cảnh báo `anomaly` firing thì các cảnh báo đó là **residual**: không mở hay tham gia thẻ mới cho tới khi tự resolved. Lần firing mới (`starts_at` mới) xử lý bình thường.
 - Gốc lỗi lại trong lúc hồi phục: thẻ quay về 🔴, không mở sự cố mới.
 - "↪ được thay thế" chỉ còn dùng khi đổi phiên bản DAG (ENG-04).

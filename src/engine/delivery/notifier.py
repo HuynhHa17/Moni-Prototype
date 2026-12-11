@@ -717,6 +717,22 @@ class Notifier:
         self._persist_pending(conn, incident_id, card, pending)
         return "queued"
 
+    def announce(self, conn, incident_id, text: str, severity: str = "warning",
+                 deferred_sends: list | None = None) -> None:
+        """Ringing reply to the incident's card (same path as "tăng lên CRITICAL")."""
+        card = self.card(conn, incident_id)
+        if card is None:
+            return
+        if deferred_sends is not None:
+            deferred_sends.append(("reply", incident_id, text, severity, card.message_id))
+            return
+        try:
+            self._tg("send", incident_id, text,
+                     lambda: self.telegram.send(self.chat_id, text, reply_to=card.message_id))
+        finally:
+            self.save_send_log(conn)
+        self.replies += 1
+
     def deliver_deferred(self, sends: list, conn_factory, metrics=None) -> None:
         """Execute deferred Telegram sendMessage/reply calls outside Engine._lock."""
         if not sends:

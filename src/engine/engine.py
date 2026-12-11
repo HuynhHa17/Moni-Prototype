@@ -266,6 +266,7 @@ class Engine:
         self._unmapped_warned: set[str] = set()      # service labels already logged as not in the DAG
         self._clocks: dict[int, IncidentClock] = {}  # incident_id -> watermark clock
         self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
+        self._reopened: dict[int, list] = {}         # ENG-10: incident id -> "alertname@node" that reopened it
         self._dag_saved = False
         self._hydrated = False
         self._last_watchdog_at: float | None = None
@@ -800,13 +801,24 @@ class Engine:
 
         # ENG-07: anomalies of an incident in its recovery phase. An episode already
         # linked to it stays there; a new one (from recovering_since - skew) on a node
-        # of its scope (root + blast radius) joins it as a symptom, reopening it if it
-        # closed early but is still inside the hold. Nodes under a live DOWN root are
-        # left to that root.
+        # of its scope (blast radius) joins it as a symptom, reopening it if it closed
+        # early but is still inside the hold. Nodes under a live DOWN root are left to
+        # that root.
+        # ENG-10: on the root node itself only the same signal flapping (an alertname
+        # the incident already holds) joins; a new signal there is a new incident.
         def scope_of(inc) -> set:
             radius = inc["blast_radius"] or {}
             nodes = {n for v in radius.values() if isinstance(v, list) for n in v}
             return self._anomaly_scope(inc["root_cause"], nodes)
+
+        names_cache: dict[int, set] = {}
+
+        def takes(inc, node, ep) -> bool:
+            if node != inc["root_cause"]:
+                return node in scope_of(inc)
+            if inc["id"] not in names_cache:
+                names_cache[inc["id"]] = {e["alertname"] for e in store.linked_episodes(conn, inc["id"])}
+            return ep["alertname"] in names_cache[inc["id"]]
 
         # The transition round counts too: the root has just cleared and
         # recovering_since is only written at the end of this round, so "now" is its mark.
@@ -838,7 +850,7 @@ class Engine:
                     home = owner if owner in recovering else None
                     if owner is None and node not in live_scope:
                         started = parse_time(ep["starts_at"])
-                        home = next((inc["id"] for inc in homes if node in scope_of(inc)
+                        home = next((inc["id"] for inc in homes if takes(inc, node, ep)
                                      and started >= recovery_mark.get(inc["id"], parse_time(inc["recovering_since"] or stamp))
                                      - self.anomaly_chain_skew),
                                     None)
@@ -851,6 +863,8 @@ class Engine:
                 if inc_id in reopenable:
                     store.reopen_incident(conn, inc_id, stamp)
                     log.info("sự cố #%s: mở lại trong thời gian giữ hồi phục để nhận hệ quả mới", inc_id)
+                    self._reopened[inc_id] = sorted({f"{ep['alertname']}@{self.node_of(ep['labels'])}"
+                                                     for ep in recovery_eps[inc_id]})
                     open_incs[inc_id] = store.get_incident(conn, inc_id)
 
         # ENG-05: an anomaly episode whose node lies in the branch of a DOWN root is
@@ -1211,6 +1225,12 @@ class Engine:
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
                                       deferred_sends=deferred_sends)
+                signals = self._reopened.pop(view.incident_id, None)
+                if signals:
+                    # ENG-10: Telegram does not ring on an edit; a reopen is a new alert.
+                    self.notifier.announce(conn, view.incident_id,
+                                           f"🔁 Sự cố #{view.incident_id} mở lại: {', '.join(signals)}",
+                                           view.severity, deferred_sends=deferred_sends)
             except TelegramError as exc:
                 self.metrics.inc_telegram_error()
                 log.warning("Telegram lỗi khi gửi thẻ sự cố #%s, thử lại ở vòng sau: %s",

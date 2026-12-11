@@ -1018,14 +1018,21 @@ def run_live_trial(spec: ScenarioSpec, trial: int, args, deps: LiveDeps | None =
     )
 
 
-def wait_cooldown(deps: LiveDeps, min_s: float, max_s: float = COOLDOWN_MAX_S) -> int:
+def wait_cooldown(deps: LiveDeps, min_s: float, max_s: float = COOLDOWN_MAX_S,
+                  prev_resolved: float | None = None) -> int:
     """Wait until no incident is open and only Watchdog fires, at least min_s.
 
+    ENG-10: also wait until prev_resolved + RECOVERY_HOLD + 30 s, otherwise the same
+    signal on the same root is grouped into the previous incident as a flap.
     Returns 1 (dirty start) when max_s passes first; the next trial runs anyway.
     """
     start = deps.now()
+    hold_until = prev_resolved + _recovery_hold_s() + 30.0 if prev_resolved is not None else None
     while True:
         elapsed = deps.now() - start
+        if hold_until is not None and deps.now() < hold_until:
+            deps.sleep(min(POLL_S, hold_until - deps.now()))
+            continue
         try:
             clean = (deps.db.open_incident_count() == 0
                      and all(name == "Watchdog" for name in deps.firing_alertnames()))
@@ -1047,7 +1054,8 @@ def run_live_benchmark(selected: list[ScenarioSpec], n: int, args, deps: LiveDep
     first = True
     for spec in selected:
         for trial in range(1, n + 1):
-            dirty = 0 if first else wait_cooldown(deps, args.cooldown)
+            prev = _epoch(records[-1].resolved_at_iso) if records and records[-1].resolved_at_iso not in (NA, ERROR) else None
+            dirty = 0 if first else wait_cooldown(deps, args.cooldown, prev_resolved=prev)
             first = False
             records.append(run_live_trial(spec, trial, args, deps, run_id=run_id, dirty_start=dirty))
     return records
