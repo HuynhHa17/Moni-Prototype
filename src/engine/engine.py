@@ -865,8 +865,13 @@ class Engine:
                 if inc_id in reopenable:
                     store.reopen_incident(conn, inc_id, stamp)
                     log.info("sự cố #%s: mở lại trong thời gian giữ hồi phục để nhận hệ quả mới", inc_id)
-                    self._reopened[inc_id] = sorted({f"{ep['alertname']}@{self.node_of(ep['labels'])}"
-                                                     for ep in recovery_eps[inc_id]})
+                    # L4: ring only when the root itself comes back; a consequence on
+                    # another node (an SLO tail) only edits the card.
+                    root = open_incs.get(inc_id, {}).get("root_cause") or store.get_incident(conn, inc_id)["root_cause"]
+                    on_root = sorted({f"{ep['alertname']}@{root}" for ep in recovery_eps[inc_id]
+                                      if self.node_of(ep["labels"]) == root})
+                    if on_root:
+                        self._reopened[inc_id] = on_root
                     open_incs[inc_id] = store.get_incident(conn, inc_id)
 
         # ENG-05: an anomaly episode whose node lies in the branch of a DOWN root is
