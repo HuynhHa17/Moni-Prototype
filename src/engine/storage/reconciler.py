@@ -1,21 +1,22 @@
-"""Self-healing after a restart or a database outage (spec v12, section 3.1).
+"""Self-healing after a restart or a database outage (spec v12, section 3.1; L16).
 
 ``startup()`` runs two steps once the Engine is up:
 
 1. ``catch_up``: ``GET /api/v2/alerts`` on Alertmanager for alerts that fired
-   while the Engine was down.
-2. ``close_stale``: an episode still firing in the database but no longer
-   active in Alertmanager is closed only if Prometheus confirms ``up == 1``
-   for its host. With no data, or ``up == 0``, it turns UNKNOWN instead:
-   no data never means healthy.
+   while the Engine was down (matched by fingerprint into open episodes).
+2. ``close_stale``: an episode still firing in the database whose fingerprint
+   is no longer active in Alertmanager is tracked and closed after
+   ``STALE_CLOSE_WAIT`` (longer than max ``for:`` + ``evaluation_interval``, so
+   alerts still ``pending`` right after a Prometheus restart are not closed
+   prematurely). Episodes still held by Alertmanager are untouched.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import urllib.error
-import urllib.parse
 import urllib.request
 
 from core.clock import format_time, parse_time
@@ -29,30 +30,26 @@ WATCHDOG = "Watchdog"
 # L12: AlertmanagerNotificationFailed is about the path to the Engine: telegram-direct only.
 BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing",
                            "AlertmanagerNotificationFailed"})
-
-
-def _key(fingerprint: str, starts_at: str) -> tuple:
-    """Same instant, whatever the precision of the text (see app.episode_key)."""
-    try:
-        return fingerprint, round(parse_time(starts_at), 3)
-    except (TypeError, ValueError):
-        return fingerprint, starts_at
-
-
-def _promql_string(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+# L16 (basis S): max rule `for:` (10m = 600s) + evaluation_interval (15s) +
+# scrape_interval (15s) + 30s Alertmanager delivery margin = 660s (11m).
+STALE_CLOSE_WAIT = 660.0
+STALE_CLOSE_NOTE = "đóng do mất trạng thái sau khởi động lại"
 
 
 class Reconciler:
     def __init__(self, engine, normalize, alertmanager_url: str = "", prometheus_url: str = "",
-                 opener=None, timeout: float = 5.0):
+                 opener=None, timeout: float = 5.0, stale_wait: float = STALE_CLOSE_WAIT):
         self.engine = engine
         self.normalize = normalize
         self.alertmanager_url = (alertmanager_url or "").rstrip("/")
         self.prometheus_url = (prometheus_url or "").rstrip("/")
         self._open = opener or urllib.request.urlopen
         self.timeout = timeout
+        self.stale_wait = float(stale_wait)
         self.last_report: dict = {}
+        self._lock = threading.Lock()
+        self._pending_stale: dict[str, float] = {}  # fingerprint -> first seen missing (epoch s)
+        self._needs_startup = False
 
     # -- HTTP -----------------------------------------------------------------------
 
@@ -93,58 +90,77 @@ class Reconciler:
             self.engine.process("reconcile-catch-up", alerts)
         return alerts
 
-    # -- 3. stale episodes ---------------------------------------------------------------
-
-    def host_up(self, host: str | None) -> bool | None:
-        """True if every ``up`` series of the host is 1, False if one is 0, None without data."""
-        if not host or not self.prometheus_url:
-            return None
-        query = urllib.parse.urlencode({"query": f'up{{host="{_promql_string(host)}"}}'})
-        try:
-            body = self._get_json(f"{self.prometheus_url}/api/v1/query?{query}")
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            log.warning("không hỏi được Prometheus up{host=%s}: %s", host, exc)
-            return None
-        if body.get("status") != "success":
-            return None
-        values = []
-        for sample in (body.get("data") or {}).get("result", []):
-            try:
-                values.append(float(sample["value"][1]))
-            except (KeyError, IndexError, TypeError, ValueError):
-                continue
-        if not values:
-            return None
-        return all(v == 1 for v in values)
+    # -- 2. stale episodes (L16) ---------------------------------------------------------
 
     def close_stale(self, active: list[dict]) -> dict:
-        active_keys = {_key(a["fingerprint"], a["starts_at"]) for a in active}
+        active_fps = {a["fingerprint"] for a in active}
         conn = self.engine.connect()
         try:
             firing = store.firing_episodes(conn)
         finally:
             conn.close()
-        closing, unknown = [], []
-        now = format_time(self.engine.clock.now())
-        for ep in firing:
-            if _key(ep["fingerprint"], ep["starts_at"]) in active_keys:
-                continue
-            if self.host_up(ep.get("host")) is True:
-                closing.append({
-                    "status": "resolved", "fingerprint": ep["fingerprint"], "starts_at": ep["starts_at"],
-                    "ends_at": now, "alertname": ep["alertname"], "host": ep.get("host"),
-                    "service": ep.get("service"), "severity": ep.get("severity"),
-                    "labels": ep["labels"], "annotations": ep["annotations"],
-                })
-            else:
-                unknown.append(ep["fingerprint"])
-        if unknown:
-            self.engine.mark_unknown(unknown)
+        now = self.engine.clock.now()
+        now_iso = format_time(now)
+        firing_fps = {ep["fingerprint"] for ep in firing}
+        closing = []
+        closed_fps = set()
+        pending = 0
+        with self._lock:
+            for fp in list(self._pending_stale):
+                if fp not in firing_fps or fp in active_fps:
+                    del self._pending_stale[fp]
+            for ep in firing:
+                fp = ep["fingerprint"]
+                if fp in active_fps:
+                    continue
+                first_seen = self._pending_stale.get(fp)
+                if first_seen is None:
+                    first_seen = now
+                    self._pending_stale[fp] = first_seen
+                else:
+                    try:
+                        if ep.get("last_received_at") and parse_time(ep["last_received_at"]) > first_seen:
+                            del self._pending_stale[fp]
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                if now - first_seen >= self.stale_wait:
+                    annotations = dict(ep.get("annotations") or {})
+                    annotations["close_note"] = STALE_CLOSE_NOTE
+                    closing.append({
+                        "status": "resolved", "fingerprint": fp, "starts_at": ep["starts_at"],
+                        "ends_at": now_iso, "alertname": ep["alertname"], "host": ep.get("host"),
+                        "service": ep.get("service"), "severity": ep.get("severity"),
+                        "labels": ep["labels"], "annotations": annotations,
+                    })
+                    closed_fps.add(fp)
+                else:
+                    pending += 1
+            for fp in closed_fps:
+                self._pending_stale.pop(fp, None)
         if closing:
             self.engine.process("reconcile-close", closing)
-        if unknown:
-            self.engine.refresh()
-        return {"closed": len(closing), "unknown": len(unknown)}
+        return {"closed": len(closing), "pending": pending}
+
+    def check_stale(self) -> dict | None:
+        """Called periodically by Engine.tick()/ticker to close due stale episodes."""
+        if not self.alertmanager_url:
+            return None
+        with self._lock:
+            needs_startup = self._needs_startup
+            now = self.engine.clock.now()
+            due = any(now - first_seen >= self.stale_wait for first_seen in self._pending_stale.values())
+        if needs_startup:
+            return self.startup()
+        if not due:
+            return None
+        active = self.active_alerts()
+        if active is None:
+            return None
+        result = self.close_stale(active)
+        if result.get("closed"):
+            log.info("reconciler đóng sự cố mất trạng thái: %s", result)
+        return result
 
     # -- all together -----------------------------------------------------------------
 
@@ -152,6 +168,8 @@ class Reconciler:
         report: dict = {}
         active = self.catch_up()
         report["caught_up"] = None if active is None else len(active)
+        with self._lock:
+            self._needs_startup = active is None and bool(self.alertmanager_url)
         if active is not None:
             try:
                 report["stale"] = self.close_stale(active)

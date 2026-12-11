@@ -71,7 +71,7 @@ class StoreTest(unittest.TestCase):
 
     def test_rollback_when_one_alert_fails(self):
         gk, alerts = alerts_of("firing.json")
-        broken = dict(alerts[0], starts_at="2026-11-13T12:00:00.000Z", alertname=None)
+        broken = dict(alerts[0], fingerprint="deadbeef00000001", starts_at="2026-11-13T12:00:00.000Z", alertname=None)
         with self.assertRaises(sqlite3.IntegrityError):
             store.record_alerts(self.conn, gk, [alerts[0], broken])
         self.assertEqual(self.episodes(), [])  # alert đầu cũng không được ghi

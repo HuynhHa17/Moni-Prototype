@@ -678,7 +678,7 @@ class SimulatedCardTests(unittest.TestCase):
 
 
 class ReconcilerTests(unittest.TestCase):
-    def test_restart_catches_up_and_checks_up_before_closing(self):
+    def test_restart_catches_up_and_closes_stale_after_wait(self):
         rig = Rig(self)
         # Before the crash: two alerts stored normally.
         rig.send(alert("Disk", "fp-old", at(0), host="web-1"))
@@ -697,33 +697,36 @@ class ReconcilerTests(unittest.TestCase):
                                                                        "severity": "warning"},
                "annotations": {}, "status": {"state": "active"}},
               {"fingerprint": "wd", "startsAt": at(0), "labels": {"alertname": "Watchdog"}}]
-        up = {"web-1": "1", "web-2": None}
 
         def opener(url, timeout=None):
-            if "/api/v2/alerts" in url:
-                return FakeResponse(json.dumps(am).encode())
-            host = "web-1" if "web-1" in url else "web-2"
-            result = [] if up[host] is None else [{"value": [0, up[host]]}]
-            return FakeResponse(json.dumps({"status": "success",
-                                            "data": {"resultType": "vector", "result": result}}).encode())
+            return FakeResponse(json.dumps(am).encode())
+
         rig.clock.advance(120)
         again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock)
         again.engine.reconciler = Reconciler(again.engine, app.normalize_alert,
-                                             alertmanager_url="http://am:9093",
-                                             prometheus_url="http://prometheus:9090", opener=opener)
+                                             alertmanager_url="http://am:9093", opener=opener)
         report = again.engine.reconciler.startup()
 
         self.assertNotIn("wal", report)
         self.assertEqual(report["caught_up"], 2)
-        # fp-srv is active in Alertmanager again, so only fp-blind turns UNKNOWN.
-        self.assertEqual(report["stale"], {"closed": 1, "unknown": 1})
+        # L16: episodes missing from Alertmanager wait out STALE_CLOSE_WAIT before closing.
+        self.assertEqual(report["stale"], {"closed": 0, "pending": 2})
         by_root = {i["root_cause"]: i for i in again.incidents()}
-        self.assertEqual(by_root["alert:fp-old"]["status"], "resolved", "up == 1: closed")
-        self.assertEqual(by_root["alert:fp-blind"]["status"], "open", "no data: not closed")
+        self.assertEqual(by_root["alert:fp-old"]["status"], "open")
+        self.assertEqual(by_root["alert:fp-blind"]["status"], "open")
         self.assertEqual(by_root["srv-01"]["status"], "open")
         self.assertEqual(by_root["alert:fp-new"]["status"], "open")
         # The alert lost while the database was down came back through catch-up.
         self.assertEqual(len(rig.tg.of("send")), sent_before + 2)
+
+        # Once STALE_CLOSE_WAIT elapses, both missing episodes are closed.
+        again.clock.advance(660)
+        again.engine.tick()
+        by_root = {i["root_cause"]: i for i in again.incidents()}
+        self.assertEqual(by_root["alert:fp-old"]["status"], "resolved")
+        self.assertEqual(by_root["alert:fp-blind"]["status"], "resolved")
+        self.assertEqual(by_root["srv-01"]["status"], "open")
+        self.assertEqual(by_root["alert:fp-new"]["status"], "open")
 
 
 class RateLimitTests(unittest.TestCase):

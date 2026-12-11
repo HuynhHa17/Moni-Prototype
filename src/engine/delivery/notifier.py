@@ -438,6 +438,8 @@ def render_card(card: dict) -> str:
     elif resolved:
         if card.get("closed_at"):
             lines.append(f"• Đã đóng {_format_clock(card.get('closed_at'))}")
+        if card.get("close_note"):
+            lines.append(f"• Ghi chú: {card['close_note']}")
         if card.get("residual"):
             lines.append("• Hệ quả còn đang tự hết (không mở thẻ mới): " + ", ".join(card["residual"]))
     elif not resolved:
@@ -474,6 +476,8 @@ def _render_anomaly(card: dict, severity: str) -> str:
         shown = alerts[:6]
         more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
         lines.append(f"• Tín hiệu: {', '.join(shown)}{more}")
+    if card.get("status") == "resolved" and card.get("close_note"):
+        lines.append(f"• Ghi chú: {card['close_note']}")
     lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
     link = log_link(card)
     if link:

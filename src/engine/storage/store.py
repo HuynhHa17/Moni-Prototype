@@ -142,6 +142,14 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
         "SELECT id, status FROM episodes WHERE fingerprint = ? AND starts_at = ?",
         (alert["fingerprint"], alert["starts_at"]),
     ).fetchone()
+    if row is None:
+        # L16: Prometheus restart resets startsAt for an ongoing alert; attach
+        # incoming firing/resolved to the currently open episode of the same fingerprint.
+        row = conn.execute(
+            "SELECT id, status FROM episodes WHERE fingerprint = ? AND status = 'firing'"
+            " ORDER BY id DESC LIMIT 1",
+            (alert["fingerprint"],),
+        ).fetchone()
 
     if row is None:
         missing_firing = 1 if alert["status"] == "resolved" else 0
@@ -172,6 +180,11 @@ def _record_one_sqlite(conn, alert, group_key, received_at):
                 "UPDATE episodes SET status = 'resolved', ends_at = ? WHERE id = ?",
                 (alert["ends_at"], episode_id),
             )
+            if (alert.get("annotations") or {}).get("close_note"):
+                conn.execute(
+                    "UPDATE episodes SET annotations_json = ? WHERE id = ?",
+                    (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+                )
         else:
             outcome = "resolved_repeat"
         conn.execute(
@@ -204,6 +217,15 @@ def _record_one_pg(cur, alert, group_key, received_at):
         (alert["fingerprint"], alert["starts_at"]),
     )
     row = cur.fetchone()
+    if row is None:
+        # L16: Prometheus restart resets startsAt for an ongoing alert; attach
+        # incoming firing/resolved to the currently open episode of the same fingerprint.
+        cur.execute(
+            "SELECT id, status FROM episodes WHERE fingerprint = %s AND status = 'firing'"
+            " ORDER BY id DESC LIMIT 1 FOR UPDATE",
+            (alert["fingerprint"],),
+        )
+        row = cur.fetchone()
 
     if row is None:
         missing_firing = 1 if alert["status"] == "resolved" else 0
@@ -235,6 +257,11 @@ def _record_one_pg(cur, alert, group_key, received_at):
                 "UPDATE episodes SET status = 'resolved', ends_at = %s WHERE id = %s",
                 (alert["ends_at"], episode_id),
             )
+            if (alert.get("annotations") or {}).get("close_note"):
+                cur.execute(
+                    "UPDATE episodes SET annotations_json = %s::jsonb WHERE id = %s",
+                    (json.dumps(alert["annotations"], ensure_ascii=False, sort_keys=True), episode_id),
+                )
         else:
             outcome = "resolved_repeat"
         cur.execute(
@@ -681,11 +708,12 @@ def all_notifications_state(conn, channel: str) -> list[dict]:
 def linked_episodes(conn, incident_id) -> list[dict]:
     """Name fields of every episode linked to an incident, for its card."""
     rows = _run(conn,
-                "SELECT e.alertname, e.host, e.service FROM incident_episodes ie"
+                "SELECT e.alertname, e.host, e.service, e.annotations_json FROM incident_episodes ie"
                 " JOIN episodes e ON e.id = ie.episode_id WHERE ie.incident_id = ?"
                 " ORDER BY e.starts_at, e.id",
                 (incident_id,), fetch="all")
-    return [{"alertname": r[0], "host": r[1], "service": r[2]} for r in rows]
+    return [{"alertname": r[0], "host": r[1], "service": r[2], "annotations": _as_json(r[3])}
+            for r in rows]
 
 
 def open_incidents(conn) -> list[dict]:
