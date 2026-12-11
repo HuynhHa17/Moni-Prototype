@@ -36,6 +36,15 @@ class DemoShTests(unittest.TestCase):
         self.assertLess(line.index("teardown"), line.index("setup"))
         self.assertIn("mountpoint -q /mnt/moni-disktest", line, "only an image that is not mounted")
 
+    def test_l13_engine_db_down_stop_waits_for_postgres_before_writing(self):
+        out = dry_run("engine-db-down", "stop")
+        lines = out.splitlines()
+        start = next(i for i, l in enumerate(lines) if "start postgres" in l)
+        ready = next(i for i, l in enumerate(lines) if "pg_isready" in l)
+        write = next(i for i, l in enumerate(lines) if "test_windows" in l)
+        self.assertLess(start, ready)
+        self.assertLess(ready, write)
+
 
 if __name__ == "__main__":
     unittest.main()
