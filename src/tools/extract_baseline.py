@@ -122,30 +122,22 @@ class WindowsError(Exception):
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _env_value(env_file: Path, key: str) -> str:
-    try:
-        for line in Path(env_file).read_text(encoding="utf-8").splitlines():
-            if line.strip().startswith(f"{key}="):
-                return line.split("=", 1)[1].strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return ""
-
-
 def load_test_windows(start_ts: float, end_ts: float, env_file: Path, run=None) -> list[Window]:
-    """Trial windows overlapping [start, end] from the view test_window_ranges (E1)."""
-    user, db = _env_value(env_file, "POSTGRES_USER"), _env_value(env_file, "POSTGRES_DB")
-    if not user or not db:
-        raise WindowsError(f"POSTGRES_USER/POSTGRES_DB thiếu trong {env_file}")
+    """Trial windows overlapping [start, end] from the view test_window_ranges (E1).
+
+    psql runs inside the postgres container with the container's own credentials
+    (--auth-local=scram-sha-256 asks for a password even on the socket); SQL on stdin.
+    """
     sql = ("SELECT coalesce(json_agg(json_build_array(extract(epoch FROM lo), extract(epoch FROM hi))"
            " ORDER BY lo), '[]'::json) FROM test_window_ranges"
            f" WHERE hi >= to_timestamp({start_ts:.3f}) AND lo <= to_timestamp({end_ts:.3f})")
     cmd = ["sudo", "docker", "compose", "--env-file", str(env_file), "-f", "deploy/vm1-monitoring/compose.yaml",
-           "exec", "-T", "postgres", "psql", "-U", user, "-d", db, "-v", "ON_ERROR_STOP=1", "-Atc", sql]
-    run = run or (lambda c: subprocess.run(c, cwd=ROOT, capture_output=True, text=True,
-                                          check=True, timeout=20).stdout)
+           "exec", "-T", "-e", "PGCONNECT_TIMEOUT=5", "postgres", "sh", "-c",
+           'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At']
+    run = run or (lambda c, s: subprocess.run(c, input=s, cwd=ROOT, capture_output=True, text=True,
+                                             check=True, timeout=20).stdout)
     try:
-        rows = json.loads(run(cmd).strip() or "[]")
+        rows = json.loads(run(cmd, sql).strip() or "[]")
         return [(float(lo), float(hi)) for lo, hi in rows]
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         raise WindowsError(f"không đọc được test_windows: {type(exc).__name__}") from None

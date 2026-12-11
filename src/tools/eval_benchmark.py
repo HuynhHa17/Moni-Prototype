@@ -669,21 +669,6 @@ class MeasureError(Exception):
     """The lab could not be measured (DB or Prometheus unreachable, bad answer)."""
 
 
-def _read_env_file(path: Path) -> dict:
-    values = {}
-    try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return values
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
 def _ts(epoch: float) -> str:
     return f"to_timestamp({float(epoch):.3f})"
 
@@ -699,30 +684,31 @@ def _epoch(value) -> float | None:
     return datetime.fromisoformat(text).timestamp()
 
 
-class LiveDb:
-    """Engine history on VM1, read through ``docker compose exec postgres psql``.
+# Postgres on VM1 asks for a password even on the local socket (--auth-local=scram-sha-256).
+# The password is read inside the container, never put on the host command line; -w makes
+# psql fail at once instead of prompting. SQL is sent on stdin.
+PSQL_IN_CONTAINER = ('PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At')
 
-    User and database come from ``.env`` (POSTGRES_USER, POSTGRES_DB). Any failure
+
+class LiveDb:
+    """Engine history on VM1, read with psql inside the ``postgres`` container.
+
+    User, database and password come from the container's own environment
+    (PSQL_IN_CONTAINER); ``.env`` is only passed to docker compose. Any failure
     raises MeasureError; callers record ERROR instead of an expected value.
     """
 
     def __init__(self, env_file: Path, docker: str = "sudo docker"):
-        env = _read_env_file(env_file)
-        self.user = env.get("POSTGRES_USER", "")
-        self.db = env.get("POSTGRES_DB", "")
         self.env_file = str(env_file)
         self.docker = docker.split()
 
     def _psql(self, sql: str) -> str:
-        if not self.user or not self.db:
-            raise MeasureError(f"POSTGRES_USER/POSTGRES_DB thiếu trong {self.env_file}")
         cmd = self.docker + [
             "compose", "--env-file", self.env_file, "-f", "deploy/vm1-monitoring/compose.yaml",
-            "exec", "-T", "postgres", "psql", "-U", self.user, "-d", self.db,
-            "-v", "ON_ERROR_STOP=1", "-Atc", sql,
+            "exec", "-T", "-e", "PGCONNECT_TIMEOUT=5", "postgres", "sh", "-c", PSQL_IN_CONTAINER,
         ]
         try:
-            res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=True, timeout=20)
+            res = subprocess.run(cmd, input=sql, cwd=ROOT, capture_output=True, text=True, check=True, timeout=20)
         except (OSError, subprocess.SubprocessError) as exc:
             raise MeasureError(f"psql lỗi: {type(exc).__name__}") from None
         return res.stdout.strip()
