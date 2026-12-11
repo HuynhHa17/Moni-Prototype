@@ -138,7 +138,7 @@ class L16ReconcilerStaleCloseTests(unittest.TestCase):
         self.assertEqual(len(eps), 1)
         self.assertEqual(eps[0][3], "resolved")
         self.assertIsNotNone(eps[0][4])
-        self.assertIn(CLOSE_NOTE, eps[0][5] or "")
+        self.assertEqual(json.loads(eps[0][5]).get("close_note"), CLOSE_NOTE)
         self.assertEqual(again.incidents()[0]["status"], "resolved")
         edits = rig.tg.of("edit")
         self.assertTrue(edits, "Telegram card must be edited to RESOLVED")
@@ -282,6 +282,90 @@ class L16ReconcilerStaleCloseTests(unittest.TestCase):
         again.engine.tick()
         self.assertEqual(_episodes(rig.db)[0][3], "firing", "silenced alert on Alertmanager must not be closed")
         self.assertEqual(again.incidents()[0]["status"], "open")
+
+    def test_9_reconciler_closes_bypass_alert_episode_stuck_in_db(self):
+        """VM1 11/12 episode 140: AlertmanagerNotificationFailed stuck firing with forced_unknown=1."""
+        rig = Rig(self)
+        conn = store.connect(rig.db)
+        try:
+            conn.execute(
+                """INSERT INTO episodes (fingerprint, starts_at, alertname, host, service,
+                       severity, labels_json, annotations_json, status, ends_at,
+                       missing_firing, forced_unknown, first_received_at, last_received_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'firing', NULL, 0, 1, ?, ?)""",
+                (
+                    "14daa78136a4ef43", at(0), "AlertmanagerNotificationFailed",
+                    "monitoring-vm1", None, "critical",
+                    json.dumps({"alertname": "AlertmanagerNotificationFailed", "host": "monitoring-vm1"}),
+                    json.dumps({"summary": "Alertmanager notification failed"}),
+                    at(0), at(0),
+                ),
+            )
+        finally:
+            conn.close()
+
+        rig.clock.advance(60)
+        again = Rig(self, db=rig.db, telegram=rig.tg, clock=rig.clock)
+        again.engine.reconciler = Reconciler(
+            again.engine, app.normalize_alert,
+            alertmanager_url="http://am:9093",
+            opener=_am_opener(lambda: []),
+        )
+        again.engine.reconciler.startup()
+
+        again.clock.advance(WAIT_SECONDS + 60)
+        again.engine.tick()
+
+        eps = _episodes(rig.db)
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0][3], "resolved", "bypass episode stuck in DB must be closed by reconciler")
+        self.assertIsNotNone(eps[0][4])
+        self.assertEqual(json.loads(eps[0][5]).get("close_note"), CLOSE_NOTE)
+        conn = store.connect(rig.db)
+        try:
+            forced = conn.execute("SELECT forced_unknown FROM episodes WHERE id = ?", (eps[0][0],)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(forced, 0)
+
+    def test_10_reconciler_runs_periodically_after_startup_without_engine_restart(self):
+        """Prometheus restarts while Engine stays running: periodic check_stale must discover and close."""
+        rig = Rig(self)
+        am_state = {"alerts": []}
+        rig.engine.reconciler = Reconciler(
+            rig.engine, app.normalize_alert,
+            alertmanager_url="http://am:9093",
+            opener=_am_opener(lambda: am_state["alerts"]),
+        )
+        # Clean startup with no firing episodes.
+        rig.engine.reconciler.startup()
+
+        # Later, an alert fires while Engine is already running.
+        rig.clock.advance(120)
+        rig.send(alert("ExporterDown", "fp-periodic", at(150), host="workload-vm2", service="catalog-api"))
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(_episodes(rig.db)[0][3], "firing")
+
+        # Alert disappears from Alertmanager (e.g. Prometheus restarted) without Engine restarting.
+        # Periodic reconciler tick discovers it missing and starts STALE_CLOSE_WAIT.
+        rig.clock.advance(60)
+        rig.engine.tick()
+        self.assertEqual(_episodes(rig.db)[0][3], "firing", "must wait out STALE_CLOSE_WAIT first")
+
+        # After STALE_CLOSE_WAIT elapses, periodic reconciler closes it and edits the Telegram card.
+        rig.clock.advance(WAIT_SECONDS + 60)
+        rig.engine.tick()
+        rig.clock.advance(5)
+        rig.engine.tick()
+
+        eps = _episodes(rig.db)
+        self.assertEqual(eps[0][3], "resolved")
+        self.assertEqual(json.loads(eps[0][5]).get("close_note"), CLOSE_NOTE)
+        self.assertEqual(rig.incidents()[0]["status"], "resolved")
+        edits = rig.tg.of("edit")
+        self.assertTrue(edits)
+        self.assertIn("[RESOLVED]", edits[-1][2])
+        self.assertIn(CLOSE_NOTE, edits[-1][2])
 
 
 if __name__ == "__main__":
