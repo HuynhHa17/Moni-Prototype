@@ -291,7 +291,7 @@ LOG_LOOKBACK_S = 300                        # open the window 5 min before t0
 # its own, so it opens the EC2 side; workload-db's container is "postgres".
 LOG_HOST_NODES = {"workload-vm2": "workload-vm2", "cloud-workload": "cloud-workload",
                   "monitoring-vm1": "monitoring-vm1", "vpn-tunnel": "cloud-workload"}
-LOG_SERVICE_OF = {"workload-db": "postgres"}
+LOG_SERVICE_OF = {"workload-db": "postgres", "gpu-0": "gpu-sim"}
 
 
 def log_link(card: dict, grafana_url: str | None = None) -> str | None:

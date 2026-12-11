@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from core.clock import parse_time  # noqa: E402
-from delivery.notifier import log_link, render_card  # noqa: E402
+from delivery.notifier import LOG_HOST_NODES, LOG_SERVICE_OF, log_link, render_card  # noqa: E402
 
 BASE = "http://100.64.0.30:3000"
 T0 = "2026-12-11T08:00:00Z"
@@ -62,6 +62,47 @@ class LogLinkTests(unittest.TestCase):
         self.assertIn("• Log: ", anomaly)
         with mock.patch.dict(os.environ, {"GRAFANA_URL": ""}):
             self.assertNotIn("• Log:", render_card(card("catalog-api")))
+
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+# Topology nodes that have no container of their own (none today); list them here with a reason.
+NO_CONTAINER: set = set()
+
+
+def compose_services() -> set:
+    import re
+    names = set()
+    for path in (REPO / "deploy").rglob("compose.yaml"):
+        text = path.read_text(encoding="utf-8")
+        block = text.split("\nservices:\n", 1)[1]
+        block = re.split(r"\n(?=\S)", block, maxsplit=1)[0]
+        names.update(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", block, re.M))
+    return names
+
+
+def topology_nodes() -> list:
+    import re
+    text = (REPO / "deploy/inventories/inventory.example.yml").read_text(encoding="utf-8")
+    topo = text.split("\ntopology:", 1)[1]
+    return re.findall(r"^\s+- id: ([A-Za-z0-9_-]+)\s*$", topo, re.M)
+
+
+class LogServiceNamesTests(unittest.TestCase):
+    """The Loki label service is the compose service name; a DAG node must map to one."""
+
+    def test_every_service_node_links_to_a_real_compose_service(self):
+        services = compose_services()
+        nodes = topology_nodes()
+        self.assertIn("gpu-0", nodes)
+        for node in nodes:
+            if node in LOG_HOST_NODES or node in NO_CONTAINER:
+                continue
+            with self.subTest(node=node):
+                self.assertIn(LOG_SERVICE_OF.get(node, node), services)
+
+    def test_gpu_card_links_to_gpu_sim_logs(self):
+        _, q = params(log_link(card("gpu-0"), BASE))
+        self.assertIn(("var-service", "gpu-sim"), q)
 
 
 if __name__ == "__main__":
