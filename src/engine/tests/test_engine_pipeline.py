@@ -451,7 +451,7 @@ class TelegramIsNotTheDatabaseTests(unittest.TestCase):
         self.assertEqual((outcomes, code), (["new"], 200))
         self.assertEqual(rig.tg.calls, [])
         self.assertEqual(rig.metrics.telegram_errors, 1)
-        self.assertIn("moni_engine_telegram_errors_total 1", rig.metrics.render())
+        self.assertIn('moni_engine_telegram_errors_total{reason="other"} 1', rig.metrics.render())
 
         rig.clock.advance(5)
         rig.engine.tick()

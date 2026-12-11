@@ -240,6 +240,34 @@ tests:
         alertname: AlertmanagerNotificationFailed
         exp_alerts: []
 
+  # L1: lab 11/12, the chat became a supergroup and ~30 minutes of cards were lost silently.
+  - name: Telegram errors of the Engine for 5 minutes fire EngineTelegramSendFailing
+    interval: 15s
+    input_series:
+      - series: 'moni_engine_telegram_errors_total{job="webhook",instance="webhook:8080",reason="chat_migrated"}'
+        values: '0x4 1+1x60'
+      - series: 'moni_engine_telegram_errors_total{job="webhook",instance="webhook:8080",reason="other"}'
+        values: '0x64'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: EngineTelegramSendFailing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: EngineTelegramSendFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              type: collection
+              job: webhook
+              instance: webhook:8080
+              reason: chat_migrated
+            exp_annotations:
+              summary: "Engine gửi Telegram thất bại liên tục (chat_migrated)"
+              description: "moni_engine_telegram_errors_total{reason=\"chat_migrated\"} tăng liên tục ít nhất 5 phút. Thẻ sự cố không tới được người trực; hb-a ngừng ping nên healthchecks.io báo qua kênh riêng của nó."
+              action: "Xem log webhook trên VM1 (dòng ERROR có chat ID mới khi reason=chat_migrated), kiểm TELEGRAM_CHAT_ID trong .env, token bot và mạng ra api.telegram.org; sửa rồi restart webhook và alertmanager."
+              dashboard: "/d/moni-host/?var-host=monitoring-vm1"
+              runbook: "docs/alerts.md#enginetelegramsendfailing"
+
   # Engine self-monitoring (spec v12): webhook left ExporterDown for EngineDown.
   - name: Watchdog always fires and a stopped webhook is EngineDown, not ExporterDown
     interval: 15s
