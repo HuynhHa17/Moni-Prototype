@@ -67,5 +67,16 @@ class DeadmanReceiverTests(unittest.TestCase):
         self.assertRegex((ROOT / ".env.example").read_text(encoding="utf-8"), r"(?m)^DEADMAN_TS_URL=")
 
 
+class BypassRouteTests(unittest.TestCase):
+    def test_l12_notification_failed_goes_only_to_telegram_direct(self):
+        """The first route matching AlertmanagerNotificationFailed is telegram-direct, without continue."""
+        text = AM_YML.read_text(encoding="utf-8")
+        routes = text[text.index("  routes:\n"):text.index("\nreceivers:")]
+        blocks = re.split(r"\n    - matchers:\n", routes)[1:]
+        first = next(b for b in blocks if re.search(r'alertname=~?"[^"]*AlertmanagerNotificationFailed', b))
+        self.assertIn("receiver: telegram-direct", first)
+        self.assertNotIn("continue: true", first)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1187,11 +1187,12 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(roots, ["anomaly:workload-vm2", "workload-vm2"])
 
     def test_anomaly_outside_the_dag_still_gets_an_anomaly_card(self):
-        """Lab 07/12, incident #18: AlertmanagerNotificationFailed on monitoring-vm1
-        (not a DAG node) came out as a red outage card rooted at alert:<fp>."""
+        """Lab 07/12, incident #18: an anomaly on monitoring-vm1 (not a DAG node) came
+        out as a red outage card rooted at alert:<fp>. (Then AlertmanagerNotificationFailed;
+        since L12 that one bypasses the Engine, so another self-monitoring anomaly.)"""
         rig = Rig(self, dag=vm2_topology())
-        rig.send(alert("AlertmanagerNotificationFailed", "fp-am", at(0), severity="critical",
-                       host="monitoring-vm1", integration="webhook", moni_state="anomaly"))
+        rig.send(alert("PrometheusTSDBNearCap", "fp-am", at(0), severity="critical",
+                       host="monitoring-vm1", moni_state="anomaly"))
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["anomaly:monitoring-vm1"])
         self.assertEqual(incidents[0]["blast_radius"], {})
@@ -1199,6 +1200,19 @@ class AnomalyTests(unittest.TestCase):
         self.assertIn("[ANOMALY] Bất thường", text)
         self.assertIn("tại: monitoring-vm1", text)
         self.assertNotIn("alert:", text)
+
+    def test_l12_alertmanager_delivery_alert_bypasses_the_engine(self):
+        """L12: it is about the path to the Engine, so it goes to telegram-direct only.
+        Lab 11/12 #59: the Reconciler pulled it from Alertmanager into a second card."""
+        from storage import reconciler as recmod
+        self.assertIn("AlertmanagerNotificationFailed", app.BYPASS_ALERTS)
+        self.assertIn("AlertmanagerNotificationFailed", recmod.BYPASS_ALERTS)
+        rig = Rig(self, dag=vm2_topology())
+        rig.send(alert("AlertmanagerNotificationFailed", "fp-am", at(0), severity="critical",
+                       host="monitoring-vm1", integration="webhook", receiver_name="engine",
+                       moni_state="anomaly"))
+        self.assertEqual(rig.incidents(), [])
+        self.assertEqual(rig.tg.of("send"), [])
 
     def test_unmapped_outage_still_uses_the_per_alert_card(self):
         rig = Rig(self, dag=vm2_topology())
