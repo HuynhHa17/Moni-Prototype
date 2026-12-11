@@ -39,7 +39,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | TargetMissing | `collection` | warning | target trong inventory không còn series `up` theo `(job, host, target_id)` | 2m | job, host, target_id |
 | PrometheusConfigReloadFailed | `collection` | warning | `prometheus_config_last_reload_successful == 0` | 1m | instance |
 | PrometheusRuleEvaluationFailures | `collection` | warning | `increase(prometheus_rule_evaluation_failures_total[5m]) > 0` | 2m | instance |
-| AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0`, receiver `engine` trừ khi `EngineDown`/Engine chưa sẵn sàng trong 10m; bỏ receiver `deadman` | 2m | integration, receiver_name |
+| AlertmanagerNotificationFailed | `collection` | critical | `increase(alertmanager_notifications_failed_total[5m]) > 0`; `integration="webhook"` im khi `EngineDown`/Engine chưa sẵn sàng/`cloud-ingress` down/`VpnTunnelDown` trong 10m | 2m | integration, reason |
 | PrometheusTSDBNearCap | `collection` | warning | TSDB blocks + WAL > 85% trần 5GB | 5m | instance |
 | CpuUsageAnomaly | `noise` | warning | z-score CPU (5m so với nền 6h, lệch 10m) > 3 và cao hơn nền ≥ 15 điểm %, nền ≥ 3h dữ liệu, `up{job="node"} == 1` | 10m | host, instance |
 | HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
@@ -296,9 +296,12 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## AlertmanagerNotificationFailed
 
-- **Quan sát:** Alertmanager không gửi được thông báo tới một receiver (nhãn `receiver_name`, có từ Alertmanager 0.28) trong 5 phút gần nhất. Hai trường hợp đã có cảnh báo riêng nên không bắn (L12):
-  - receiver `engine` khi `EngineDown` bắn hoặc `moni_engine_ready == 0` trong 10 phút gần nhất: nguyên nhân là Engine tắt, Alertmanager còn gửi lại một lúc sau khi Engine lên;
-  - receiver `deadman`: deadman tự báo đường nào (public/Tailscale) mất nhịp (L11).
+- **Quan sát:** Alertmanager không gửi được thông báo tới một kênh trong 5 phút gần nhất. Alertmanager 0.28.1 chỉ xuất nhãn `integration` và `reason`, **không có `receiver_name`** (đã kiểm `/metrics` trên VM1, L12b), nên Engine và deadman cùng là `integration="webhook"`, không tách được bằng metric. Vì vậy lỗi `webhook` bị im khi **nguyên nhân đã có cảnh báo** trong 10 phút gần nhất (L12, L12b):
+  - `EngineDown` bắn hoặc `moni_engine_ready == 0`: Engine tắt, Alertmanager còn gửi lại một lúc sau khi Engine lên;
+  - `probe_success{service="cloud-ingress"} == 0`: Caddy hỏng, đường public tới deadman mất (thẻ `cloud-ingress`, L10);
+  - `VpnTunnelDown`: đường Tailscale tới deadman mất.
+
+  Lỗi của kênh khác (`telegram`, …) luôn bắn. Điểm mù: deadman tự hỏng trong khi Engine, Caddy, VPN đều khoẻ thì rule bắn, nhưng trường hợp đó là lỗi gửi thật.
 - **Đường báo:** chỉ `telegram-direct`, không qua Engine (`BYPASS_ALERTS` của Engine và Reconciler, không vào `EngineFailOpenRelay`), vì nó nói về chính đường gửi tới Engine.
 - **Kiểm tra đầu tiên:** kiểm tra log `alertmanager`, trạng thái `webhook` (`/health`), sức khỏe PostgreSQL hoặc kết nối mạng/token Telegram.
 - **Không kết luận:** sự cố đã được xử lý; người trực hoặc kho lịch sử có thể đang bị thiếu bản ghi.
