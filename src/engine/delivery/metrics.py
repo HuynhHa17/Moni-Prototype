@@ -36,7 +36,9 @@ class Metrics:
             with self._lock:
                 self.truncated_alerts += count
 
-    def inc_telegram_error(self, reason: str = "other") -> None:
+    def inc_telegram_error(self, reason: str | None = "other") -> None:
+        if reason is None:  # L2: a call skipped while backing off is not an error
+            return
         with self._lock:
             self.telegram_errors += 1
             self.telegram_errors_by_reason[reason] += 1

@@ -41,6 +41,11 @@ SEND_LOG_MAX = 1000  # rows kept in memory while the database is unreachable
 COALESCE_QUIET = 3.0   # an edit waits this long after the latest change...
 COALESCE_MAX = 5.0     # ...but never longer than this after the first one
 MAX_ATTEMPTS = 5
+# L2 (basis S): a permanent refusal does not heal by itself; retrying every tick only
+# floods Telegram and the log. Start at the tick (5 s), double, cap at 5 minutes.
+PERMANENT_CODES = frozenset({400, 401, 403})
+BACKOFF_START = 5.0
+BACKOFF_MAX = 300.0
 
 SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
 
@@ -53,6 +58,18 @@ class TelegramError(Exception):
     """Telegram refused a call for a reason other than rate limiting."""
 
     reason = "other"  # label of moni_engine_telegram_errors_total
+
+    def __init__(self, message: str = "", code: int | None = None):
+        super().__init__(message)
+        self.code = code  # HTTP error_code from Telegram, None for network errors
+
+
+class TelegramBackoff(TelegramError):
+    """L2: the call was not made, the incident is waiting after a refusal.
+
+    Not an error of its own (no metric, no notification_log row, no log line)."""
+
+    reason = None
 
 
 def is_telegram_id(message_id) -> bool:
@@ -79,7 +96,7 @@ class TelegramRetryAfter(TelegramError):
     reason = "rate_limited"
 
     def __init__(self, retry_after: float, description: str = ""):
-        super().__init__(description or f"429 retry after {retry_after}s")
+        super().__init__(description or f"429 retry after {retry_after}s", code=429)
         self.retry_after = float(retry_after)
 
 
@@ -92,12 +109,14 @@ class TelegramChatMigrated(TelegramError):
     reason = "chat_migrated"
 
     def __init__(self, new_chat_id, description: str = ""):
-        super().__init__(f"chat ID đã đổi thành {new_chat_id}, cập nhật TELEGRAM_CHAT_ID ({description})")
+        super().__init__(f"chat ID đã đổi thành {new_chat_id}, cập nhật TELEGRAM_CHAT_ID ({description})", code=400)
         self.new_chat_id = new_chat_id
 
 
 def log_telegram_error(incident_id, exc: TelegramError) -> None:
     """A migrated chat is an ERROR the operator must act on; the rest are retried."""
+    if isinstance(exc, TelegramBackoff):
+        return
     if isinstance(exc, TelegramChatMigrated):
         log.error("Telegram: %s. Thẻ sự cố #%s chưa gửi được", exc, incident_id)
     else:
@@ -143,7 +162,8 @@ class TelegramClient:
             raise TelegramRetryAfter(parameters.get("retry_after", 1), description)
         if parameters.get("migrate_to_chat_id") is not None:
             raise TelegramChatMigrated(parameters["migrate_to_chat_id"], description)
-        raise TelegramError(f"{method}: {body.get('error_code')} {description}")
+        code = body.get("error_code")
+        raise TelegramError(f"{method}: {code} {description}", code=code if isinstance(code, int) else None)
 
     def send(self, chat_id: str, text: str, reply_to: str | None = None) -> str:
         payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
@@ -515,18 +535,42 @@ class Notifier:
         self._lock = threading.RLock()
         self._inflight_new: dict[int, tuple[str, str]] = {}
         self._send_log: deque = deque(maxlen=SEND_LOG_MAX)
+        self._backoff: dict = {}  # incident_id -> (retry_at, last_delay), L2
 
     # -- C1: notification_log ----------------------------------------------------
 
     def _tg(self, action: str, incident_id, text: str, call):
-        """Run one Telegram call and remember its outcome for ``notification_log``."""
+        """Run one Telegram call and remember its outcome for ``notification_log``.
+
+        L2: after a permanent refusal (400/401/403) the incident waits 5, 10, 20 ...
+        up to 300 s before the next call; after a 429 it waits ``retry_after``. A
+        success clears the wait. Calls inside the wait raise TelegramBackoff."""
+        now = self.clock.now()
+        with self._lock:
+            waiting = self._backoff.get(incident_id)
+        if waiting is not None and now < waiting[0]:
+            raise TelegramBackoff(f"incident #{incident_id} waits until +{waiting[0] - now:.0f}s")
         try:
             result = call()
         except TelegramError as exc:
             self._note(action, incident_id, text, False, f"{type(exc).__name__}: {str(exc)[:200]}")
+            self._wait_after(incident_id, exc)
             raise
+        with self._lock:
+            self._backoff.pop(incident_id, None)
         self._note(action, incident_id, text, True, None)
         return result
+
+    def _wait_after(self, incident_id, exc: TelegramError) -> None:
+        now = self.clock.now()
+        with self._lock:
+            if isinstance(exc, TelegramRetryAfter):
+                last = (self._backoff.get(incident_id) or (0.0, 0.0))[1]
+                self._backoff[incident_id] = (now + exc.retry_after, last)
+            elif exc.code in PERMANENT_CODES:
+                last = (self._backoff.get(incident_id) or (0.0, 0.0))[1]
+                delay = min(BACKOFF_MAX, max(BACKOFF_START, last * 2))
+                self._backoff[incident_id] = (now + delay, delay)
 
     def _note(self, action, incident_id, text, ok, error) -> None:
         channel = CHANNEL if getattr(self.telegram, "real", True) else f"{CHANNEL}-logonly"
