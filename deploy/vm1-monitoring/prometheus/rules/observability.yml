@@ -118,8 +118,22 @@ groups:
           dashboard: "/d/moni-host/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#prometheusruleevaluationfailures"
 
+      # L12: failures whose cause already has its own alert stay quiet:
+      # - receiver engine while EngineDown fired or the Engine was not ready in the last
+      #   10 minutes (Alertmanager retries for a while after the Engine is back);
+      # - receiver deadman always: deadman itself tells which path (public/Tailscale) is stale (L11).
       - alert: AlertmanagerNotificationFailed
-        expr: increase(alertmanager_notifications_failed_total[5m]) > 0
+        expr: |
+          (
+            increase(alertmanager_notifications_failed_total{receiver_name="engine"}[5m]) > 0
+            unless on()
+            (
+              max_over_time(ALERTS{alertname="EngineDown",alertstate="firing"}[10m])
+              or max_over_time((moni_engine_ready{job="webhook"} == 0)[10m:])
+            )
+          )
+          or
+          increase(alertmanager_notifications_failed_total{receiver_name!~"engine|deadman"}[5m]) > 0
         for: 2m
         labels:
           severity: critical
@@ -190,7 +204,7 @@ groups:
         expr: |
           max without (alertstate) (
             label_replace(
-              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*"},
+              ALERTS{alertstate="firing", alertname!~"Watchdog|Engine.*|AlertmanagerNotificationFailed"},
               "relayed_alert", "$1", "alertname", "(.*)"
             )
           )

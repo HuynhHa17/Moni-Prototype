@@ -68,7 +68,8 @@ OUT_OF_BAND_PATHS = frozenset({"public", "public_api"})
 SEVERITY_ORDER = ("info", "warning", "critical")
 # Alerts about the Engine itself: Alertmanager sends them straight to Telegram
 # (telegram-direct). They never become incident cards.
-BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay"})
+# L12: AlertmanagerNotificationFailed is about the path to the Engine: telegram-direct only.
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "AlertmanagerNotificationFailed"})
 # Recovery stagger: when a root recovers, its former symptoms may still fire
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).

@@ -26,7 +26,8 @@ log = logging.getLogger("reconciler")
 WATCHDOG = "Watchdog"
 # Routed by Alertmanager to telegram-direct, never to the Engine: catching
 # them up would open incident cards that nothing ever resolves.
-BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay"})
+# L12: AlertmanagerNotificationFailed is about the path to the Engine: telegram-direct only.
+BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "AlertmanagerNotificationFailed"})
 
 
 def _key(fingerprint: str, starts_at: str) -> tuple:
