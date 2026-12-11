@@ -45,7 +45,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | HttpTrafficAnomaly | `noise` | warning | \|z-score request/s\| > 3, chênh > 50% nền, nền > 0.2 req/s, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
 | HttpLatencyAnomaly | `noise` | warning | z-score p95 > 3, p95 ≥ 1.5 lần nền và chậm hơn ≥ 50 ms, `up{job="shop-api"} == 1` | 10m | host, service, role, instance |
 | WorkloadDatabaseDown | `service` | critical | `pg_up{job="postgres"} == 0` | 1m | job, host, instance |
-| GpuLost | `service` | critical | series `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` có trong 10 phút qua nhưng nay mất, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
+| GpuLost | `service` | critical | `moni:gpu_expected` (inventory, `gpu_count`) không có `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` tương ứng, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
 | GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
 | GpuOverheat | `service` | warning | `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` | 2m | host, gpu, service=`gpu-<n>` |
 | VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
@@ -445,12 +445,12 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## GpuLost
 
-- **Quan sát:** GPU có số liệu (`DCGM_FI_DEV_GPU_TEMP{job="gpu"}`) trong 10 phút qua nhưng nay mất, trong khi exporter vẫn trả lời (`up{job="gpu"} == 1`), liên tục 1 phút. Trên lab là `gpu-sim` lỗi `lost` (XID 79 trong 60 giây rồi GPU biến mất); trên máy thật là GPU rớt khỏi bus PCIe.
+- **Quan sát:** một GPU có trong inventory (`moni:gpu_expected{host, gpu, service}`, sinh từ `gpu_count` của host có profile `gpu`, mặc định 1) không có series `DCGM_FI_DEV_GPU_TEMP{job="gpu"}`, trong khi exporter vẫn trả lời (`up{job="gpu"} == 1`), liên tục 1 phút. Cảnh báo giữ suốt thời gian GPU vắng (L3: bản cũ dùng cửa sổ 10 phút nên tự hết sau 10 phút dù GPU vẫn mất, sự cố #48). Trên lab là `gpu-sim` lỗi `lost` (XID 79 trong 60 giây rồi GPU biến mất); trên máy thật là GPU rớt khỏi bus PCIe.
 - **Engine:** nhãn `service="gpu-<n>"` (gắn ở `metric_relabel_configs` của job `gpu`) đưa cảnh báo vào nút `gpu-0` của DAG (`depends_on: workload-vm2`). Gốc `gpu-0`, không có vùng ảnh hưởng; không đánh dấu cả `workload-vm2`.
 - **Không kết luận:** exporter chết — khi đó `up{job="gpu"} == 0` và là việc của `ExporterDown`, rule này không bắn.
 - **Kiểm tra đầu tiên:** XID gần nhất trên dashboard GPU, `nvidia-smi` và `dmesg` trên máy chủ GPU. Lab: `./demo.sh gpu-lost stop`.
 - **Hết cảnh báo:** khi series GPU xuất hiện lại.
-- **Cơ sở tham số:** cửa sổ 10 phút, `for: 1m` — **S**: GPU từng có số liệu trong 10 phút mà nay mất trong khi exporter vẫn sống; 10 phút dài hơn nhiều chu kỳ scrape nên không bắn vì một lần scrape hụt. Biểu thức chỉ dùng metric chuẩn của dcgm-exporter nên dùng được cho GPU thật.
+- **Cơ sở tham số:** so với inventory, `for: 1m` — **S**: inventory nói máy có bao nhiêu GPU (cùng cách với `moni:container_expected`), nên GPU vắng bao lâu thì cảnh báo bấy lâu; `for: 1m` (4 lần scrape) để không bắn vì một lần scrape hụt. Biểu thức chỉ dùng metric chuẩn của dcgm-exporter nên dùng được cho GPU thật; thêm GPU thì tăng `gpu_count`.
 
 ## GpuEccDoubleBit
 

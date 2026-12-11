@@ -23,6 +23,8 @@ hosts:
     cadvisor_port: 8081
     postgres_exporter_port: 9187
     gpu_port: 9400
+    # L3: GPUs the exporter must report (gpu="0".."n-1"); GpuLost fires while one is absent.
+    gpu_count: 1
     expected_containers:
       - project: moni-workload
         service: node-exporter
