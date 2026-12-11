@@ -50,7 +50,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
-| EngineTelegramSendFailing | `collection` | critical | `increase(moni_engine_telegram_errors_total{job="webhook"}[10m]) > 0` | 5m | job, instance, reason |
+| EngineTelegramSendFailing | `collection` | critical | từ chối: `increase(moni_engine_telegram_errors_total{job="webhook",reason!~"network\|rate_limited"}[10m]) > 0`; mạng/429: `increase(...{reason=~"network\|rate_limited"}[2m]) > 0` | 5m | job, instance, reason |
 | EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
@@ -380,13 +380,13 @@ báo có thể mang `startsAt` mới hoặc biến mất hẳn mà không có ti
 
 ## EngineTelegramSendFailing
 
-- **Quan sát:** Engine gọi Telegram thất bại liên tục ít nhất 5 phút (`moni_engine_telegram_errors_total` tăng trong cửa sổ 10 phút). Nhãn `reason`: `chat_migrated` (nhóm lên supergroup, chat ID đổi), `rate_limited` (429), `other` (bot bị kick, token sai, mạng).
+- **Quan sát:** Engine gọi Telegram thất bại liên tục ít nhất 5 phút. Nhãn `reason`: `chat_migrated` (nhóm lên supergroup, chat ID đổi), `other` (Telegram từ chối: bot bị kick, token sai, chat không tồn tại), `network` (không có trả lời: timeout, DNS, mất kết nối), `rate_limited` (429). Từ chối thì chỉ cần bộ đếm tăng trong cửa sổ 10 phút; `network` và `rate_limited` thì phải có lỗi trong **mọi** cửa sổ 2 phút suốt 5 phút.
 - **Đường báo:** `telegram-direct`, không qua Engine (`BYPASS_ALERTS`). Nếu chính kênh Telegram hỏng (cùng bot, cùng chat) thì tin này cũng không tới: khi đó hb-a ngừng ping (`moni-hb-a.sh` không ping khi rule này hoặc `AlertmanagerNotificationFailed` đang active) và healthchecks.io báo qua **bot riêng** của nó, kênh duy nhất không dùng chung bot và chat với Moni.
 - **Kiểm tra đầu tiên:** log webhook trên `VM1`. Với `chat_migrated` có dòng ERROR `chat ID đã đổi thành <id>, cập nhật TELEGRAM_CHAT_ID`: sửa `TELEGRAM_CHAT_ID` trong `.env` của `VM1` và `/etc/moni-deadman/deadman.env` trên `EC2`, rồi restart webhook, alertmanager và deadman. Engine **không** tự đổi chat ID: quyết định đó thuộc người vận hành.
 - **Gửi lại (L2):** theo từng sự cố, Telegram từ chối vĩnh viễn (400/401/403) thì Engine chờ 5 s, 10 s, 20 s … tối đa 300 s mới gọi lại; 429 thì chờ đúng `retry_after`; gửi được thì xoá bộ đếm. Những vòng bị bỏ qua vì đang chờ không tính là lỗi. **Cơ sở S:** lỗi vĩnh viễn không tự hết, gửi lại mỗi vòng 5 s chỉ dội Telegram và log (lab 11/12, sự cố #48: 45 lần gửi lỗi trong 4 phút); trần 300 s vẫn giữ bộ đếm lỗi tăng trong cửa sổ 10 phút của rule.
 - **Không kết luận:** sự cố đã được báo; trong lúc rule này bắn, thẻ sự cố mới có thể không tới ai.
-- **Hết cảnh báo:** khi không còn lỗi Telegram mới trong 10 phút.
-- **Cơ sở tham số:** `increase[10m] > 0`, `for: 5m` — **S** (L1, lab 11/12: chat ID đổi, khoảng 30 phút không thẻ nào tới mà không có cảnh báo). Lỗi Telegram của Engine được gửi lại sau vài giây, nên một kênh hỏng làm bộ đếm tăng liên tục; `for: 5m` để một lỗi mạng ngắn tự hết không thành tin. Lưu ý: chỉ một lỗi lẻ cũng giữ `increase[10m] > 0` đủ 10 phút, nên vẫn có thể bắn ở phút thứ 5–10.
+- **Hết cảnh báo:** từ chối: khi không còn lỗi mới trong 10 phút; mạng/429: khi 2 phút không còn lỗi.
+- **Cơ sở tham số:** từ chối `increase[10m] > 0`, mạng/429 `increase[2m] > 0`, cả hai `for: 5m` — **S**. L1, lab 11/12: chat ID đổi, khoảng 30 phút không thẻ nào tới mà không có cảnh báo. Từ chối bị giãn tới 300 s (L2) nên cần cửa sổ 10 phút mới thấy liên tục. Lỗi mạng và 429 được gửi lại mỗi vòng, nên kênh mất mạng thật làm bộ đếm tăng trong mọi cửa sổ 2 phút. L15, lab 11/12 21:30: dựng lại VM1, có 5 lỗi `TimeoutError`/`URLError` trong 20 giây rồi mọi lần gửi đều được. Rule cũ (`increase[10m]` cho mọi lỗi) đã giữ cảnh báo bật tới khoảng 10 phút và làm hb-a ngừng ping vô cớ.
 
 ## EngineFailOpenRelay
 

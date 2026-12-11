@@ -64,6 +64,15 @@ class TelegramError(Exception):
         self.code = code  # HTTP error_code from Telegram, None for network errors
 
 
+class TelegramNetworkError(TelegramError):
+    """L15: no answer from Telegram (timeout, DNS, connection refused).
+
+    Retried at the next round without backoff; usually heals by itself, so the
+    rule only fires when it lasts."""
+
+    reason = "network"
+
+
 class TelegramBackoff(TelegramError):
     """L2: the call was not made, the incident is waiting after a refusal.
 
@@ -153,7 +162,7 @@ class TelegramClient:
                 body = {"ok": False, "error_code": err.code, "description": str(err)}
         except (OSError, ValueError) as exc:
             # The token is part of the URL: never put the request URL in the error.
-            raise TelegramError(f"{method} failed: {type(exc).__name__}") from None
+            raise TelegramNetworkError(f"{method} failed: {type(exc).__name__}") from None
         if body.get("ok"):
             return body.get("result") or {}
         description = str(body.get("description", ""))

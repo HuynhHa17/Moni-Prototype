@@ -170,8 +170,14 @@ groups:
       # L1: the Engine's Telegram calls keep failing (chat migrated, bot kicked, token,
       # network). Goes to telegram-direct; if that channel is the broken one, hb-a stops
       # pinging so healthchecks.io reports through its own bot.
+      # L15: a refusal is retried at most every 300 s (L2), so it needs the 10m window;
+      # network/429 errors are retried every round, so they must show up in every 2m
+      # window for 5m: a few seconds of lost network after a restart do not fire.
       - alert: EngineTelegramSendFailing
-        expr: increase(moni_engine_telegram_errors_total{job="webhook"}[10m]) > 0
+        expr: |
+          increase(moni_engine_telegram_errors_total{job="webhook", reason!~"network|rate_limited"}[10m]) > 0
+          or
+          increase(moni_engine_telegram_errors_total{job="webhook", reason=~"network|rate_limited"}[2m]) > 0
         for: 5m
         labels:
           severity: critical
