@@ -44,6 +44,30 @@ modules:
       fail_if_body_not_matches_regexp:
         - '"database":\s*"ok"'
 
+  # L10b: Caddy /healthz answers "ok" (Caddyfile respond).
+  http_ingress:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      fail_if_body_not_matches_regexp:
+        - '^ok'
+
+  # L10b: role /metrics over Tailscale is Prometheus text format.
+  http_metrics:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      fail_if_body_not_matches_regexp:
+        - '(?m)^# TYPE '
+
   tcp_connect:
     prober: tcp
     timeout: 5s

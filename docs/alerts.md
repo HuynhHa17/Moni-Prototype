@@ -127,8 +127,8 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 ## ServiceHttpDown
 
 - **Quan sát:** một trong các probe HTTP (`job="http"`) thất bại liên tục 1 phút trong khi Prometheus vẫn nhận kết quả từ Blackbox (`up{job="http"} = 1`):
-  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời (`service: cloud-ingress`), và mỗi vai trò hai probe `/{role}/livez`, `/{role}/readyz` (`service: public-catalog`, `public-order`, `public-payment`; L10).
-  - Qua Tailscale (`path="tailscale"`) tới cổng metrics của từng vai trò `:9791–9793/metrics` (`service: catalog-api`, `order-api`, `payment-mock`). Container dừng thì chính vai trò đó DOWN, không chỉ UNKNOWN như `ExporterDown`.
+  - Qua Internet công cộng (`path="public"`) tới `Caddy` HTTPS trên `EC2`: `/healthz` do Caddy tự trả lời `ok` (`service: cloud-ingress`, module `http_ingress`), và mỗi vai trò hai probe `/{role}/livez`, `/{role}/readyz` (`service: public-catalog`, `public-order`, `public-payment`; L10).
+  - Qua Tailscale (`path="tailscale"`) tới cổng metrics của từng vai trò `:9791–9793/metrics` (`service: catalog-api`, `order-api`, `payment-mock`; module `http_metrics`, body phải có dòng `# TYPE`; L10b). Container dừng thì chính vai trò đó DOWN, không chỉ UNKNOWN như `ExporterDown`.
   - Grafana trên `VM1`: `http://grafana:3000/api/health` (`service: grafana`, ngoài DAG như `loki`). Probe dùng module riêng `http_grafana` (body phải có `"database": "ok"`, nên bắt được cả lỗi DB nội bộ của Grafana), không dùng `http_app` của shop-api. Probe này hỏng thì Engine mở thẻ riêng "không khớp topology", không đánh dấu máy nào; kiểm `docker compose -f deploy/vm1-monitoring/compose.yaml ps grafana` và log `grafana`.
   - `/livez` (module `http_live`): tiến trình còn sống không. `/readyz` (module `http_app`): service sẵn sàng không; với `catalog-api` và `order-api` gồm cả kết nối PostgreSQL trên `VM2` qua Tailscale.
 - **Tương quan trên DAG (`workload-db → catalog-api → order-api`, `payment-mock → order-api`):**
