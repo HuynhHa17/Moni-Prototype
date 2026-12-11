@@ -258,6 +258,14 @@ class CooldownTests(unittest.TestCase):
         eval_bench.wait_cooldown(deps, 300.0)
         self.assertGreaterEqual(deps.t, T0 + 300)
 
+    def test_next_trial_waits_past_previous_resolved_plus_recovery_hold(self):
+        """ENG-10: a repeat of the same scenario inside the hold would be grouped as a flap."""
+        from unittest import mock
+        deps = FakeDeps(FakeDb())
+        with mock.patch.dict(eval_bench.os.environ, {"MONI_RECOVERY_HOLD": "900"}):
+            self.assertEqual(eval_bench.wait_cooldown(deps, 300.0, prev_resolved=T0 + 100), 0)
+        self.assertGreaterEqual(deps.t, T0 + 100 + 900 + 30)
+
     def test_gives_up_after_45_minutes_and_marks_dirty_start(self):
         deps = FakeDeps(FakeDb(open_count=1))
         self.assertEqual(eval_bench.wait_cooldown(deps, 300.0), 1)

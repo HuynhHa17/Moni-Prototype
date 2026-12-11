@@ -2280,3 +2280,104 @@ class RecoveryTransitionRoundTests(unittest.TestCase):
             self.check(rig, card["id"], fast_ids, f"hồi phục {rig.clock.now()}")
         self.assertFalse([c for c in rig.tg.calls if len(c) > 2 and "tăng lên CRITICAL" in str(c[2])
                           and f"#{card['id']} " in str(c[2])], "thẻ anomaly cũ không bị nâng CRITICAL")
+
+
+def gpu_topology():
+    return dagmod.load_topology({"nodes": [
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "gpu-0", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["gpu-sim"]},
+    ]})
+
+
+def gpu_alert(name, fingerprint, starts, state, severity="critical"):
+    return alert(name, fingerprint, starts, severity=severity, host="workload-vm2",
+                 service="gpu-0", job="gpu", moni_state=state)
+
+
+class ReopenScopeTests(unittest.TestCase):
+    """ENG-10 (lab 11/12, incident #47): a new signal on the root node itself is a new
+    incident; only the same signal flapping reopens the old one, and a reopen rings."""
+
+    run_for = RecoveryPhaseTests.run_for
+
+    def replies(self, rig):
+        return rig.tg.of("reply")
+
+    def close_gpu_lost(self, rig, with_overheat=False):
+        self.lost = gpu_alert("GpuLost", "fp-gpu-lost", at(0), "down")
+        rig.send(self.lost)
+        self.run_for(rig, 60)
+        if with_overheat:
+            self.heat = gpu_alert("GpuOverheat", "fp-gpu-heat", at(60), "anomaly", "warning")
+            rig.send(self.heat)
+            self.run_for(rig, 60)
+        incs = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incs], ["gpu-0"])
+        inc_id = incs[0]["id"]
+        if with_overheat:
+            eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-gpu-heat", at(60))
+            self.assertIn(eid, dict(rig.links(inc_id)), "GpuOverheat nằm trong sự cố A")
+        done = [resolved(self.lost, at(600))] + ([resolved(self.heat, at(600))] if with_overheat else [])
+        rig.clock.advance(600 - (rig.clock.now() - parse_time(at(0))))
+        rig.send(*done)
+        self.run_for(rig, 120)
+        self.assertEqual(rig.incident(inc_id)["status"], "resolved")
+        return inc_id
+
+    def test_t13_new_signal_on_closed_root_opens_a_new_incident(self):
+        rig = Rig(self, dag=gpu_topology(), clock=SimulatedClock(at(0)))
+        a = self.close_gpu_lost(rig)
+        sends = len(rig.tg.of("send"))
+        rig.send(gpu_alert("GpuEccDoubleBit", "fp-gpu-ecc", at(1020), "anomaly"))
+        self.run_for(rig, 60)
+        self.assertEqual(rig.incident(a)["status"], "resolved", "A vẫn đóng")
+        new = [i for i in rig.incidents() if i["id"] != a]
+        self.assertEqual(len(new), 1, "lỗi ECC là sự cố mới B")
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-gpu-ecc", at(1020))
+        self.assertNotIn(eid, dict(rig.links(a)))
+        self.assertEqual(len(rig.tg.of("send")) - sends, 1, "1 sendMessage mới cho B")
+
+    def test_t14_same_signal_flapping_reopens_and_rings(self):
+        rig = Rig(self, dag=gpu_topology(), clock=SimulatedClock(at(0)))
+        a = self.close_gpu_lost(rig, with_overheat=True)
+        rig.send(gpu_alert("GpuOverheat", "fp-gpu-heat", at(1020), "anomaly", "warning"))
+        self.run_for(rig, 60)
+        self.assertEqual([i["id"] for i in rig.incidents()], [a], "không tạo sự cố mới")
+        self.assertEqual(rig.incident(a)["status"], "open", "mở lại A")
+        rings = [c for c in self.replies(rig) if "mở lại" in c[2]]
+        self.assertEqual(len(rings), 1, "1 tin reply reo chuông")
+        self.assertIn(f"#{a}", rings[0][2])
+        self.assertIn("GpuOverheat@gpu-0", rings[0][2])
+
+    def test_t15_consequence_on_another_node_still_joins_closed_db_incident(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        # Same outage as RecoveryPhaseTests.db_outage, then the tail ends and the incident closes.
+        helper = RecoveryPhaseTests("test_t6_db_outage_tail_stays_on_one_incident")
+        helper.assertEqual, helper.assertIsNotNone, helper.assertIsNone = (
+            self.assertEqual, self.assertIsNotNone, self.assertIsNone)
+        inc_id = helper.db_outage(rig)
+        rig.send(resolved(helper.fast_cat, at(600)), resolved(helper.fast_ord, at(600)),
+                 resolved(helper.backup, at(600)))
+        self.run_for(rig, 120)
+        self.assertEqual(rig.incident(inc_id)["status"], "resolved")
+        rig.send(slo("ServiceSloSlowBurn", "fp-ord-slow", at(735), "order-api"))
+        self.run_for(rig, 60)
+        self.assertEqual([i["id"] for i in rig.incidents()], [inc_id], "nhập vào sự cố DB như ENG-07")
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-ord-slow", at(735))
+        self.assertEqual(dict(rig.links(inc_id)).get(eid), "symptom")
+
+    def test_t16_new_signal_on_recovering_root_is_not_grouped(self):
+        rig = Rig(self, dag=shop_backup_topology(), clock=SimulatedClock(at(0)))
+        helper = RecoveryPhaseTests("test_t6_db_outage_tail_stays_on_one_incident")
+        helper.assertEqual, helper.assertIsNotNone, helper.assertIsNone = (
+            self.assertEqual, self.assertIsNotNone, self.assertIsNone)
+        inc_id = helper.db_outage(rig)
+        self.run_for(rig, 60)
+        self.assertIsNotNone(rig.incident(inc_id).get("recovering_since"), "đang hồi phục")
+        rig.send(alert("PostgresTooManyConnections", "fp-pg-conn", at(675), severity="warning",
+                       host="workload-vm2", service="postgres", job="postgres", moni_state="anomaly"))
+        self.run_for(rig, 60)
+        eid = EpisodeOwnershipTests.episode_id(self, rig, "fp-pg-conn", at(675))
+        self.assertNotIn(eid, dict(rig.links(inc_id)), "tín hiệu mới trên gốc không bị gom")
+        new = [i for i in rig.incidents() if i["id"] != inc_id]
+        self.assertEqual(len(new), 1, "sự cố mới")
