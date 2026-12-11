@@ -10,6 +10,7 @@ Model (1 s steps, fixed seed so tests repeat):
 - load: random jobs of 20-90 min at 70-98 % (+/-5 jitter), idle gaps of 5-40 min at 0-5 %;
   fewer jobs at night (TZ offset);
 - temperature follows 32 + 0.5 * util with a 120 s time constant, +/-1 degC noise;
+  with the fan fault the target is max(95, normal + 30) degC, idle or not (L9);
 - power 60 + 3.4 * util W +/-5; SM clock 1410 MHz, 1000 MHz when temp >= 87 degC.
 
 Faults: `POST /fault` with `Authorization: Bearer <GPU_FAULT_TOKEN>` (empty token on
@@ -93,7 +94,10 @@ class GpuSim:
                 self._next_phase()
             jitter = self.rng.uniform(-5, 5) if self.in_job else self.rng.uniform(-1, 1)
             g.util = min(100.0, max(0.0, self.job_util + jitter))
-            target = 32 + 0.5 * g.util + (30 if "fan" in g.faults else 0)
+            target = 32 + 0.5 * g.util
+            if "fan" in g.faults:
+                # L9 (basis S): a dead fan overheats the GPU at any load, idle included.
+                target = max(95.0, target + 30)
             g.temp += (target - g.temp) * (1 - math.exp(-dt / TAU_S))
 
     # -- faults ------------------------------------------------------------------------

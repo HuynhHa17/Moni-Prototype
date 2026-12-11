@@ -461,7 +461,7 @@ tục và không còn nhãn `[FLAPPING]`. Đánh đổi: báo phục hồi trễ
 
 ## GpuOverheat
 
-- **Quan sát:** `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` liên tục 2 phút (`moni_state: anomaly`, warning). Lab: `gpu-sim` lỗi `fan` (nhiệt mục tiêu +30 °C, leo dần qua 3–4 phút, SM clock giảm xuống 1000 MHz khi ≥ 87 °C).
+- **Quan sát:** `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` liên tục 2 phút (`moni_state: anomaly`, warning). Lab: `gpu-sim` lỗi `fan` (nhiệt mục tiêu `max(95, bình thường + 30)` °C, leo dần qua 3–4 phút, SM clock giảm xuống 1000 MHz khi ≥ 87 °C). Mức sàn 95 °C (L9) — **S**: quạt hỏng thì GPU quá nhiệt ở mọi mức tải, kể cả lúc nghỉ; bản cũ chỉ +30 °C nên GPU nghỉ đứng ở khoảng 65 °C và không có thẻ.
 - **Kiểm tra đầu tiên:** quạt, luồng gió, nhiệt độ phòng máy và SM clock trên dashboard GPU.
 - **Hết cảnh báo:** khi nhiệt độ về dưới 85 °C.
 - **Cơ sở tham số:** 85 °C, `for: 2m` — **Đ**: gần ngưỡng giảm xung của GPU datacenter; chờ baseline.
