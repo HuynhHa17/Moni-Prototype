@@ -118,6 +118,17 @@ docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d
 
 Mỗi container giữ tối đa 3 file log × 10MB (khối `x-logging` trong từng file compose). Máy đã chạy bản cũ phải thêm `--force-recreate` vào lệnh `up -d` một lần, vì giới hạn log chỉ áp dụng cho container tạo mới.
 
+### Cập nhật sau `git pull`
+
+`up -d` chỉ tạo lại container khi `compose.yaml` đổi. File cấu hình mount vào container (`config.alloy`, `prometheus.yml`, `rules/*.yml`, `alertmanager.yml`) thì phải **restart** dịch vụ đọc nó; `git pull` thay file mới, container đang chạy vẫn giữ file cũ (L22):
+
+```bash
+# VM2 / EC2 sau khi config.alloy đổi
+docker compose --env-file .env -f deploy/vm2-workload/compose.yaml restart alloy
+# VM1 sau khi rule hoặc dashboard đổi; code Engine đổi thì thêm: up -d --build webhook
+docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml restart prometheus grafana
+```
+
 ### 3. Kiểm tra sức khỏe & truy vấn lịch sử sự cố
 
 ```bash
