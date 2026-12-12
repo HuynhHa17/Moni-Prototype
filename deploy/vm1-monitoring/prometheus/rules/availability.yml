@@ -19,6 +19,25 @@ groups:
           dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#servicehttpdown"
 
+      # L19: Caddy renews at about a third of the lifetime left, so under 14 days means
+      # renewal has failed for weeks. Plain-HTTP probes have no such series and stay quiet.
+      - alert: TlsCertExpiringSoon
+        expr: |
+          ((probe_ssl_earliest_cert_expiry{job="http"} - time()) / 86400 < 14)
+          and on(job, instance, host)
+          (up{job="http"} == 1)
+        for: 10m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "Chứng chỉ TLS của {{ $labels.service }} sắp hết hạn"
+          description: "Chứng chỉ HTTPS của {{ $labels.instance }} còn {{ $value | printf \"%.0f\" }} ngày. Caddy tự gia hạn khi còn khoảng một phần ba thời hạn, nên còn dưới 14 ngày nghĩa là gia hạn đã thất bại nhiều lần."
+          action: "Trên EC2 chạy sudo journalctl -u caddy --since -2d | grep -i -E 'renew|acme|certificate' để xem lỗi gia hạn (DNS DuckDNS, cổng 80 và 443, giới hạn của Let's Encrypt)."
+          dashboard: "/d/moni-cloud/"
+          runbook: "docs/alerts.md#tlscertexpiringsoon"
+
   - name: container_availability
     rules:
       - alert: ContainerDown
@@ -72,3 +91,25 @@ groups:
           action: "Kiểm tra trạng thái nguồn máy chủ {{ $labels.host }}, đường mạng từ VM1 tới {{ $labels.instance }} và quy tắc tường lửa ICMP."
           dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#hostdown"
+
+      # L19: loss on the path to a host that still answers. One ICMP echo per probe, so the
+      # 5m average is the delivery rate; at least one success in the last minute keeps a full
+      # outage with HostDown.
+      - alert: HostNetworkDegraded
+        expr: |
+          (100 * avg_over_time(probe_success{job="icmp"}[5m]) < 90)
+          and on(job, instance, host)
+          (max_over_time(probe_success{job="icmp"}[1m]) == 1)
+          and on(job, instance, host)
+          (up{job="icmp"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "Mạng tới {{ $labels.host }} mất gói"
+          description: "Chỉ {{ $value | printf \"%.0f\" }}% lần kiểm tra ICMP tới {{ $labels.instance }} thành công trong 5 phút gần nhất (bình thường 100%), nhưng host vẫn còn trả lời. Đường mạng đang chập chờn: mất gói, nghẽn hoặc card mạng lỗi."
+          action: "Trên {{ $labels.host }} chạy ip -s link (lỗi, gói rơi trên card mạng) và tc qdisc show (giới hạn băng thông hoặc giả lập mất gói); từ VM1 chạy ping -c 50 tới {{ $labels.instance }} để đo tỉ lệ mất gói."
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#hostnetworkdegraded"

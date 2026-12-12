@@ -15,7 +15,7 @@ Nhãn `moni_state` (COR-04) cho Correlation Engine biết tín hiệu thuộc lo
 |---|---|---|---|
 | `down` | Thiết bị/dịch vụ sập | `obs = DOWN`, lan truyền theo sơ đồ, có vùng ảnh hưởng | HostDown, ContainerDown, ServiceHttpDown, GpuLost |
 | `unknown` | Mất số liệu đo | `obs = UNKNOWN` tại đúng node mất đo (ExporterDown gắn `node` theo exporter) | ExporterDown, ProbeScrapeFailed, TargetMissing |
-| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | GpuEccDoubleBit, GpuOverheat, HostHighCpu, HostHighMemory, Filesystem*, ContainerHighMemory, CpuUsageAnomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
+| `anomaly` | Bất thường nhưng chưa sập | Không vào `obs`, không lan truyền; gộp vào sự cố đang mở nếu node nằm trong nhánh của gốc, nếu không thì mở thẻ "Bất thường" riêng | GpuEccDoubleBit, GpuOverheat, HostHighCpu, HostHighMemory, HostOomKill, HostNetworkDegraded, Filesystem*, ContainerHighMemory, ContainerRestarting, TlsCertExpiringSoon, CpuUsageAnomaly (z-score), rule tự giám sát Prometheus/Alertmanager |
 
 Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng thời nhãn `type` (`service` | `collection` | `noise`, MON-02) phân loại rõ lỗi dịch vụ, lỗi kênh thu thập và cảnh báo nhiễu/tài nguyên sớm. `tests/test_alert_rules.py` kiểm tra bắt buộc cả hai nhãn trên toàn bộ tập luật.
 
@@ -27,6 +27,10 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | ContainerHighMemory | `noise` | warning | working set > 70% finite memory limit, cAdvisor trên host `up = 1` | 2m | host, project, service, name |
 | HostHighCpu | `noise` | warning | Hysteresis: bật khi CPU host > 85% (trung bình 2 phút), giữ firing tới khi < 75% (tự tham chiếu `ALERTS{alertstate="firing"}`) | 3m | host, instance |
 | HostHighMemory | `noise` | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
+| HostOomKill | `noise` | warning | `increase(node_vmstat_oom_kill[10m]) > 0` và `up{job="node"} == 1` | 0 | host, instance |
+| ContainerRestarting | `service` | warning | `changes(container_start_time_seconds[15m]) >= 3` theo container Compose, cAdvisor trên host `up = 1` | 0 | host, project, service, name |
+| HostNetworkDegraded | `service` | warning | `100 × avg_over_time(probe_success{job="icmp"}[5m]) < 90`, có ít nhất 1 lần thành công trong 1 phút gần nhất, `up{job="icmp"} == 1` | 2m | host, instance |
+| TlsCertExpiringSoon | `service` | warning | `(probe_ssl_earliest_cert_expiry{job="http"} − time()) / 86400 < 14` và `up{job="http"} == 1` | 10m | host, service, instance |
 | HostRebooted | `noise` | info | `max_over_time − min_over_time` của `node_boot_time_seconds` trong 15m > 60s | 0 | host, instance |
 | FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
 | FilesystemInodesAlmostFull | `noise` | warning | `1 − files_free/files` > 90% | 2m | host, mountpoint, device |
@@ -110,6 +114,21 @@ báo có thể mang `startsAt` mới hoặc biến mất hẳn mà không có ti
   nhất cộng chu kỳ đánh giá rule. `RECONCILE_INTERVAL` = `60 s` — **S**: bằng
   `4 × evaluation_interval` (`15 s`), đủ ngắn để phát hiện episode mất trạng
   thái khi chỉ Prometheus khởi động lại mà không gọi Alertmanager mỗi nhịp 5 s.
+
+## Phân biệt cảnh báo giả
+
+Cảnh báo giả là tin báo một sự cố không có thật, hoặc báo sai chỗ. Moni chặn nó ở sáu lớp. Khi nhận một tin, người trực đi lần lượt các câu hỏi dưới đây trước khi xử lý.
+
+| Lớp | Câu hỏi của người trực | Cơ chế | Ví dụ thật trên lab (12/12/2026) |
+|---|---|---|---|
+| 1. Thời gian giữ `for:` | Lỗi có kéo dài không, hay chỉ chớp một cái? | Rule chỉ bắn khi điều kiện đúng liên tục suốt `for:` (1–10 phút); lỗi tự hết trước đó không thành tin | L15: 5 lỗi mạng trong 20 giây sau khi dựng lại VM1 không còn bật `EngineTelegramSendFailing` |
+| 2. DOWN hay UNKNOWN | Thứ đó hỏng thật, hay chỉ là mình không nhìn thấy nó? | Mất số liệu (exporter chết, đường đo bị cắt) báo **UNKNOWN**, không báo DOWN; tín hiệu của node UNKNOWN không nâng mức thẻ (L17) | #84 exporter-down: cAdvisor chết, thẻ 🟠 ghi `UNKNOWN: cadvisor`, không có `ContainerDown` nào. #89 vpn-cut: EC2 là UNKNOWN, thẻ giữ mức warning |
+| 3. Tương quan theo DAG | Tin này là nguyên nhân hay chỉ là hệ quả? | Engine gom các cảnh báo cùng nguồn vào một thẻ, chỉ ra gốc và vùng ảnh hưởng; hệ quả không thành tin riêng | #83 db-down: `ContainerDown` và `WorkloadDatabaseDown` gộp thành 1 thẻ, gốc `workload-db` |
+| 4. Nhãn thử nghiệm | Có ai đang tiêm lỗi không? | `demo.sh` và `eval_benchmark.py` ghi `test_windows`; view `incidents_labeled` gắn `is_test`, dashboard "Sự cố" lọc theo "Loại sự cố" | #82–#89 đều có `is_test = t`; #81 (tắt DB bằng tay, không qua `demo.sh`) mang `is_test = f` và phải gắn nhãn lại |
+| 5. Chính hệ thống giám sát | Hệ thống im lặng là vì ổn, hay vì nó đã chết? | Watchdog → deadman trên EC2 qua 2 đường; deadman dò thêm VM2 (L18); `hb-a`/`hb-b` → healthchecks.io qua kênh riêng | prometheus-off: deadman báo "chỉ VM1 im lặng", healthchecks.io báo `VM1` DOWN |
+| 6. Mục "Không kết luận" | Từ tin này được phép suy ra điều gì? | Mỗi mục bên dưới ghi rõ điều **không được** kết luận | `HostDown`: `up = 0` mà ICMP vẫn thông là `ExporterDown`, không phải host sập |
+
+Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính là **số cảnh báo giả mỗi ngày** của bộ rule hiện tại. Con số này dùng để chỉnh ngưỡng và `for:` theo RQ1.
 
 ## Cách đọc một cảnh báo
 
@@ -489,3 +508,34 @@ báo có thể mang `startsAt` mới hoặc biến mất hẳn mà không có ti
 - **Hết cảnh báo:** khi quỹ CPU Credits tích lũy vượt lại ngưỡng `20`.
 - **Cơ sở tham số:** < 20 credit, `for: 5m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: tốc độ tiêu credit → số giờ còn lại). Số liệu CloudWatch trễ khoảng 10 phút so với thực tế (độ trễ của AWS) — **C**; exporter dùng giờ scrape làm timestamp (`set_timestamp: false`), nếu không mẫu nằm ngoài cửa sổ 5 phút của rule và rule không bao giờ bắn.
 
+## HostOomKill
+
+- **Quan sát:** bộ đếm `node_vmstat_oom_kill` của kernel tăng trong 10 phút gần nhất: kernel đã giết ít nhất một tiến trình vì hết bộ nhớ, của cả host hoặc của một cgroup (container chạm `mem_limit`).
+- **Kiểm tra đầu tiên:** trên host chạy `sudo dmesg -T | grep -i -E 'killed process|oom'`. Dòng `oom-kill:` cho biết tên tiến trình và `oom_memcg` (cgroup của container nào). Sau đó `sudo docker ps -a` để xem container nào vừa khởi động lại.
+- **Không kết luận:** OOM không có nghĩa dịch vụ đã chết. Kernel giết tiến trình chiếm nhiều nhất, có thể chỉ là một tiến trình phụ. Xem `ContainerDown` và `ContainerRestarting` để biết dịch vụ có bị ảnh hưởng hay không.
+- **Hết cảnh báo:** 10 phút sau lần OOM cuối.
+- **Cơ sở tham số:** `increase[10m] > 0`, `for: 0` — **S**: mỗi lần OOM đã là sự kiện thật (bộ đếm của kernel không tăng ngẫu nhiên), nên không cần chờ; cửa sổ 10 phút để người trực kịp thấy.
+
+## ContainerRestarting
+
+- **Quan sát:** một container Compose khởi động lại từ 3 lần trở lên trong 15 phút (`container_start_time_seconds` của cùng container đổi giá trị). Docker khởi động lại container theo restart policy, giữ nguyên ID, nên mỗi lần chết ngắn hơn 1 phút thì `ContainerDown` (cần vắng 60 giây và `for: 1m`) không thấy.
+- **Kiểm tra đầu tiên:** `sudo docker ps -a` (cột STATUS, số lần restart), log của service trên dashboard `moni-logs` ngay trước mỗi lần chết, và `HostOomKill` cùng lúc (chết vì hết RAM).
+- **Không kết luận:** container được tạo lại bằng `docker compose up` có ID mới, không tính là restart ở rule này.
+- **Hết cảnh báo:** khi trong 15 phút gần nhất còn dưới 3 lần khởi động lại.
+- **Cơ sở tham số:** `>= 3` trong `15m` — **Đ** — đặt tạm: 1–2 lần có thể là cập nhật hay bảo trì; chờ baseline.
+
+## HostNetworkDegraded
+
+- **Quan sát:** tỉ lệ kiểm tra ICMP thành công tới host trong 5 phút dưới 90%, nhưng host vẫn trả lời ít nhất một lần trong phút gần nhất. Mỗi lần kiểm tra là một gói echo, nên tỉ lệ này xấp xỉ tỉ lệ gói đến nơi.
+- **Kiểm tra đầu tiên:** trên host `ip -s link` (cột errors, dropped), `tc qdisc show` (giới hạn hoặc `netem`); từ VM1 `ping -c 50` tới host để đo lại.
+- **Không kết luận:** host mất hẳn (không trả lời suốt 1 phút) là `HostDown`, không phải rule này. Mất gói làm scrape chập chờn, nên có thể kèm `ExporterDown`/`ProbeScrapeFailed` ngắn: đó là hệ quả, gốc vẫn là mạng.
+- **Hết cảnh báo:** khi tỉ lệ thành công trong 5 phút trở lại từ 90% trở lên.
+- **Cơ sở tham số:** `< 90 %` trong `5m`, `for: 2m` — **Đ** — đặt tạm: lab bình thường đạt 100%; với 20 mẫu trong 5 phút, 2 gói mất đã là 90%. Chờ baseline.
+
+## TlsCertExpiringSoon
+
+- **Quan sát:** chứng chỉ HTTPS của endpoint được probe (EC2 `/healthz`) còn dưới 14 ngày.
+- **Kiểm tra đầu tiên:** trên EC2 `sudo journalctl -u caddy --since -2d | grep -i -E 'renew|acme|certificate'`. Lỗi thường gặp: DuckDNS không trỏ đúng IP, cổng 80/443 bị chặn ở security group, bị Let's Encrypt giới hạn số lần cấp.
+- **Không kết luận:** probe HTTP thường (không TLS) không có series này, nên không có cảnh báo không có nghĩa mọi endpoint đều có chứng chỉ tốt.
+- **Hết cảnh báo:** khi Caddy gia hạn xong và chứng chỉ mới còn từ 14 ngày trở lên.
+- **Cơ sở tham số:** `< 14` ngày, `for: 10m` — **C**: Caddy gia hạn khi còn khoảng 1/3 thời hạn (`renewal_window_ratio` mặc định 0.3333 theo tài liệu directive `tls` của Caddy: khoảng 30 ngày với chứng chỉ 90 ngày), nên dưới 14 ngày là gia hạn đã thất bại nhiều lần.

@@ -42,6 +42,9 @@ Lab scenarios (aliases in parentheses):
   gpu-overheat        (gpu_overheat)             gpu-sim fan fault on GPU 0: temperature climbs past 85 degC (1 anomaly card at gpu-0)
   gpu-ecc             (gpu_ecc)                  gpu-sim double-bit ECC error on GPU 0, XID 48 (1 anomaly card at gpu-0)
   gpu-lost            (gpu_lost)                 gpu-sim GPU 0 falls off the bus: XID 79, then its series vanish (1 card: root=gpu-0)
+  mem-high            (host_high_memory)         Hold VM2 RAM until ~94% used for 5 minutes (1 anomaly card HostHighMemory)
+  container-oom       (container_oom)            Hold ~82% of postgres mem_limit, then overflow it (ContainerHighMemory, then HostOomKill)
+  net-loss            (network_loss)             25% packet loss on VM2 for 5 minutes, undoes itself (1 anomaly card HostNetworkDegraded)
 EOF
 }
 
@@ -402,6 +405,36 @@ case "$CMD" in
       print_eta "GpuLost (1 thẻ, gốc: gpu-0, không có IMPACTED) dự kiến bật sau khoảng 2–2,5 phút: XID 79 trong 60 giây, series biến mất, rồi for: 1m."
     else
       gpu_fault lost stop
+    fi
+    ;;
+
+  mem-high|host_high_memory)
+    if [[ "$ACTION" == "start" ]]; then
+      run_vm2 "cd ~/Moni-Prototype && nohup python3 deploy/vm2-workload/chaos/mem-hog.py -d 300 >/dev/null 2>&1 &"
+      print_eta "HostHighMemory (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–3,5 phút (RAM dùng ~94% > 90%, for: 3m); tự trả RAM sau 5 phút."
+    else
+      run_vm2 "pkill -f mem-hog.py 2>/dev/null || true"
+    fi
+    ;;
+
+  container-oom|container_oom)
+    if [[ "$ACTION" == "start" ]]; then
+      run_vm2 "cd ~/Moni-Prototype && nohup sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -s < deploy/vm2-workload/chaos/container-oom.sh >/dev/null 2>&1 &"
+      print_eta "ContainerHighMemory@workload-vm2/postgres dự kiến bật sau khoảng 2–2,5 phút (giữ ~82% mem_limit, for: 2m); khoảng 3,5 phút thì kernel giết tiến trình chiếm RAM và HostOomKill bật ngay. PostgreSQL vẫn chạy."
+    else
+      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -c \"pkill -f 'sh -s'; pkill -x sleep; pkill -x dd\" 2>/dev/null || true"
+    fi
+    ;;
+
+  net-loss|network_loss)
+    # tc is in VM2's narrow sudoers rule. The guard undoes the loss after hold_s even if nobody
+    # runs stop (25% loss still lets SSH through, but nobody should have to rely on that).
+    if [[ "$ACTION" == "start" ]]; then
+      hold_s="${NET_LOSS_SECONDS:-300}"
+      run_vm2 "IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc replace dev \$IF root netem loss 25% && nohup bash -c \"exec -a moni_net_loss_guard bash -c 'sleep ${hold_s}; sudo tc qdisc del dev \$IF root netem'\" >/dev/null 2>&1 </dev/null &"
+      print_eta "HostNetworkDegraded (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 2,5–3 phút (ICMP thành công ~75% < 90%, for: 2m); tự gỡ mất gói sau ${hold_s}s."
+    else
+      run_vm2 "pkill -f moni_net_loss_guard 2>/dev/null || true; IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc del dev \$IF root netem 2>/dev/null || true"
     fi
     ;;
 
