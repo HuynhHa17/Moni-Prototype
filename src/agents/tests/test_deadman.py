@@ -192,5 +192,46 @@ class DeadmanTests(unittest.TestCase):
             self.assertEqual(headers.get("User-agent"), "hb-b/1.0")
 
 
+class ProbeTcpTests(unittest.TestCase):
+    """L18: lab 12/12, DEADMAN_PROBE_URL still named shop-api's :8080/health (deleted in
+    CLEAN-1), so every silence of VM1 was reported as the whole lab. The probe is now a
+    TCP connect to a port VM2 already opens over Tailscale (SSH 22): nothing new exposed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dm = DeadmanTests.dm if hasattr(DeadmanTests, "dm") else None
+        if cls.dm is None:
+            DeadmanTests.setUpClass()
+            cls.dm = DeadmanTests.dm
+
+    def test_open_port_means_vm2_alive(self):
+        import socket
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        try:
+            self.assertIs(self.dm.probe_vm2(f"127.0.0.1:{server.getsockname()[1]}"), True)
+        finally:
+            server.close()
+
+    def test_closed_port_means_vm2_silent(self):
+        import socket
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        self.assertIs(self.dm.probe_vm2(f"127.0.0.1:{port}"), False)
+
+    def test_no_or_bad_address_means_unknown(self):
+        self.assertIsNone(self.dm.probe_vm2(""))
+        self.assertIsNone(self.dm.probe_vm2("http://100.64.0.2:8080/health"))
+
+    def test_example_env_uses_tcp_probe_not_url(self):
+        example = pathlib.Path(__file__).resolve().parents[3] / "deploy/ec2-cloud/deadman.env.example"
+        text = example.read_text(encoding="utf-8")
+        self.assertIn("DEADMAN_PROBE_TCP=", text)
+        self.assertNotIn("DEADMAN_PROBE_URL", text)
+
+
 if __name__ == "__main__":
     unittest.main()
