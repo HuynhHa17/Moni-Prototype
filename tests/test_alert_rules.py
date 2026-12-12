@@ -147,7 +147,9 @@ class EngineStateLabelTests(unittest.TestCase):
                  "CloudCpuStealHigh", "CloudCpuCreditsLow",
                  "GpuOverheat", "GpuEccDoubleBit",
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
-                 "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap"}
+                 "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap",
+                 # L19
+                 "HostNetworkDegraded", "TlsCertExpiringSoon", "HostOomKill", "ContainerRestarting"}
 
     def test_every_correlated_rule_declares_a_valid_state(self):
         for name, state in rule_states().items():

@@ -234,3 +234,90 @@ tests:
       - expr: 'ALERTS{alertname="HostDown"}'
         eval_time: 2m
         exp_samples: []
+
+  # L19: on-prem network had no alert at all, only a bandwidth graph.
+  - name: Packet loss while the host still answers fires HostNetworkDegraded
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="alpha",host="alpha",environment="lab"}'
+        values: '1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0'
+      - series: 'up{job="icmp",instance="alpha",host="alpha",environment="lab"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: HostNetworkDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              job: icmp
+              instance: alpha
+              host: alpha
+              environment: lab
+            exp_annotations:
+              summary: "Mạng tới alpha mất gói"
+              description: "Chỉ 71% lần kiểm tra ICMP tới alpha thành công trong 5 phút gần nhất (bình thường 100%), nhưng host vẫn còn trả lời. Đường mạng đang chập chờn: mất gói, nghẽn hoặc card mạng lỗi."
+              action: "Trên alpha chạy ip -s link (lỗi, gói rơi trên card mạng) và tc qdisc show (giới hạn băng thông hoặc giả lập mất gói); từ VM1 chạy ping -c 50 tới alpha để đo tỉ lệ mất gói."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#hostnetworkdegraded"
+
+  - name: A full outage is HostDown, not HostNetworkDegraded
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x20 0x40'
+      - series: 'up{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+
+  # L19: Caddy renews at about a third of the lifetime left; under 14 days means renewal failed.
+  - name: A certificate with 10 days left fires TlsCertExpiringSoon
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="http",instance="https://alpha/healthz",host="alpha",service="cloud-ingress"}'
+        values: '864000x30'
+      - series: 'up{job="http",instance="https://alpha/healthz",host="alpha",service="cloud-ingress"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TlsCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: TlsCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              job: http
+              instance: https://alpha/healthz
+              host: alpha
+              service: cloud-ingress
+            exp_annotations:
+              summary: "Chứng chỉ TLS của cloud-ingress sắp hết hạn"
+              description: "Chứng chỉ HTTPS của https://alpha/healthz còn 10 ngày. Caddy tự gia hạn khi còn khoảng một phần ba thời hạn, nên còn dưới 14 ngày nghĩa là gia hạn đã thất bại nhiều lần."
+              action: "Trên EC2 chạy sudo journalctl -u caddy --since -2d | grep -i -E 'renew|acme|certificate' để xem lỗi gia hạn (DNS DuckDNS, cổng 80 và 443, giới hạn của Let's Encrypt)."
+              dashboard: "/d/moni-cloud/"
+              runbook: "docs/alerts.md#tlscertexpiringsoon"
+
+  - name: A certificate with 60 days left is quiet
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="http",instance="https://alpha/healthz",host="alpha",service="cloud-ingress"}'
+        values: '5184000x30'
+      - series: 'up{job="http",instance="https://alpha/healthz",host="alpha",service="cloud-ingress"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TlsCertExpiringSoon
+        exp_alerts: []
