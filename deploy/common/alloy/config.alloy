@@ -36,6 +36,16 @@ loki.source.journal "units" {
 	forward_to = [loki.write.vm1.receiver]
 }
 
+// L21: lines of the fault-injection scripts (demo.sh on VM2: cpu-load, mem-hog,
+// container-oom, net-loss) logged with `systemd-cat -t moni-chaos`, so the log link on a
+// test card shows what was injected and when. A separate source: journald ANDs matches on
+// different fields, so they cannot join the "units" matches above.
+loki.source.journal "chaos" {
+	matches    = "SYSLOG_IDENTIFIER=moni-chaos"
+	labels     = {host = sys.env("MONI_HOST"), source = "journal", service = "moni-chaos"}
+	forward_to = [loki.write.vm1.receiver]
+}
+
 loki.write "vm1" {
 	endpoint {
 		url = sys.env("LOKI_PUSH_URL")
