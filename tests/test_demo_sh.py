@@ -60,7 +60,7 @@ class L19ScenarioTests(unittest.TestCase):
         line = next(l for l in out.splitlines() if "mem-hog.py" in l)
         self.assertIn("[SSH vm2]", line)
         self.assertRegex(line, r"-d \d+")
-        self.assertIn("pkill -f mem-hog.py", dry_run("mem-high", "stop"))
+        self.assertIn("pkill -f '[m]em-hog.py'", dry_run("mem-high", "stop"))
 
     def test_container_oom_runs_inside_postgres_and_can_be_stopped(self):
         out = dry_run("container-oom", "start")

@@ -244,12 +244,12 @@ PY
 
 do_reset() {
   echo "Resetting all fault injections and restoring normal lab state..."
-  run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
+  run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
   run_vm2 "if [ -d /mnt/moni-disktest ]; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
   run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter >/dev/null 2>&1 || true"
   if [[ -n "${GPU_FAULT_TOKEN:-}" || "$DRY_RUN" -eq 1 ]]; then gpu_fault clear stop || true; fi
   if [[ -n "$EC2_SSH" ]]; then
-    run_ec2 "pkill -f moni_vpn_cut_guard 2>/dev/null || true; sudo tailscale up >/dev/null 2>&1 || true; cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start node-exporter >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
+    run_ec2 "pkill -f '[m]oni_vpn_cut_guard' 2>/dev/null || true; sudo tailscale up >/dev/null 2>&1 || true; cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start node-exporter >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
   fi
   run_local "if command -v tailscale >/dev/null 2>&1; then sudo tailscale up >/dev/null 2>&1 || true; fi"
   run_local "if [ -f deploy/vm1-monitoring/compose.yaml ]; then sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres webhook alertmanager prometheus >/dev/null 2>&1 || true; fi"
@@ -303,7 +303,7 @@ case "$CMD" in
       run_ec2 "nohup bash -c 'exec -a moni_vpn_cut_guard bash -c \"trap \\\"sudo tailscale up >/dev/null 2>&1 || true\\\" EXIT INT TERM; sudo tailscale down; sleep ${hold_s}; sudo tailscale up\"' >/dev/null 2>&1 </dev/null &"
       print_eta "VpnTunnelDown (1 thẻ duy nhất — gốc: vpn-tunnel; node-exporter EC2 UNKNOWN, /healthz public vẫn UP; tự nối lại sau ${hold_s}s tránh khoá SSH) dự kiến bật sau 60–75 giây."
     else
-      run_ec2 "pkill -f moni_vpn_cut_guard 2>/dev/null || true; sudo tailscale up"
+      run_ec2 "pkill -f '[m]oni_vpn_cut_guard' 2>/dev/null || true; sudo tailscale up"
     fi
     ;;
 
@@ -321,7 +321,7 @@ case "$CMD" in
       run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -d 360 >/dev/null 2>&1 &"
       print_eta "HostHighCpu dự kiến bật sau khoảng 4.5–5 phút (cửa sổ rate[2m] vượt 85% + for: 3m; tải CPU 100% duy trì 6 phút)."
     else
-      run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
+      run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
     fi
     ;;
 
@@ -330,7 +330,7 @@ case "$CMD" in
       run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -p 50 -d 1200 >/dev/null 2>&1 &"
       print_eta "CpuUsageAnomaly dự kiến bật sau khoảng 14–15 phút (tải vừa ~55–60% giữ HostHighCpu >85% im lặng trong khi z-score báo; duy trì 20 phút; cần >= 3 giờ dữ liệu nền)."
     else
-      run_vm2 "pkill -f cpu-load.sh 2>/dev/null || true; pkill -f moni_cpu_duty_worker 2>/dev/null || true"
+      run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
     fi
     ;;
 
@@ -413,7 +413,7 @@ case "$CMD" in
       run_vm2 "cd ~/Moni-Prototype && nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -d 300 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 &"
       print_eta "HostHighMemory (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–3,5 phút (RAM dùng ~94% > 90%, for: 3m); tự trả RAM sau 5 phút."
     else
-      run_vm2 "pkill -f mem-hog.py 2>/dev/null || true"
+      run_vm2 "pkill -f '[m]em-hog.py' 2>/dev/null || true"
     fi
     ;;
 
@@ -422,11 +422,12 @@ case "$CMD" in
       run_vm2 "cd ~/Moni-Prototype && nohup sh -c 'sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -s < deploy/vm2-workload/chaos/container-oom.sh 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 &"
       print_eta "ContainerHighMemory@workload-vm2/postgres dự kiến bật sau khoảng 2–2,5 phút (giữ ~82% mem_limit, for: 2m); khoảng 3,5 phút thì kernel giết tiến trình chiếm RAM và HostOomKill bật ngay. PostgreSQL vẫn chạy."
     else
-      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -c \"pkill -f 'sh -s'; pkill -x sleep; pkill -x dd\" 2>/dev/null || true"
+      run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -c \"pkill -f '[s]h -s'; pkill -x sleep; pkill -x dd\" 2>/dev/null || true"
     fi
     ;;
 
   net-loss|network_loss)
+    # L23: every `pkill -f` pattern starts with a [x] class so it cannot match the shell that runs it.
     # tc is in VM2's narrow sudoers rule. The guard undoes the loss after hold_s even if nobody
     # runs stop (25% loss still lets SSH through, but nobody should have to rely on that).
     if [[ "$ACTION" == "start" ]]; then
@@ -434,7 +435,7 @@ case "$CMD" in
       run_vm2 "IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc replace dev \$IF root netem loss 25% && echo \"net-loss: 25% loss on \$IF for ${hold_s}s\" 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos && nohup bash -c \"exec -a moni_net_loss_guard bash -c 'sleep ${hold_s}; sudo tc qdisc del dev \$IF root netem && echo net-loss: removed 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos'\" >/dev/null 2>&1 </dev/null &"
       print_eta "HostNetworkDegraded (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 2,5–3 phút (ICMP thành công ~75% < 90%, for: 2m); tự gỡ mất gói sau ${hold_s}s."
     else
-      run_vm2 "pkill -f moni_net_loss_guard 2>/dev/null || true; IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc del dev \$IF root netem 2>/dev/null || true"
+      run_vm2 "pkill -f '[m]oni_net_loss_guard' 2>/dev/null || true; IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc del dev \$IF root netem 2>/dev/null || true"
     fi
     ;;
 
