@@ -70,7 +70,7 @@ Trên `EC2`, `deadman.env` đặt `DEADMAN_LISTEN_TS=<IP Tailscale của EC2>`: 
 | có nhịp | có nhịp | không |
 | cũ > `DEADMAN_SILENCE` | có nhịp | một tin `⚠️ Deadman: không nhận nhịp qua đường public (Caddy/Internet) …, đường Tailscale vẫn có` |
 | có nhịp | cũ | một tin tương tự cho Tailscale |
-| cũ | cũ | `🔴` lõi giám sát / VM1 / cả lab im lặng (như trước, phân biệt bằng `DEADMAN_PROBE_URL`) |
+| cũ | cũ | `🔴` lõi giám sát / VM1 / cả lab im lặng (phân biệt bằng `DEADMAN_PROBE_TCP`: thử kết nối TCP tới cổng SSH của VM2 qua Tailscale, L18) |
 
 Mỗi lần đổi trạng thái chỉ một tin, khi đường đó có nhịp lại thì thêm một tin `🟢`. **Cơ sở S:** Caddy hay Internet hỏng không có nghĩa là VM1 im lặng, chỉ khi cả hai đường cùng im mới đúng là lõi giám sát mất nhịp. Thiếu `DEADMAN_LISTEN_TS` thì deadman chỉ canh đường public như trước.
 

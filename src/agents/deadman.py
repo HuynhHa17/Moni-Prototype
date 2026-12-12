@@ -17,6 +17,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import threading
 import time
 import urllib.parse
@@ -32,7 +33,11 @@ SILENCE = float(os.environ.get("DEADMAN_SILENCE", "180"))
 TOKEN = _read_secret_file(os.environ["DEADMAN_TOKEN_FILE"])
 BOT = _read_secret_file(os.environ["TELEGRAM_BOT_TOKEN_FILE"])
 CHAT = os.environ["TELEGRAM_CHAT_ID"]
-PROBE_URL = os.environ.get("DEADMAN_PROBE_URL", "").strip()
+# L18: "host:port" VM2 already opens over Tailscale (SSH 22). A TCP connect is enough to
+# tell "only VM1 silent" from "whole lab silent" and exposes no new port.
+PROBE_TCP = os.environ.get("DEADMAN_PROBE_TCP", "").strip()
+if os.environ.get("DEADMAN_PROBE_URL", "").strip():
+    print("deadman: DEADMAN_PROBE_URL không còn dùng (L18), đặt DEADMAN_PROBE_TCP=<IP Tailscale VM2>:22", flush=True)
 
 
 def _default_hc_url_file() -> str:
@@ -92,13 +97,18 @@ def ping_external_heartbeat(url: str, opener=urllib.request.urlopen) -> bool:
         return False
 
 
-def probe_vm2(url: str = PROBE_URL) -> bool | None:
-    """Optional reverse probe over Tailscale when VM1 goes silent."""
-    if not url:
+def probe_vm2(addr: str = PROBE_TCP) -> bool | None:
+    """Optional reverse probe over Tailscale when VM1 goes silent: TCP connect to host:port.
+
+    True = VM2 answers, False = no answer, None = no (valid) address configured."""
+    host, sep, port = addr.rpartition(":")
+    if not sep or not host or not port.isdigit() or "/" in addr:
+        if addr:
+            print(f"deadman: DEADMAN_PROBE_TCP không hợp lệ: {addr!r} (cần host:port)", flush=True)
         return None
     try:
-        with urllib.request.urlopen(url, timeout=3) as resp:
-            return 200 <= resp.status < 400
+        with socket.create_connection((host, int(port)), timeout=3):
+            return True
     except OSError:
         return False
 
