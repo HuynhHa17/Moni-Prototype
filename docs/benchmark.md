@@ -20,18 +20,18 @@ Tổng cộng 75 lần thử × khoảng 20–35 phút, tức khoảng 25–44 g
 | Kịch bản | Cách tiêm | Kỳ vọng |
 |---|---|---|
 | cpu-high | `demo.sh cpu-high` | 1 thẻ 🟡 `anomaly:workload-vm2` (`HostHighCpu`) |
-| cpu-anomaly | `demo.sh cpu-anomaly` | 1 thẻ 🟡 `anomaly:workload-vm2` (`CpuUsageAnomaly`) |
+| cpu-anomaly | `demo.sh cpu-anomaly` | 1 thẻ 🟡 `anomaly:workload-vm2` (`CpuUsageAnomaly`). Cần nền 6 giờ đủ 720 mẫu và **không** có sự cố CPU nào khác (chạy trước cpu-high hoặc cách nó hơn 6 giờ 10 phút) |
 | disk-full | `demo.sh disk-full` | 1 thẻ 🟡 `anomaly:workload-vm2` (`FilesystemAlmostFull`) |
 | host-reboot | làm tay: reboot một máy | 1 thẻ 🟡 `HostRebooted` tại máy đó, không reo như CRITICAL |
 | db-down | `demo.sh db-down` | 1 thẻ, gốc `workload-db`, vùng ảnh hưởng rỗng |
 | exporter-down | `demo.sh exporter-down` | `ExporterDown` của `cadvisor` là `UNKNOWN`, không có thẻ DOWN |
 | gpu-lost | `demo.sh gpu-lost` | 1 thẻ, gốc `gpu-0` (`GpuLost`) |
 | gpu-overheat | `demo.sh gpu-overheat` | 1 thẻ 🟡 `anomaly:gpu-0` (`GpuOverheat`) |
-| gpu-ecc | `demo.sh gpu-ecc` | 1 thẻ 🟡 `anomaly:gpu-0` (`GpuEccDoubleBit`) |
-| vpn-cut | `demo.sh vpn-cut` | 1 thẻ, gốc `vpn-tunnel`; `node-exporter` của EC2 `UNKNOWN`, `/healthz` vẫn UP |
+| gpu-ecc | `demo.sh gpu-ecc` | 1 thẻ 🟠 `anomaly:gpu-0` (`GpuEccDoubleBit`, critical); còn bật 10 phút sau lỗi cuối vì bộ đếm ECC không giảm |
+| vpn-cut | `demo.sh vpn-cut` | 1 thẻ warning, gốc `vpn-tunnel`; EC2 (`cloud-workload`) `UNKNOWN`, tín hiệu của nó không nâng mức thẻ; `/healthz` vẫn UP; deadman báo chỉ mất đường Tailscale |
 | caddy-down | `demo.sh caddy-down` | 1 thẻ, gốc `cloud-ingress` |
 | engine-down | `demo.sh engine-down` | `EngineDown` tới Telegram qua đường `telegram-direct`, không qua Engine |
-| prometheus-off | làm tay: `docker compose stop prometheus` trên VM1 | `deadman` trên EC2 báo "Lõi giám sát im lặng" |
+| prometheus-off | làm tay: `sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml stop prometheus` trên VM1, khi không có sự cố đang mở | sau khoảng 7–8 phút (Watchdog còn trong Alertmanager ~4 phút, rồi `DEADMAN_SILENCE` 180 s): `deadman` trên EC2 báo "Lõi giám sát im lặng" (VM2 vẫn trả lời probe); healthchecks.io báo `hb-a` DOWN |
 
 ## Một lần thử đo gì
 

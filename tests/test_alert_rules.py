@@ -240,3 +240,24 @@ class AlertmanagerMetricLabelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TelegramTextTests(unittest.TestCase):
+    """L17: summary/description/action go verbatim into telegram-direct messages."""
+
+    # Telegram turns "/word" after a space, bracket or backtick into a bot command link.
+    BOT_COMMAND = re.compile(r"(?<![\w.:/~-])/[A-Za-z]")
+
+    def texts(self):
+        for name, annotations in alerts():
+            for key in ("summary", "description", "action"):
+                yield name, key, annotations.get(key, "")
+
+    def test_no_text_becomes_a_telegram_bot_command(self):
+        bad = [(a, k, t) for a, k, t in self.texts() if self.BOT_COMMAND.search(t)]
+        self.assertEqual(bad, [])
+
+    def test_full_compose_commands_can_be_pasted_on_vm1(self):
+        bad = [(a, k) for a, k, t in self.texts() if "-f deploy/" in t
+               and ("sudo docker compose --env-file .env -f deploy/" not in t)]
+        self.assertEqual(bad, [])
