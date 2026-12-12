@@ -31,6 +31,9 @@ Tổng cộng 75 lần thử × khoảng 20–35 phút, tức khoảng 25–44 g
 | vpn-cut | `demo.sh vpn-cut` | 1 thẻ warning, gốc `vpn-tunnel`; EC2 (`cloud-workload`) `UNKNOWN`, tín hiệu của nó không nâng mức thẻ; `/healthz` vẫn UP; deadman báo chỉ mất đường Tailscale |
 | caddy-down | `demo.sh caddy-down` | 1 thẻ, gốc `cloud-ingress` |
 | engine-down | `demo.sh engine-down` | `EngineDown` tới Telegram qua đường `telegram-direct`, không qua Engine |
+| mem-high | `demo.sh mem-high` | 1 thẻ 🟡 `anomaly:workload-vm2` (`HostHighMemory`) sau khoảng 3–3,5 phút; tự trả RAM sau 5 phút |
+| container-oom | `demo.sh container-oom` | thẻ 🟡 `ContainerHighMemory@workload-vm2/postgres` sau khoảng 2–2,5 phút, rồi `HostOomKill` khi kernel giết tiến trình chiếm RAM (khoảng phút thứ 3,5); PostgreSQL vẫn chạy, không có `WorkloadDatabaseDown` |
+| net-loss | `demo.sh net-loss` | 1 thẻ 🟡 `anomaly:workload-vm2` (`HostNetworkDegraded`) sau khoảng 2,5–3 phút; không có `HostDown`; tự gỡ mất gói sau 5 phút |
 | prometheus-off | làm tay: `sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml stop prometheus` trên VM1, khi không có sự cố đang mở | sau khoảng 7–8 phút (Watchdog còn trong Alertmanager ~4 phút, rồi `DEADMAN_SILENCE` 180 s): `deadman` trên EC2 báo "Lõi giám sát im lặng" (VM2 vẫn trả lời probe); healthchecks.io báo `hb-a` DOWN |
 
 ## Một lần thử đo gì

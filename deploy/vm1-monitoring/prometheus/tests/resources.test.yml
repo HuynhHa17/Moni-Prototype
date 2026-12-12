@@ -482,3 +482,68 @@ tests:
       - eval_time: 30m
         alertname: HostRebooted
         exp_alerts: []
+
+  # L19: an OOM kill (host RAM or a container mem_limit) had no alert.
+  - name: A kernel OOM kill fires HostOomKill and clears after 10 minutes
+    interval: 15s
+    input_series:
+      - series: 'node_vmstat_oom_kill{job="node",instance="alpha:9100",host="alpha"}'
+        values: '0x8 1x70'
+      - series: 'up{job="node",instance="alpha:9100",host="alpha"}'
+        values: '1x78'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HostOomKill
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: HostOomKill
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              job: node
+              instance: alpha:9100
+              host: alpha
+            exp_annotations:
+              summary: "Kernel trên alpha vừa giết tiến trình vì hết RAM (OOM)"
+              description: "Có 1 lần OOM kill trong 10 phút gần nhất. Một tiến trình hoặc container đã chạm giới hạn bộ nhớ (của host hoặc mem_limit của container) và bị kernel dừng; dịch vụ liên quan có thể đã khởi động lại."
+              action: "Trên alpha chạy sudo dmesg -T | grep -i -E 'killed process|oom' | tail để biết tiến trình nào bị giết và thuộc container nào, rồi sudo docker ps -a để xem container nào vừa khởi động lại."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#hostoomkill"
+      - eval_time: 14m
+        alertname: HostOomKill
+        exp_alerts: []
+
+  # L19: a container that dies and comes back within a minute is invisible to ContainerDown.
+  - name: Three restarts in 15 minutes fire ContainerRestarting for that container only
+    interval: 15s
+    input_series:
+      - series: 'container_start_time_seconds{job="cadvisor",host="alpha",name="moni-workload-postgres-1",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
+        values: '100x4 200x4 300x4 400x20'
+      - series: 'container_start_time_seconds{job="cadvisor",host="alpha",name="moni-workload-cadvisor-1",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="cadvisor"}'
+        values: '50x32'
+      - series: 'up{job="cadvisor",instance="alpha:8081",host="alpha"}'
+        values: '1x32'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ContainerRestarting
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              job: cadvisor
+              host: alpha
+              name: moni-workload-postgres-1
+              container_label_com_docker_compose_project: moni-workload
+              container_label_com_docker_compose_service: postgres
+            exp_annotations:
+              summary: "Container moni-workload-postgres-1 trên alpha khởi động lại liên tục"
+              description: "moni-workload/postgres đã khởi động lại 3 lần trong 15 phút (crash loop). Mỗi lần chết ngắn hơn 1 phút nên ContainerDown không bắt được."
+              action: "Trên alpha chạy sudo docker ps -a để xem số lần khởi động lại, rồi xem log của service trên dashboard moni-logs ngay trước mỗi lần chết (lỗi cấu hình, thiếu RAM, phụ thuộc chưa sẵn sàng)."
+              dashboard: "/d/moni-container/?var-host=alpha"
+              runbook: "docs/alerts.md#containerrestarting"

@@ -1463,6 +1463,97 @@
           "rawSql": "SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY s) AS \"p90\" FROM (SELECT EXTRACT(EPOCH FROM min(n.sent_at) - i.t0) AS s FROM notification_log n JOIN incidents_labeled i ON i.id = n.incident_id WHERE n.action = 'send' AND n.ok AND $__timeFilter(i.t0) AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) GROUP BY i.id, i.t0) AS x"
         }
       ]
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "Lịch sử cảnh báo thô (từng cảnh báo Prometheus, trước khi gom)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 103,
+      "type": "table",
+      "title": "Lịch sử cảnh báo thô",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "description": "Mỗi dòng là một cảnh báo Prometheus (episode) Engine đã nhận, kể cả cảnh báo đã gộp vào sự cố. Cột Sự cố trống: cảnh báo chưa thuộc sự cố nào (ví dụ cảnh báo tự giám sát đi thẳng Telegram).",
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT e.starts_at AS \"Bắt đầu\", e.ends_at AS \"Kết thúc\", e.alertname AS \"Cảnh báo\", COALESCE(e.service, e.host, e.labels_json->>'node', '—') AS \"Đối tượng\", COALESCE(e.severity, '—') AS \"Mức\", e.status AS \"Trạng thái\", round(extract(epoch FROM COALESCE(e.ends_at, now()) - e.starts_at)) AS \"Kéo dài (s)\", ie.incident_id AS \"Sự cố\", COALESCE(ie.role, '—') AS \"Vai trò\" FROM episodes e LEFT JOIN incident_episodes ie ON ie.episode_id = e.id WHERE $__timeFilter(e.starts_at) AND e.alertname <> 'Watchdog' AND ('${loai}' = 'all' OR EXISTS (SELECT 1 FROM test_window_ranges r WHERE e.starts_at BETWEEN r.lo AND r.hi) = ('${loai}' = 'test')) ORDER BY e.starts_at DESC LIMIT 500"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Chưa có cảnh báo"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kết thúc"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "Đang bật"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sự cố"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Mở sự cố",
+                    "url": "/d/moni-incidents/?var-incident=${__value.raw}&var-loai=${loai}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Bắt đầu",
+            "desc": true
+          }
+        ]
+      }
     }
   ]
 }

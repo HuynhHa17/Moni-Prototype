@@ -46,5 +46,64 @@ class DemoShTests(unittest.TestCase):
         self.assertLess(ready, write)
 
 
+class L19ScenarioTests(unittest.TestCase):
+    """L19: RAM, container OOM and network loss had rules or graphs but no scenario."""
+
+    def test_new_scenarios_are_listed_in_usage(self):
+        out = dry_run("--help")
+        for name in ("mem-high", "container-oom", "net-loss"):
+            with self.subTest(scenario=name):
+                self.assertIn(name, out)
+
+    def test_mem_high_runs_the_hog_on_vm2_for_a_bounded_time(self):
+        out = dry_run("mem-high", "start")
+        line = next(l for l in out.splitlines() if "mem-hog.py" in l)
+        self.assertIn("[SSH vm2]", line)
+        self.assertRegex(line, r"-d \d+")
+        self.assertIn("pkill -f mem-hog.py", dry_run("mem-high", "stop"))
+
+    def test_container_oom_runs_inside_postgres_and_can_be_stopped(self):
+        out = dry_run("container-oom", "start")
+        line = next(l for l in out.splitlines() if "container-oom.sh" in l)
+        self.assertIn("[SSH vm2]", line)
+        self.assertIn("exec -T postgres", line)
+        self.assertIn("pkill", dry_run("container-oom", "stop"))
+
+    def test_container_oom_script_reads_the_cgroup_limit_and_holds_then_overflows(self):
+        script = (ROOT / "deploy/vm2-workload/chaos/container-oom.sh").read_text(encoding="utf-8")
+        self.assertIn("memory.max", script)          # cgroup v2
+        self.assertIn("memory.limit_in_bytes", script)  # cgroup v1
+        self.assertIn("sleep", script)               # phase 1 holds above the 70% rule
+        self.assertGreaterEqual(script.count("dd if=/dev/zero"), 2)  # phase 2 asks past the limit
+
+    def test_net_loss_reverts_by_itself_and_stop_removes_the_qdisc(self):
+        out = dry_run("net-loss", "start")
+        line = next(l for l in out.splitlines() if "netem" in l)
+        self.assertIn("[SSH vm2]", line)
+        self.assertRegex(line, r"netem loss \d+%")
+        self.assertIn("qdisc del", line, "must undo itself even if nobody runs stop")
+        self.assertIn("sleep", line)
+        self.assertIn("qdisc del", dry_run("net-loss", "stop"))
+
+
+class MemHogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mem_hog", ROOT / "deploy/vm2-workload/chaos/mem-hog.py")
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_target_pushes_used_ram_past_90_percent_but_keeps_a_floor(self):
+        total, avail = 2_000_000_000, 1_200_000_000
+        grab = self.mod.target_bytes(total, avail)
+        used_after = 1 - (avail - grab) / total
+        self.assertGreater(used_after, 0.90)
+        self.assertGreaterEqual(avail - grab, 0.05 * total)
+
+    def test_nothing_to_grab_when_ram_is_already_short(self):
+        self.assertEqual(self.mod.target_bytes(2_000_000_000, 80_000_000), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

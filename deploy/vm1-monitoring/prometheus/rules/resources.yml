@@ -80,6 +80,25 @@ groups:
           dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#hostrebooted"
 
+      # L19: an OOM kill (host RAM or a container mem_limit) had no alert. node-exporter's
+      # default vmstat fields include oom_kill.
+      - alert: HostOomKill
+        expr: |
+          (increase(node_vmstat_oom_kill{job="node"}[10m]) > 0)
+          and on(job, instance, host)
+          (up{job="node"} == 1)
+        for: 0m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "Kernel trên {{ $labels.host }} vừa giết tiến trình vì hết RAM (OOM)"
+          description: "Có {{ $value | printf \"%.0f\" }} lần OOM kill trong 10 phút gần nhất. Một tiến trình hoặc container đã chạm giới hạn bộ nhớ (của host hoặc mem_limit của container) và bị kernel dừng; dịch vụ liên quan có thể đã khởi động lại."
+          action: "Trên {{ $labels.host }} chạy sudo dmesg -T | grep -i -E 'killed process|oom' | tail để biết tiến trình nào bị giết và thuộc container nào, rồi sudo docker ps -a để xem container nào vừa khởi động lại."
+          dashboard: "/d/moni-host/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#hostoomkill"
+
       - alert: HostHighMemory
         expr: |
           (
@@ -190,3 +209,36 @@ groups:
           action: "Trên VM workload chạy docker stats --no-stream và kiểm tra giới hạn bằng docker inspect, xem log container trên dashboard moni-logs trước khi xem xét thay đổi limit."
           dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#containerhighmemory"
+
+      # L19: a container that dies and is back within a minute (restart policy) is invisible
+      # to ContainerDown. A restart keeps the container id, so its start time changes.
+      - alert: ContainerRestarting
+        expr: |
+          (
+            max by (
+              job,
+              host,
+              environment,
+              site,
+              rack,
+              team,
+              container_label_com_docker_compose_project,
+              container_label_com_docker_compose_service,
+              name
+            ) (
+              changes(container_start_time_seconds{job="cadvisor", name!="", container_label_com_docker_compose_service!=""}[15m])
+            ) >= 3
+          )
+          and on(job, host)
+          max by(job, host) (up{job="cadvisor"} == 1)
+        for: 0m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "Container {{ $labels.name }} trên {{ $labels.host }} khởi động lại liên tục"
+          description: "{{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} đã khởi động lại {{ $value | printf \"%.0f\" }} lần trong 15 phút (crash loop). Mỗi lần chết ngắn hơn 1 phút nên ContainerDown không bắt được."
+          action: "Trên {{ $labels.host }} chạy sudo docker ps -a để xem số lần khởi động lại, rồi xem log của service trên dashboard moni-logs ngay trước mỗi lần chết (lỗi cấu hình, thiếu RAM, phụ thuộc chưa sẵn sàng)."
+          dashboard: "/d/moni-container/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#containerrestarting"

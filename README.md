@@ -26,6 +26,8 @@
 Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng được theo dõi (`VM2` On-Prem, `AWS EC2` Cloud, `DC mô phỏng`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bộ **7 Dashboard Grafana (`01` → `07`)**, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`, kiểm tra đường dẫn & rò rỉ dữ liệu).
 
 > **Runbook xử lý cảnh báo:** Danh mục đầy đủ toàn bộ cảnh báo và quy trình kiểm tra/xử lý từng loại nằm tại **[docs/alerts.md](docs/alerts.md)**.
+>
+> **Phạm vi, credential và rủi ro:** hệ thống chạm vào gì, cố ý không kết nối gì, và từng credential nằm ở đâu với quyền gì: **[docs/scope-and-security.md](docs/scope-and-security.md)**.
 
 ---
 

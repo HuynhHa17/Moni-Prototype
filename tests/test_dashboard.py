@@ -533,6 +533,48 @@ class IncidentsDashboardSqlTests(unittest.TestCase):
         self.assertEqual(self.query("Cảnh báo thành phần của sự cố #${incident}", incident=""), [])
 
 
+class L19DashboardTests(unittest.TestCase):
+    """L19: the brief asks for dashboards "theo host/service" and alert history."""
+
+    @classmethod
+    def setUpClass(cls):
+        base = ROOT / "deploy/vm1-monitoring/grafana/dashboards"
+        cls.container = json.loads((base / "container.json").read_text(encoding="utf-8"))
+        cls.incidents = json.loads((base / "incidents.json").read_text(encoding="utf-8"))
+
+    def test_container_dashboard_has_a_service_variable_that_follows_the_host(self):
+        variables = {v["name"]: v for v in self.container["templating"]["list"]}
+        service = variables["service"]
+        self.assertIn("container_label_com_docker_compose_service", service["query"]["query"])
+        self.assertIn('host="$host"', service["query"]["query"])
+        self.assertTrue(service["includeAll"])
+        self.assertEqual(service["allValue"], ".*")
+
+    def test_every_container_metric_query_is_filtered_by_service(self):
+        for panel in self.container["panels"]:
+            for target in panel.get("targets", []):
+                expr = target.get("expr", "")
+                if "container_" in expr:
+                    with self.subTest(panel=panel["title"]):
+                        self.assertIn('container_label_com_docker_compose_service=~"$service"', expr)
+
+    def test_container_alert_table_lists_the_new_container_rules(self):
+        exprs = " ".join(t.get("expr", "") for p in self.container["panels"] for t in p.get("targets", [])
+                         if "ALERTS" in t.get("expr", ""))
+        for name in ("ContainerDown", "ContainerHighMemory", "ContainerRestarting", "HostOomKill"):
+            self.assertIn(name, exprs)
+
+    def test_incidents_dashboard_lists_raw_alert_history(self):
+        sqls = [t["rawSql"] for p in self.incidents["panels"] if p["type"] == "table" for t in p["targets"]
+                if "FROM episodes" in t["rawSql"]]
+        self.assertEqual(len(sqls), 1, "one table of raw alerts (episodes)")
+        sql = sqls[0]
+        for column in ("e.alertname", "e.starts_at", "e.ends_at", "e.severity", "incident_episodes"):
+            self.assertIn(column, sql)
+        self.assertIn("${loai}", sql)
+        self.assertIn("'Watchdog'", sql)
+
+
 if __name__ == "__main__":
     unittest.main()
 

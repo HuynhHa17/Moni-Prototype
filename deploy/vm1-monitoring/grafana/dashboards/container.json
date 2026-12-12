@@ -221,7 +221,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "((count(moni:container_expected{host=\"$host\"} unless on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) max by(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60)) or on() (0 * max(moni:container_expected{host=\"$host\"}))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1))",
+          "expr": "((count(moni:container_expected{host=\"$host\",container_label_com_docker_compose_service=~\"$service\"} unless on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) max by(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > time() - 60)) or on() (0 * max(moni:container_expected{host=\"$host\",container_label_com_docker_compose_service=~\"$service\"}))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1))",
           "legendFormat": "{{host}}",
           "instant": true,
           "range": false
@@ -290,7 +290,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60)) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "count(max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > time() - 60)) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -367,7 +367,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(100 * ((sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"} > 0) < 1e18)) and on(name) (max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60)))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "max(100 * ((sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > 0) < 1e18)) and on(name) (max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > time() - 60)))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{host}}",
           "instant": false,
           "range": true
@@ -470,7 +470,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(((moni:container_expected{host=\"$host\"} * 0 + 1) and on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) max by(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60)) or (moni:container_expected{host=\"$host\"} * 0)) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "(((moni:container_expected{host=\"$host\",container_label_com_docker_compose_service=~\"$service\"} * 0 + 1) and on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) max by(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > time() - 60)) or (moni:container_expected{host=\"$host\",container_label_com_docker_compose_service=~\"$service\"} * 0)) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "format": "table",
           "instant": true,
           "range": false
@@ -585,7 +585,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "ALERTS{host=\"$host\",alertname=~\"ContainerDown|ContainerHighMemory\"}",
+          "expr": "ALERTS{host=\"$host\",alertname=~\"ContainerDown|ContainerHighMemory|ContainerRestarting|HostOomKill\",container_label_com_docker_compose_service=~\"$service\"}",
           "format": "table",
           "instant": true,
           "range": false
@@ -647,7 +647,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(name) (rate(container_cpu_usage_seconds_total{job=\"cadvisor\",host=\"$host\",name!=\"\"}[$__rate_interval])) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "sum by(name) (rate(container_cpu_usage_seconds_total{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"}[$__rate_interval])) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{name}}",
           "instant": false,
           "range": true
@@ -695,7 +695,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"}) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{name}}",
           "instant": false,
           "range": true
@@ -763,7 +763,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * ((sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\"} > 0) < 1e18)) and on(name) (max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "100 * ((sum by(name) (container_memory_working_set_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"}) / sum by(name) ((container_spec_memory_limit_bytes{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > 0) < 1e18)) and on(name) (max by(name) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > time() - 60))) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "legendFormat": "{{name}}",
           "instant": false,
           "range": true
@@ -843,7 +843,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by(name, image, container_label_com_docker_compose_service) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"} > time() - 60) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
+          "expr": "max by(name, image, container_label_com_docker_compose_service) (container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\",container_label_com_docker_compose_service=~\"$service\"} > time() - 60) and on() (max(up{job=\"cadvisor\",host=\"$host\"}) == 1)",
           "format": "table",
           "instant": true,
           "range": false
@@ -871,6 +871,34 @@
         "multi": false,
         "includeAll": false,
         "current": {}
+      },
+      {
+        "name": "service",
+        "label": "Service",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"}, container_label_com_docker_compose_service)",
+        "query": {
+          "query": "label_values(container_last_seen{job=\"cadvisor\",host=\"$host\",name!=\"\"}, container_label_com_docker_compose_service)",
+          "refId": "ServiceVariable"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
       }
     ]
   }
