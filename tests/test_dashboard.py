@@ -594,6 +594,14 @@ class LogsDashboardTests(unittest.TestCase):
         for panel in self.dash["panels"]:
             self.assertEqual(panel["datasource"]["uid"], "moni-loki")
 
+    def test_l22_host_list_comes_from_prometheus_not_from_recent_logs(self):
+        """L22, lab 12/12 16:25: Loki only lists hosts that logged inside the time range, so a
+        quiet VM2 vanished from the list. Prometheus knows every host whether it logs or not."""
+        host = {v["name"]: v for v in self.dash["templating"]["list"]}["host"]
+        self.assertEqual(host["datasource"]["uid"], "prometheus")
+        self.assertIn('up{job="node"}', host["query"]["query"])
+        self.assertEqual(host["allValue"], ".+")
+
     def test_datasource_provisioned_with_matching_uid(self):
         ds = (ROOT / "deploy/vm1-monitoring/grafana/provisioning/datasources/loki.yaml").read_text(encoding="utf-8")
         self.assertIn("uid: moni-loki", ds)

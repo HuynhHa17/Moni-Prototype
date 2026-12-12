@@ -72,15 +72,13 @@
         "label": "Host",
         "type": "query",
         "datasource": {
-          "type": "loki",
-          "uid": "moni-loki"
+          "type": "prometheus",
+          "uid": "prometheus"
         },
-        "definition": "label_values(host)",
+        "definition": "label_values(up{job=\"node\"}, host)",
         "query": {
-          "label": "host",
-          "stream": "",
-          "type": 1,
-          "refId": "hostVar"
+          "query": "label_values(up{job=\"node\"}, host)",
+          "refId": "HostVariable"
         },
         "refresh": 2,
         "sort": 1,
