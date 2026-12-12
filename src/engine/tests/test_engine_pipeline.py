@@ -1257,6 +1257,29 @@ class CloudVpnPipelineTests(unittest.TestCase):
         self.assertIn("UNKNOWN: cloud-workload", text)
         self.assertNotIn("gốc: cloud-workload", text)
 
+    def test_l17_blinded_node_does_not_raise_the_tunnel_card_to_critical(self):
+        # L17, lab 12/12 vpn-cut #89: HostDown (critical) of the blinded EC2 raised the
+        # warning VpnTunnelDown card to CRITICAL. An UNKNOWN node cannot set severity.
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(30), node="vpn-tunnel", moni_state="down"))
+        rig.clock.advance(15)
+        rig.send(alert("HostDown", "fp-cld-icmp", at(45), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
+        rig.clock.advance(4)
+        rig.engine.tick()
+        incidents = rig.incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["severity"], "warning")
+        texts = [call[2] for call in rig.tg.calls]
+        self.assertFalse(any("CRITICAL" in t for t in texts), texts)
+
+    def test_l17_unknown_root_alone_keeps_its_own_severity(self):
+        # exporter-down: the root itself is UNKNOWN, its own severity still counts.
+        rig = Rig(self, dag=self._cloud_dag())
+        rig.send(alert("ExporterDown", "fp-exp", at(30), host="workload-vm2",
+                       severity="critical", moni_state="unknown"))
+        self.assertEqual(rig.incidents()[0]["severity"], "critical")
+
     def test_cloud_down_while_vpn_up_opens_cloud_workload_incident(self):
         rig = Rig(self, dag=self._cloud_dag())
         rig.send(alert("HostDown", "fp-cld-icmp", at(30), host="cloud-workload",
