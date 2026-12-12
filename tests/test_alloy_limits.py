@@ -31,5 +31,33 @@ class AlloyLimitTests(unittest.TestCase):
         self.assertRegex(block[:block.index("for:")], r"\)\s*> 70\n")
 
 
+class ChaosLogTests(unittest.TestCase):
+    """L21, lab 12/12 16:10: the log link on #95 (cpu-anomaly) opened an empty page. VM2 logs
+    ~800 lines a day; the scenario wrote to a file Alloy does not read."""
+
+    CONFIG = (ROOT / "deploy/common/alloy/config.alloy").read_text(encoding="utf-8")
+
+    def test_alloy_reads_moni_chaos_from_journald_with_its_own_service_label(self):
+        block = self.CONFIG[self.CONFIG.index('loki.source.journal "chaos"'):]
+        block = block[:block.index("}\n") + 2]
+        self.assertIn('matches    = "SYSLOG_IDENTIFIER=moni-chaos"', block)
+        self.assertIn('service = "moni-chaos"', block)
+        self.assertIn('host = sys.env("MONI_HOST")', block)
+
+    def test_unit_matches_stay_alone(self):
+        # journald ANDs matches on different fields: mixing them would empty the EC2 source.
+        block = self.CONFIG[self.CONFIG.index('loki.source.journal "units"'):]
+        line = next(l for l in block.splitlines() if "matches" in l)
+        self.assertNotIn("SYSLOG_IDENTIFIER", line)
+
+    def test_cpu_load_also_logs_to_journald(self):
+        script = (ROOT / "deploy/vm2-workload/chaos/cpu-load.sh").read_text(encoding="utf-8")
+        self.assertIn("systemd-cat -t moni-chaos", script)
+
+    def test_vm2_alloy_mounts_the_journal(self):
+        compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("/var/log/journal:/var/log/journal:ro", compose)
+
+
 if __name__ == "__main__":
     unittest.main()

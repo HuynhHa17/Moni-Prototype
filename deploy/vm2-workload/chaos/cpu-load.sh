@@ -17,6 +17,8 @@ log() {
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"
   echo "$line"
   echo "$line" >> "$LOG_FILE"
+  # L21: also to journald, where Alloy ships it to Loki (service="moni-chaos").
+  if command -v systemd-cat >/dev/null 2>&1; then echo "cpu-load: $*" | systemd-cat -t moni-chaos; fi
 }
 
 workers="$(nproc)"

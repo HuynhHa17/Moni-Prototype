@@ -3,14 +3,22 @@
 
 Runs as the lab user on VM2 (no sudo). Takes MemAvailable minus a floor of 6 % of MemTotal,
 so the kernel keeps headroom and the OOM killer is not the goal here (that is container-oom).
+
+L20: VM2 has swap. Pages held once and never touched again are swapped out, MemAvailable rises
+back and the alert never holds for its 3 minutes. So every few seconds the hog touches all its
+pages (keeps them hot) and grabs more if MemAvailable has risen above the floor again.
+
 Exits by itself after -d seconds; `pkill -f mem-hog.py` stops it early.
 """
 
 import argparse
 import time
 
-FLOOR = 0.06  # share of MemTotal left available: used RAM ends near 94 %
+FLOOR = 0.06   # share of MemTotal left available: used RAM ends near 94 %
+SLACK = 0.02   # top up only when available is this far above the floor
 CHUNK = 64 * 1024 * 1024
+PAGE = 4096
+TICK = 5       # seconds between touch / top-up rounds
 
 
 def meminfo(path="/proc/meminfo"):
@@ -27,19 +35,51 @@ def target_bytes(total: int, available: int) -> int:
     return max(0, available - int(FLOOR * total))
 
 
+def top_up_bytes(total: int, available: int) -> int:
+    """More bytes to grab when swap has given RAM back; 0 while close to the floor."""
+    if available <= int((FLOOR + SLACK) * total):
+        return 0
+    return target_bytes(total, available)
+
+
+def grab(held: list, nbytes: int) -> None:
+    while nbytes > 0:
+        block = bytearray(min(CHUNK, nbytes))
+        touch(block)
+        held.append(block)
+        nbytes -= len(block)
+
+
+def touch(block: bytearray) -> None:
+    """Write one byte per page: the page is resident and recently used, so not swapped first."""
+    block[::PAGE] = b"\x01" * len(range(0, len(block), PAGE))
+
+
+def mib(n: int) -> int:
+    return n // 2**20
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-d", "--duration", type=int, default=300, help="seconds to hold (default 300)")
     args = parser.parse_args()
     total, available = meminfo()
-    goal = target_bytes(total, available)
-    held = []
-    while sum(len(b) for b in held) < goal:
-        block = bytearray(min(CHUNK, goal - sum(len(b) for b in held)))
-        block[::4096] = b"\x01" * len(range(0, len(block), 4096))  # touch every page: resident
-        held.append(block)
-    print(f"mem-hog: holding {goal // 2**20} MiB of {total // 2**20} MiB for {args.duration}s", flush=True)
-    time.sleep(args.duration)
+    held: list = []
+    grab(held, target_bytes(total, available))
+    print(f"mem-hog: start, holding {mib(sum(map(len, held)))} MiB of {mib(total)} MiB for {args.duration}s", flush=True)
+    end = time.monotonic() + args.duration
+    while time.monotonic() < end:
+        time.sleep(TICK)
+        for block in held:
+            touch(block)
+        total, available = meminfo()
+        more = top_up_bytes(total, available)
+        if more:
+            grab(held, more)
+        used = 100 * (1 - available / total)
+        print(f"mem-hog: holding {mib(sum(map(len, held)))} MiB, host used {used:.0f}%"
+              + (f", topped up {mib(more)} MiB" if more else ""), flush=True)
+    print("mem-hog: done, releasing", flush=True)
 
 
 if __name__ == "__main__":

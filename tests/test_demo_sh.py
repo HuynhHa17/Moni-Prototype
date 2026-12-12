@@ -105,5 +105,36 @@ class MemHogTests(unittest.TestCase):
         self.assertEqual(self.mod.target_bytes(2_000_000_000, 80_000_000), 0)
 
 
+class L20ChaosLogAndSwapTests(unittest.TestCase):
+    """L20, lab 12/12 15:19: mem-high showed nothing. VM2 has 2 GB swap: pages held once and
+    never touched again went to swap, MemAvailable rose back, and the output went to /dev/null."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mem_hog", ROOT / "deploy/vm2-workload/chaos/mem-hog.py")
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_hog_tops_up_when_swap_gives_ram_back(self):
+        total = 2_000_000_000
+        self.assertGreater(self.mod.top_up_bytes(total, available=400_000_000), 0)
+
+    def test_hog_does_not_top_up_near_the_floor(self):
+        total = 2_000_000_000
+        self.assertEqual(self.mod.top_up_bytes(total, available=int(0.06 * total) + 10_000_000), 0)
+
+    def test_hog_keeps_its_pages_hot(self):
+        text = (ROOT / "deploy/vm2-workload/chaos/mem-hog.py").read_text(encoding="utf-8")
+        self.assertIn("def touch(", text)
+
+    def test_vm2_chaos_output_goes_to_journald_and_a_file(self):
+        for scenario in ("mem-high", "container-oom", "net-loss"):
+            line = next(l for l in dry_run(scenario, "start").splitlines() if "[SSH vm2]" in l)
+            with self.subTest(scenario=scenario):
+                self.assertIn("systemd-cat -t moni-chaos", line)
+                self.assertIn("moni-chaos.log", line)
+
+
 if __name__ == "__main__":
     unittest.main()
