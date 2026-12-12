@@ -879,7 +879,11 @@ class Engine:
         def build(inc_id, root, node, eps_root, symptoms, radius, t0):
             inc = store.get_incident(conn, inc_id)
             linked = list(eps_root) + list(symptoms)
-            severity = _max_severity([ep.get("severity") for ep in linked])
+            # L17: a node we cannot see (UNKNOWN, e.g. EC2 behind a cut tunnel) does not
+            # set the card's severity; only when every signal is UNKNOWN do they count.
+            unknown_nodes = set((radius or {}).get("unknown", []))
+            counted = [ep for ep in linked if self.node_of(ep["labels"]) not in unknown_nodes] or linked
+            severity = _max_severity([ep.get("severity") for ep in counted])
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:

@@ -184,7 +184,7 @@ tests:
             exp_annotations:
               summary: "Alertmanager gửi thông báo thất bại tới webhook"
               description: "Có 12 lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh webhook. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
-              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
+              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (endpoint health) hoặc token/mạng ra kênh Telegram."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
@@ -217,7 +217,7 @@ tests:
             exp_annotations:
               summary: "Alertmanager gửi thông báo thất bại tới webhook"
               description: "Có 20 lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh webhook. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
-              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
+              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (endpoint health) hoặc token/mạng ra kênh Telegram."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
@@ -262,7 +262,7 @@ tests:
             exp_annotations:
               summary: "Alertmanager gửi thông báo thất bại tới webhook"
               description: "Có 20 lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh webhook. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
-              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
+              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (endpoint health) hoặc token/mạng ra kênh Telegram."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
@@ -306,7 +306,7 @@ tests:
             exp_annotations:
               summary: "Alertmanager gửi thông báo thất bại tới telegram"
               description: "Có 20 lượt gửi cảnh báo thất bại trong 5 phút gần nhất tới kênh telegram. Người trực hoặc kho lịch sử có thể bỏ lỡ sự cố."
-              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (/health) hoặc token/mạng ra kênh Telegram."
+              action: "Kiểm tra log container alertmanager, sức khỏe container webhook (endpoint health) hoặc token/mạng ra kênh Telegram."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#alertmanagernotificationfailed"
 
@@ -434,7 +434,7 @@ tests:
             exp_annotations:
               summary: "Correlation Engine (webhook) không được Prometheus thu thập"
               description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
-              action: "Trên VM1 chạy docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
+              action: "Trên VM1 chạy sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml ps webhook, rồi lệnh đó với logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra endpoint health của webhook và PostgreSQL."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginedown"
 
@@ -454,7 +454,7 @@ tests:
             exp_annotations:
               summary: "Correlation Engine (webhook) không được Prometheus thu thập"
               description: "up{job=\"webhook\"} = 0 hoặc không còn series liên tục ít nhất 1 phút. Engine có thể đã dừng: cảnh báo không được tương quan, không có thẻ sự cố mới trên Telegram và không ghi lịch sử. Cảnh báo này đi thẳng Telegram qua Alertmanager."
-              action: "Trên VM1 chạy docker compose -f deploy/vm1-monitoring/compose.yaml ps webhook và logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra /health của webhook và PostgreSQL."
+              action: "Trên VM1 chạy sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml ps webhook, rồi lệnh đó với logs --tail=100 webhook; khởi động lại webhook nếu container đã thoát. Kiểm tra endpoint health của webhook và PostgreSQL."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginedown"
 
@@ -480,7 +480,7 @@ tests:
               instance: webhook:8080
             exp_annotations:
               summary: "Correlation Engine còn sống nhưng không xử lý Watchdog quá 5 phút"
-              description: "Tiến trình webhook vẫn trả /metrics nhưng đã 480 giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
+              description: "Tiến trình webhook vẫn trả metrics nhưng đã 480 giây không có Watchdog nào đi qua Engine. Engine có thể bị treo, hoặc Alertmanager không còn gửi Watchdog tới receiver engine."
               action: "Xem logs webhook trên VM1; kiểm tra route Watchdog thứ hai (receiver engine) trong alertmanager.yml và AlertmanagerNotificationFailed. Nếu Engine treo, khởi động lại webhook."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginelagging"

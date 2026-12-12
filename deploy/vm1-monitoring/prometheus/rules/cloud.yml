@@ -35,7 +35,7 @@ groups:
         annotations:
           summary: "Mất hoàn toàn kết nối qua đường hầm Tailscale VPN tới các target từ xa"
           description: "Probe TCP trực tiếp tới đường hầm Tailscale (job=vpn-tunnel) hoặc 100% target mang nhãn path=tailscale không phản hồi liên tục ít nhất 1 phút. Node quan sát qua đường hầm (node-exporter của EC2) được đánh dấu UNKNOWN."
-          action: "Kiểm tra tailscale status và tailscaled trên VM1, VM2 cùng máy EC2; đối chiếu probe HTTPS công khai `/healthz` trên dashboard Cloud."
+          action: "Kiểm tra tailscale status và tailscaled trên VM1, VM2 cùng máy EC2; đối chiếu probe HTTPS công khai healthz trên dashboard Cloud."
           dashboard: "/d/moni-cloud/"
           runbook: "docs/alerts.md#vpntunneldown"
 
