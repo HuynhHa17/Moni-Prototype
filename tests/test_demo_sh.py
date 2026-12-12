@@ -60,7 +60,7 @@ class L19ScenarioTests(unittest.TestCase):
         line = next(l for l in out.splitlines() if "mem-hog.py" in l)
         self.assertIn("[SSH vm2]", line)
         self.assertRegex(line, r"-d \d+")
-        self.assertIn("pkill -f mem-hog.py", dry_run("mem-high", "stop"))
+        self.assertIn("pkill -f '[m]em-hog.py'", dry_run("mem-high", "stop"))
 
     def test_container_oom_runs_inside_postgres_and_can_be_stopped(self):
         out = dry_run("container-oom", "start")
@@ -134,6 +134,32 @@ class L20ChaosLogAndSwapTests(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.assertIn("systemd-cat -t moni-chaos", line)
                 self.assertIn("moni-chaos.log", line)
+
+
+class PkillSelfMatchTests(unittest.TestCase):
+    """L23, lab 12/12 23:17: the benchmark died on `host_high_cpu stop` (ssh exit 255).
+    `pkill -f cpu-load.sh` ran inside `bash -c "pkill -f cpu-load.sh ..."`, whose own command
+    line matches, so pkill killed the shell that ran it and ssh lost its session."""
+
+    def test_every_pkill_f_pattern_cannot_match_its_own_command_line(self):
+        text = (ROOT / "demo.sh").read_text(encoding="utf-8")
+        patterns = re.findall(r"pkill -f (\\?['\"]?)([^ ;'\"\\]+[^;'\"\\]*?)\1(?= |;|$|\\)", text)
+        self.assertTrue(patterns)
+        for _, pattern in patterns:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(pattern.startswith("["), f"pkill -f {pattern} matches its own shell")
+
+    def test_cpu_high_stop_kills_the_load_and_keeps_its_shell(self):
+        stop = next(l for l in dry_run("cpu-high", "stop").splitlines() if "pkill" in l)
+        command = stop.split("] ", 1)[1]
+        victim = subprocess.Popen(["bash", "-c", "exec -a 'bash deploy/vm2-workload/chaos/cpu-load.sh -d 360' sleep 30"])
+        try:
+            out = subprocess.run(["bash", "-c", command + "; echo SURVIVED"], capture_output=True, text=True, timeout=10)
+            self.assertIn("SURVIVED", out.stdout, "the stop command killed its own shell")
+            self.assertEqual(out.returncode, 0)
+            self.assertIsNotNone(victim.wait(timeout=5), "the load process must be stopped")
+        finally:
+            victim.kill()
 
 
 if __name__ == "__main__":
