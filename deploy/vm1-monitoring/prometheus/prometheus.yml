@@ -8,6 +8,8 @@ alerting:
     - static_configs:
         - targets:
             - alertmanager:9093
+            # L28: RQ2 arm B, same alerts, records its notifications in am-sink only
+            - alertmanager-baseline:9093
 
 scrape_configs:
   - job_name: prometheus

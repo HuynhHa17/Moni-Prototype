@@ -1,0 +1,73 @@
+# L26/L28 · Cấu hình ĐỐI CHỨNG cho RQ2 — chạy song song trên VM1, KHÔNG gửi tin cho ai.
+#
+# L28: service `alertmanager-baseline` (compose VM1) nhận cùng cảnh báo với Alertmanager
+# thật; receiver duy nhất là `am-sink`, chỉ ghi từng tin vào file. Không có Telegram.
+#
+# Câu hỏi RQ2: Engine giảm nhiễu được bao nhiêu SO VỚI một Alertmanager được cấu hình
+# đàng hoàng (không phải so với Alertmanager thô). File này là "Alertmanager hoàn chỉnh":
+# cách một kỹ sư sẽ cấu hình chính lab này chỉ bằng tính năng có sẵn (group_by +
+# inhibit_rules), viết công bằng, không cố ý làm yếu.
+#
+# eval_rq2.py cho cùng các cảnh báo đã ghi trong `episodes` chạy qua 3 cấu hình:
+#   A. Alertmanager thô      : group_by ['...'], không inhibit (mỗi cảnh báo một tin)
+#   B. Alertmanager hoàn chỉnh: file này
+#   C. Moni Engine           : thẻ thật trong notification_log
+#
+# Nhãn dùng ở đây là nhãn Prometheus thật sự gửi: host (workload-vm2, cloud-workload,
+# monitoring-vm1), service, alertname, severity, container_label_com_docker_compose_service.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: oncall
+  # Một nhóm cho mỗi máy: mọi cảnh báo cùng host gộp vào một tin, cập nhật mỗi 5 phút.
+  group_by: ['host']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['alertname="Watchdog"']
+      receiver: blackhole
+      repeat_interval: 1m
+
+inhibit_rules:
+  # 1. Máy chết: mọi cảnh báo khác của cùng máy chỉ là hệ quả.
+  - source_matchers: ['alertname="HostDown"']
+    target_matchers: ['alertname!~"HostDown|Watchdog"']
+    equal: ['host']
+
+  # 2. AWS xác nhận EC2 hỏng: mọi cảnh báo khác của EC2 là hệ quả.
+  - source_matchers: ['alertname="CloudVmStatusCheckFailed"']
+    target_matchers: ['host="cloud-workload"', 'alertname!="CloudVmStatusCheckFailed"']
+
+  # 3. Đứt VPN: những gì đo qua Tailscale tới EC2 là mất quan sát, không phải EC2 hỏng.
+  - source_matchers: ['alertname="VpnTunnelDown"']
+    target_matchers: ['host="cloud-workload"', 'alertname=~"HostDown|ExporterDown|TargetMissing|ProbeScrapeFailed"']
+
+  # 4. PostgreSQL ngừng: container của nó vắng mặt là hệ quả.
+  - source_matchers: ['alertname="WorkloadDatabaseDown"']
+    target_matchers: ['alertname="ContainerDown"', 'container_label_com_docker_compose_service="postgres"']
+    equal: ['host']
+
+  # 5. Mất cAdvisor: không kết luận gì về container của máy đó.
+  - source_matchers: ['alertname="ExporterDown"', 'job="cadvisor"']
+    target_matchers: ['alertname=~"ContainerDown|ContainerHighMemory|ContainerRestarting"']
+    equal: ['host']
+
+  # 6. GPU rơi khỏi bus: nhiệt độ, ECC của nó không còn ý nghĩa.
+  - source_matchers: ['alertname="GpuLost"']
+    target_matchers: ['alertname=~"GpuOverheat|GpuEccDoubleBit"']
+    equal: ['host']
+
+  # 7. Mẫu chuẩn trong tài liệu Alertmanager: critical che warning cùng tên, cùng máy.
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: ['alertname', 'host']
+
+receivers:
+  - name: oncall
+    webhook_configs:
+      - url: http://am-sink:8080/oncall   # chỉ ghi lại, không gửi tin cho ai
+        send_resolved: true
+  - name: blackhole
