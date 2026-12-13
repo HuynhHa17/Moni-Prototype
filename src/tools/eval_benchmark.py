@@ -694,6 +694,7 @@ ALERT_MAP = {
     "disk_almost_full": "FilesystemAlmostFull",
     "host_high_cpu": "HostHighCpu",
     "cpu_usage_anomaly": "CpuUsageAnomaly",
+    "caddy_down": "ServiceHttpDown",
     "gpu_lost": "GpuLost",
     "gpu_overheat": "GpuOverheat",
     "gpu_ecc": "GpuEccDoubleBit",
