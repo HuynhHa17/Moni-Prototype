@@ -118,5 +118,64 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("| vpn_tunnel_cut | 1 |", table)
 
 
+class RealArmBTests(unittest.TestCase):
+    """L28: arm B measured from what the shadow Alertmanager really sent (am_sink)."""
+
+    def note(self, at, status, *alerts):
+        return {"received_at": at, "body": {"status": status, "alerts": [
+            {"status": s, "labels": dict(l, alertname=n)} for n, s, l in alerts]}}
+
+    def test_counts_firing_notifications_in_the_window_and_what_they_told(self):
+        lines = [
+            self.note(5.0, "firing", ("VpnTunnelDown", "firing", {"moni_state": "down"})),
+            self.note(40.0, "firing", ("HostDown", "firing", {"host": "cloud-workload", "moni_state": "down"}),
+                      ("VpnTunnelDown", "firing", {"moni_state": "down"})),
+            self.note(400.0, "resolved", ("VpnTunnelDown", "resolved", {"moni_state": "down"})),
+            self.note(5000.0, "firing", ("HostHighCpu", "firing", {})),          # another trial
+        ]
+        res = rq2.arm_from_sink(lines, 0.0, 1000.0)
+        self.assertEqual((res.messages, res.resolved_messages), (2, 1))
+        self.assertEqual(res.first_message, ["VpnTunnelDown"])
+        self.assertEqual(res.false_down(expected_down={"VpnTunnelDown"}), 1)
+
+    def test_rows_carry_the_real_b_only_when_the_sink_was_recorded(self):
+        win = [{"id": 1, "run_id": "r", "scenario": "vpn_tunnel_cut", "trial": 1,
+                "started_at": 0.0, "ended_at": 300.0}]
+        base = {"windows": win, "episodes": [], "cards": []}
+        self.assertEqual(rq2.evaluate(base, BASELINE)[0]["Breal_msgs"], "")
+        data = dict(base, sink=[self.note(10.0, "firing", ("VpnTunnelDown", "firing", {}))])
+        self.assertEqual(rq2.evaluate(data, BASELINE)[0]["Breal_msgs"], 1)
+        self.assertIn("B thật", rq2.render(rq2.evaluate(data, BASELINE)))
+
+
+class ShadowAlertmanagerWiringTests(unittest.TestCase):
+    """L28: the shadow Alertmanager gets every alert but can never page anyone."""
+
+    def setUp(self):
+        import yaml
+        self.compose = yaml.safe_load((ROOT / "deploy/vm1-monitoring/compose.yaml").read_text(encoding="utf-8"))
+        self.prom = yaml.safe_load((ROOT / "deploy/vm1-monitoring/prometheus/prometheus.yml").read_text(encoding="utf-8"))
+        self.base = yaml.safe_load((ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml")
+                                   .read_text(encoding="utf-8"))
+
+    def test_prometheus_sends_to_both_alertmanagers(self):
+        targets = [t for am in self.prom["alerting"]["alertmanagers"] for sc in am["static_configs"] for t in sc["targets"]]
+        self.assertEqual(sorted(targets), ["alertmanager-baseline:9093", "alertmanager:9093"])
+
+    def test_shadow_services_exist_publish_no_port_and_are_limited(self):
+        for name in ("alertmanager-baseline", "am-sink"):
+            svc = self.compose["services"][name]
+            self.assertNotIn("ports", svc, name)
+            self.assertIn("mem_limit", svc, name)
+        self.assertIn("alertmanager-baseline.yml", " ".join(self.compose["services"]["alertmanager-baseline"]["command"]))
+
+    def test_shadow_only_writes_to_the_sink(self):
+        text = (ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml").read_text(encoding="utf-8")
+        self.assertNotIn("telegram_configs", text)
+        hooks = [w["url"] for r in self.base["receivers"] for w in r.get("webhook_configs", [])]
+        self.assertEqual(hooks, ["http://am-sink:8080/oncall"])
+        self.assertTrue(all(w.get("send_resolved") for r in self.base["receivers"] for w in r.get("webhook_configs", [])))
+
+
 if __name__ == "__main__":
     unittest.main()

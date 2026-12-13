@@ -1,0 +1,56 @@
+"""L28: am_sink records every notification the shadow Alertmanager (RQ2 arm B) sends,
+so arm B is measured on the lab, not only simulated."""
+
+import json
+import pathlib
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import am_sink  # noqa: E402
+
+
+class SinkTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = pathlib.Path(self.dir.name) / "am.jsonl"
+        self.server = am_sink.make_server(("127.0.0.1", 0), self.path)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.dir.cleanup()
+
+    def post(self, body: bytes):
+        req = urllib.request.Request(self.url + "/oncall", data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        return urllib.request.urlopen(req, timeout=5).status
+
+    def test_each_notification_is_one_line_with_the_time_it_arrived(self):
+        payload = {"status": "firing", "alerts": [{"status": "firing", "labels": {"alertname": "HostDown"}}]}
+        self.assertEqual(self.post(json.dumps(payload).encode()), 200)
+        self.assertEqual(self.post(json.dumps(dict(payload, status="resolved")).encode()), 200)
+        lines = [json.loads(x) for x in self.path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([x["body"]["status"] for x in lines], ["firing", "resolved"])
+        self.assertTrue(all(isinstance(x["received_at"], float) for x in lines))
+
+    def test_health_for_the_image_healthcheck(self):
+        self.assertEqual(urllib.request.urlopen(self.url + "/health", timeout=5).status, 200)
+
+    def test_bad_or_huge_bodies_are_refused_and_not_written(self):
+        with self.assertRaises(urllib.error.HTTPError) as bad:
+            self.post(b"not json")
+        self.assertEqual(bad.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as big:
+            self.post(b"[" + b"1," * (am_sink.MAX_BODY // 2) + b"1]")
+        self.assertEqual(big.exception.code, 413)
+        self.assertFalse(self.path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
