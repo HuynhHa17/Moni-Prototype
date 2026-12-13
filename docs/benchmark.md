@@ -66,4 +66,15 @@ python3 src/tools/eval_benchmark.py --mode live --env-file .env \
   --csv-out evidence/bench/db_outage.csv --md-out evidence/bench/db_outage.md
 ```
 
+Chạy dài (qua đêm) trên VM1: chạy bằng root trong `tmux` (root cần `Host vm2`/`Host ec2` trong `/root/.ssh/config`) và ghi toàn bộ output ra file, để còn traceback dù màn hình mất (L25):
+
+```bash
+tmux new -s bench
+sudo python3 src/tools/eval_benchmark.py --mode live --n 5 --scenarios <danh sách> \
+  --vm2-ssh vm2 --ec2-ssh ec2 --prom-url http://<VM1>:9090 --env-file .env \
+  --csv-out ~/bench.csv --md-out ~/bench.md 2>&1 | tee -a ~/bench.log
+```
+
+Mỗi lần thử in hai dòng `[TRIAL]` (bắt đầu, xong) và CSV được ghi lại ngay sau mỗi lần thử; một lần thử lỗi bất ngờ được ghi thành dòng `ERROR` rồi chạy tiếp (L25).
+
 Trong lúc benchmark, thẻ Telegram vẫn được gửi bình thường. Muốn đỡ ồn thì tắt thông báo của nhóm trên điện thoại.
