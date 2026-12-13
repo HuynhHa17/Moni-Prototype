@@ -351,3 +351,14 @@ class LiveRunSurvivesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlertMapCoversScenariosTests(unittest.TestCase):
+    """L27: caddy_down had no target alert, so every live trial died with KeyError."""
+
+    def test_every_live_scenario_has_a_target_alert(self):
+        live = set(eval_bench.SCENARIOS) - {"vm2_host_outage"}  # powered off by hand, not run live
+        self.assertEqual(live - set(eval_bench.ALERT_MAP), set())
+
+    def test_caddy_down_waits_for_service_http_down(self):
+        self.assertEqual(eval_bench.ALERT_MAP["caddy_down"], "ServiceHttpDown")
