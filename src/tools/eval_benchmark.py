@@ -21,6 +21,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 import importlib.util
 import json
+import re
 import math
 import os
 from pathlib import Path
@@ -539,10 +540,31 @@ def _epoch(value) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    text = str(value).replace("Z", "+00:00")
-    if " " in text and "T" not in text:
-        text = text.replace(" ", "T", 1)
-    return datetime.fromisoformat(text).timestamp()
+    return datetime.fromisoformat(_iso_for_py310(str(value))).timestamp()
+
+
+_ISO_PARTS = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$")
+
+
+def _iso_for_py310(text: str) -> str:
+    """Python < 3.11 fromisoformat reads only 3 or 6 fraction digits and +HH:MM offsets;
+    Postgres trims zeros ('.74') and may print '+00'. Rewrite to the strict form."""
+    m = _ISO_PARTS.match(text.strip())
+    if not m:
+        return text
+    day, clock, frac, tz = m.groups()
+    out = f"{day}T{clock}"
+    if frac:
+        out += "." + (frac + "000000")[:6]
+    if tz:
+        if tz == "Z":
+            tz = "+00:00"
+        elif len(tz) == 3:
+            tz += ":00"
+        elif ":" not in tz:
+            tz = tz[:3] + ":" + tz[3:]
+        out += tz
+    return out
 
 
 # Postgres on VM1 asks for a password even on the local socket (--auth-local=scram-sha-256).
