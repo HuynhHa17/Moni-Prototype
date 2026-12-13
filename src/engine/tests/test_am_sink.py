@@ -1,6 +1,7 @@
 """L28: am_sink records every notification the shadow Alertmanager (RQ2 arm B) sends,
 so arm B is measured on the lab, not only simulated."""
 
+import http.client
 import json
 import pathlib
 import sys
@@ -46,9 +47,16 @@ class SinkTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as bad:
             self.post(b"not json")
         self.assertEqual(bad.exception.code, 400)
-        with self.assertRaises(urllib.error.HTTPError) as big:
-            self.post(b"[" + b"1," * (am_sink.MAX_BODY // 2) + b"1]")
-        self.assertEqual(big.exception.code, 413)
+        # The sink answers 413 from Content-Length alone, without reading the body; a
+        # client still streaming a real oversize body may then hit a broken pipe, so
+        # announce the size and send nothing.
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=5)
+        conn.putrequest("POST", "/oncall")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(am_sink.MAX_BODY + 1))
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 413)
+        conn.close()
         self.assertFalse(self.path.exists())
 
 
