@@ -407,3 +407,23 @@ class EveryLiveScenarioRunsTests(unittest.TestCase):
             self.assertIn("caddy_down", str(ctx.exception.code))
         finally:
             eval_bench.ALERT_MAP["caddy_down"] = saved
+
+
+class EpochParsesPostgresTimestampsTests(unittest.TestCase):
+    """L27: Postgres trims trailing zeros ('.74'); Python 3.10 on VM1 only reads 3 or 6
+    fraction digits, so ~1 trial in 10 died with ValueError in the middle of the run."""
+
+    def test_every_fraction_length_is_normalised_for_python_3_10(self):
+        for text, want in [
+            ("2026-12-13T08:18:44.74+00:00", "2026-12-13T08:18:44.740000+00:00"),
+            ("2026-12-13T08:18:44.7+00:00", "2026-12-13T08:18:44.700000+00:00"),
+            ("2026-12-13T08:18:44.12345+00:00", "2026-12-13T08:18:44.123450+00:00"),
+            ("2026-12-13 08:18:44.1234567+00", "2026-12-13T08:18:44.123456+00:00"),
+            ("2026-12-13T08:18:44Z", "2026-12-13T08:18:44+00:00"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(eval_bench._iso_for_py310(text), want)
+
+    def test_value_matches_the_true_instant(self):
+        self.assertAlmostEqual(eval_bench._epoch("2026-12-13T08:18:44.74+00:00"),
+                               eval_bench._epoch("2026-12-13T08:18:44.740+00:00"))
