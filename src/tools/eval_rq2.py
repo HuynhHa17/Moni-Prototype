@@ -36,6 +36,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eval_benchmark import _iso_for_py310  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_FILE = ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml"
 WINDOW_BEFORE_S = 30.0     # same bounds as the view test_window_ranges
@@ -210,7 +213,8 @@ def _epoch(value) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    # Postgres trims fraction zeros ('.74'); VM1 runs Python 3.10, which cannot read that.
+    return datetime.fromisoformat(_iso_for_py310(str(value))).timestamp()
 
 
 def load_live(run_ids: list, env_file: Path) -> dict:

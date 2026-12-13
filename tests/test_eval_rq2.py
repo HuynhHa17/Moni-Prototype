@@ -86,6 +86,9 @@ class ArmTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
+    def test_postgres_time_with_two_fraction_digits(self):
+        self.assertAlmostEqual(rq2._epoch("2026-12-13T08:18:44.74+00:00"), rq2._epoch("2026-12-13T08:18:44.740+00:00"))
+
     def test_a_window_stops_where_the_next_trial_starts(self):
         wins = [{"id": 1, "started_at": 0.0, "ended_at": 600.0}, {"id": 2, "started_at": 900.0, "ended_at": 1500.0}]
         spans = rq2.window_spans(wins)
