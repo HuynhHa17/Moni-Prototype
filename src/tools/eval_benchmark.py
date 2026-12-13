@@ -1072,6 +1072,12 @@ def main() -> int:
             raise SystemExit(f"Unknown scenario(s): {unknown}")
         selected = [SCENARIOS[name] for name in names]
 
+    if args.mode == "live":
+        # Fail before touching the lab, not hours later in the middle of the run.
+        cannot = [s.name for s in selected if s.name != "vm2_host_outage" and s.name not in ALERT_MAP]
+        if cannot:
+            raise SystemExit(f"Kịch bản chưa có cảnh báo đích trong ALERT_MAP, không chạy live được: {cannot}")
+
     if args.mode == "replay":
         records = run_replay_benchmark(selected, args.n)
     else:
