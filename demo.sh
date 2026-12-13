@@ -303,7 +303,20 @@ case "$CMD" in
       run_ec2 "nohup bash -c 'exec -a moni_vpn_cut_guard bash -c \"trap \\\"sudo tailscale up >/dev/null 2>&1 || true\\\" EXIT INT TERM; sudo tailscale down; sleep ${hold_s}; sudo tailscale up\"' >/dev/null 2>&1 </dev/null &"
       print_eta "VpnTunnelDown (1 thẻ duy nhất — gốc: vpn-tunnel; node-exporter EC2 UNKNOWN, /healthz public vẫn UP; tự nối lại sau ${hold_s}s tránh khoá SSH) dự kiến bật sau 60–75 giây."
     else
-      run_ec2 "pkill -f '[m]oni_vpn_cut_guard' 2>/dev/null || true; sudo tailscale up"
+      # L29: SSH to EC2 rides the Tailscale tunnel this scenario cut. Until the guard re-ups it
+      # (VPN_CUT_SECONDS), ssh fails with 255; keep trying past the guard instead of failing.
+      tries="${VPN_STOP_TRIES:-15}"; pause="${VPN_STOP_RETRY_SLEEP:-20}"
+      for ((i = 1; i <= tries; i++)); do
+        if run_ec2 "pkill -f '[m]oni_vpn_cut_guard' 2>/dev/null || true; sudo tailscale up"; then
+          break
+        fi
+        if (( i == tries )); then
+          echo "[ERROR] vpn-cut stop: vẫn không SSH được tới EC2 sau ${tries} lần thử; kiểm tailscale trên EC2 bằng tay" >&2
+          exit 1
+        fi
+        echo "[WAIT] EC2 chưa SSH được (đường Tailscale đang cắt), thử lại sau ${pause}s (${i}/${tries})" >&2
+        sleep "$pause"
+      done
     fi
     ;;
 
