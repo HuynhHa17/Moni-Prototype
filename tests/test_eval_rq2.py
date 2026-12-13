@@ -3,11 +3,13 @@ Alertmanager (group_by + inhibit_rules) and the Engine."""
 
 from pathlib import Path
 import importlib.util
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("eval_rq2", ROOT / "src/tools/eval_rq2.py")
 rq2 = importlib.util.module_from_spec(spec)
+sys.modules["eval_rq2"] = rq2  # dataclasses look their module up
 spec.loader.exec_module(rq2)
 
 BASELINE = rq2.load_config(ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml")
@@ -89,6 +91,28 @@ class WindowTests(unittest.TestCase):
         spans = rq2.window_spans(wins)
         self.assertEqual(spans[1], (-30.0, 870.0))     # not 600 + 900: the next trial begins at 900
         self.assertEqual(spans[2], (870.0, 2400.0))
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_vpn_trial_from_exported_json_gives_one_row_per_trial(self):
+        data = {
+            "windows": [{"id": 7, "run_id": "bench-x", "scenario": "vpn_tunnel_cut", "trial": 1,
+                         "started_at": "2026-12-13T05:00:00+00:00", "ended_at": "2026-12-13T05:05:00+00:00"}],
+            "episodes": [
+                {"alertname": "VpnTunnelDown", "labels": {"node": "vpn-tunnel", "moni_state": "down"},
+                 "start": "2026-12-13T05:01:00+00:00", "end": "2026-12-13T05:04:00+00:00"},
+                {"alertname": "HostDown", "labels": {"host": "cloud-workload", "moni_state": "down"},
+                 "start": "2026-12-13T05:01:20+00:00", "end": "2026-12-13T05:04:00+00:00"}],
+            "cards": [{"action": "send", "sent_at": "2026-12-13T05:01:40+00:00", "root": "vpn-tunnel"},
+                      {"action": "edit", "sent_at": "2026-12-13T05:04:30+00:00", "root": "vpn-tunnel"}]}
+        rows = rq2.evaluate(data, BASELINE)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["A_msgs"], r["A_false_down"]), (2, 1))
+        self.assertEqual(r["B_false_down"], 0)
+        self.assertEqual((r["C_cards"], r["C_edits"], r["C_root_correct"]), (1, 1, 1))
+        table = rq2.render(rows)
+        self.assertIn("| vpn_tunnel_cut | 1 |", table)
 
 
 if __name__ == "__main__":
