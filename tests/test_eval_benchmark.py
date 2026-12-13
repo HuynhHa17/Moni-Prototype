@@ -8,6 +8,7 @@ import contextlib
 import io
 import subprocess
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -362,3 +363,47 @@ class AlertMapCoversScenariosTests(unittest.TestCase):
 
     def test_caddy_down_waits_for_service_http_down(self):
         self.assertEqual(eval_bench.ALERT_MAP["caddy_down"], "ServiceHttpDown")
+
+
+class EveryLiveScenarioRunsTests(unittest.TestCase):
+    """L27: run each live scenario end to end on fakes, and check demo.sh accepts it,
+    so a scenario-specific crash shows up here and not in the middle of a lab run."""
+
+    LIVE = [n for n in eval_bench.SCENARIOS if n != "vm2_host_outage"]
+
+    def test_each_scenario_completes_a_fake_trial(self):
+        for name in self.LIVE:
+            spec = eval_bench.SCENARIOS[name]
+            with self.subTest(scenario=name):
+                inc = [db_incident(T0 + 60, root=r, impacted=spec.expected_impacted) for r in spec.expected_roots]
+                db = FakeDb(incidents=inc, received=T0 + 55, sent=T0 + 62, counts={"sent": 1, "edited": 1, "raw": 2})
+                deps = FakeDeps(db)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rec = eval_bench.run_live_trial(spec, 1, Args(), deps, run_id="sweep")
+                self.assertEqual(deps.demo_calls[:1], ["start"])
+                self.assertIn("stop", deps.demo_calls)
+                self.assertNotEqual(rec.detect_latency_s, eval_bench.ERROR)
+                self.assertEqual(rec.detected, 1)
+
+    def test_demo_sh_dry_run_accepts_each_scenario(self):
+        for name in self.LIVE:
+            for action in ("start", "stop"):
+                with self.subTest(scenario=name, action=action):
+                    out = subprocess.run(
+                        ["bash", str(ROOT / "demo.sh"), "--vm2-ssh", "vm2", "--ec2-ssh", "ec2",
+                         "--prom-url", "http://192.0.2.1:9090", "--dry-run", name, action],
+                        cwd=ROOT, env={**__import__("os").environ, "MONI_SKIP_TEST_WINDOW": "1"},
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual(out.returncode, 0, out.stderr[-300:])
+
+    def test_live_mode_refuses_to_start_when_a_scenario_cannot_run(self):
+        saved = eval_bench.ALERT_MAP.pop("caddy_down")
+        try:
+            with mock.patch.object(sys, "argv", ["eval_benchmark.py", "--mode", "live", "--scenarios", "db_outage,caddy_down"]), \
+                 mock.patch.object(eval_bench, "run_live_benchmark") as run:
+                with self.assertRaises(SystemExit) as ctx:
+                    eval_bench.main()
+            run.assert_not_called()
+            self.assertIn("caddy_down", str(ctx.exception.code))
+        finally:
+            eval_bench.ALERT_MAP["caddy_down"] = saved
