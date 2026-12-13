@@ -164,3 +164,46 @@ class PkillSelfMatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VpnStopRetriesTests(unittest.TestCase):
+    """L29: SSH to EC2 goes over the Tailscale tunnel that vpn-cut just cut, so the first
+    `vpn-cut stop` (benchmark: ~90 s after start, guard re-ups at 180 s) got exit 255."""
+
+    def run_stop(self, fail_times: int, tries: str = "4"):
+        import tempfile, os
+        bash = shutil.which("bash")
+        if bash is None:
+            raise unittest.SkipTest("needs bash")
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = Path(tmp) / "calls"
+            fake = Path(tmp) / "ssh"
+            fake.write_text(
+                "#!/bin/bash\n"
+                f'n=$(cat "{calls}" 2>/dev/null | wc -l); echo x >> "{calls}"\n'
+                f'[ "$n" -lt {fail_times} ] && exit 255\nexit 0\n', encoding="utf-8")
+            fake.chmod(0o755)
+            env = {"PATH": f"{tmp}:/usr/bin:/bin", "MONI_SKIP_TEST_WINDOW": "1",
+                   "VPN_STOP_RETRY_SLEEP": "0", "VPN_STOP_TRIES": tries}
+            proc = subprocess.run([bash, DEMO.as_posix(), "--vm2-ssh", "vm2", "--ec2-ssh", "ec2",
+                                   "vpn-cut", "stop"], cwd=ROOT, env=env, capture_output=True, text=True,
+                                  encoding="utf-8", timeout=60)
+            return proc, len(calls.read_text().splitlines()) if calls.exists() else 0
+
+    def test_stop_waits_until_ssh_to_ec2_works_again(self):
+        proc, n = self.run_stop(fail_times=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+        self.assertEqual(n, 3)
+
+    def test_stop_still_fails_loudly_when_ec2_never_comes_back(self):
+        proc, n = self.run_stop(fail_times=99, tries="3")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(n, 3)
+        self.assertIn("EC2", proc.stderr)
+
+    def test_default_retry_window_outlasts_the_guard(self):
+        text = DEMO.read_text(encoding="utf-8")
+        tries = int(re.search(r'VPN_STOP_TRIES:-(\d+)', text).group(1))
+        pause = int(re.search(r'VPN_STOP_RETRY_SLEEP:-(\d+)', text).group(1))
+        hold = int(re.search(r'VPN_CUT_SECONDS:-(\d+)', text).group(1))
+        self.assertGreater(tries * pause, hold + 60)
