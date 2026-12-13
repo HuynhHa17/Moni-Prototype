@@ -1,0 +1,95 @@
+"""L26 · RQ2: the same recorded alerts through raw Alertmanager, a well configured
+Alertmanager (group_by + inhibit_rules) and the Engine."""
+
+from pathlib import Path
+import importlib.util
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("eval_rq2", ROOT / "src/tools/eval_rq2.py")
+rq2 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rq2)
+
+BASELINE = rq2.load_config(ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml")
+
+
+def alert(name, start, end, **labels):
+    labels.setdefault("alertname", name)
+    return rq2.Alert(name=name, labels=labels, start=float(start), end=float(end))
+
+
+class MatcherTests(unittest.TestCase):
+    def test_four_operators_and_missing_label_is_empty(self):
+        labels = {"alertname": "HostDown", "host": "workload-vm2"}
+        self.assertTrue(rq2.matches(['alertname="HostDown"'], labels))
+        self.assertTrue(rq2.matches(['alertname!="ContainerDown"'], labels))
+        self.assertTrue(rq2.matches(['alertname=~"Host.*"'], labels))
+        self.assertFalse(rq2.matches(['alertname!~"HostDown|Watchdog"'], labels))
+        self.assertTrue(rq2.matches(['service=""'], labels))
+        self.assertFalse(rq2.matches(['alertname=~"Host"'], labels), "regex is anchored like Alertmanager")
+
+
+class InhibitTests(unittest.TestCase):
+    def test_host_down_inhibits_the_same_host_only(self):
+        hd = alert("HostDown", 0, 600, host="workload-vm2", severity="critical")
+        same = alert("ContainerDown", 10, 600, host="workload-vm2")
+        other = alert("ContainerDown", 10, 600, host="cloud-workload")
+        alerts = [hd, same, other]
+        self.assertTrue(rq2.inhibited(same, 20, alerts, BASELINE.inhibit))
+        self.assertFalse(rq2.inhibited(other, 20, alerts, BASELINE.inhibit))
+        self.assertFalse(rq2.inhibited(hd, 20, alerts, BASELINE.inhibit))
+
+    def test_source_must_be_firing_at_that_moment(self):
+        hd = alert("HostDown", 0, 30, host="workload-vm2")
+        ctr = alert("ContainerDown", 10, 600, host="workload-vm2")
+        self.assertTrue(rq2.inhibited(ctr, 20, [hd, ctr], BASELINE.inhibit))
+        self.assertFalse(rq2.inhibited(ctr, 60, [hd, ctr], BASELINE.inhibit))
+
+
+class ArmTests(unittest.TestCase):
+    def vpn_cut(self):
+        return [alert("VpnTunnelDown", 0, 300, node="vpn-tunnel", moni_state="down", severity="warning"),
+                alert("HostDown", 20, 300, host="cloud-workload", moni_state="down", severity="critical"),
+                alert("ExporterDown", 25, 300, host="cloud-workload", job="node", moni_state="unknown")]
+
+    def test_raw_sends_one_message_per_alert(self):
+        res = rq2.simulate_raw(self.vpn_cut())
+        self.assertEqual(res.messages, 3)
+        self.assertEqual(res.false_down(expected_down={"VpnTunnelDown"}), 1)  # HostDown of a live EC2
+
+    def test_baseline_inhibits_what_goes_through_the_cut_tunnel(self):
+        res = rq2.simulate_alertmanager(self.vpn_cut(), BASELINE)
+        self.assertEqual(res.false_down(expected_down={"VpnTunnelDown"}), 0)
+        self.assertIn("VpnTunnelDown", res.first_message)
+
+    def test_alerts_inside_group_wait_share_one_message(self):
+        a = [alert("WorkloadDatabaseDown", 0, 600, host="workload-vm2", moni_state="down"),
+             alert("ContainerDown", 10, 600, host="workload-vm2", container_label_com_docker_compose_service="postgres",
+                   moni_state="down")]
+        res = rq2.simulate_alertmanager(a, BASELINE)
+        self.assertEqual(res.messages, 1)
+        self.assertEqual(res.first_message, ["WorkloadDatabaseDown"])  # ContainerDown inhibited (rule 4)
+
+    def test_a_late_alert_waits_for_the_next_group_interval(self):
+        a = [alert("HostHighCpu", 0, 900, host="workload-vm2"),
+             alert("HostHighMemory", 120, 900, host="workload-vm2")]
+        res = rq2.simulate_alertmanager(a, BASELINE)
+        self.assertEqual(res.messages, 2)            # first flush at 30 s, update at 30 s + 5 min
+        self.assertEqual(res.resolved_messages, 1)
+
+    def test_different_hosts_are_different_groups(self):
+        a = [alert("WorkloadDatabaseDown", 0, 300, host="workload-vm2"),
+             alert("ServiceHttpDown", 5, 300, host="cloud-workload", service="cloud-ingress")]
+        self.assertEqual(rq2.simulate_alertmanager(a, BASELINE).messages, 2)
+
+
+class WindowTests(unittest.TestCase):
+    def test_a_window_stops_where_the_next_trial_starts(self):
+        wins = [{"id": 1, "started_at": 0.0, "ended_at": 600.0}, {"id": 2, "started_at": 900.0, "ended_at": 1500.0}]
+        spans = rq2.window_spans(wins)
+        self.assertEqual(spans[1], (-30.0, 870.0))     # not 600 + 900: the next trial begins at 900
+        self.assertEqual(spans[2], (870.0, 2400.0))
+
+
+if __name__ == "__main__":
+    unittest.main()
