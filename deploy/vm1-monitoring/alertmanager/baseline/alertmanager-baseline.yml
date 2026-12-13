@@ -1,4 +1,7 @@
-# L26 · Cấu hình ĐỐI CHỨNG cho RQ2 — KHÔNG triển khai lên lab.
+# L26/L28 · Cấu hình ĐỐI CHỨNG cho RQ2 — chạy song song trên VM1, KHÔNG gửi tin cho ai.
+#
+# L28: service `alertmanager-baseline` (compose VM1) nhận cùng cảnh báo với Alertmanager
+# thật; receiver duy nhất là `am-sink`, chỉ ghi từng tin vào file. Không có Telegram.
 #
 # Câu hỏi RQ2: Engine giảm nhiễu được bao nhiêu SO VỚI một Alertmanager được cấu hình
 # đàng hoàng (không phải so với Alertmanager thô). File này là "Alertmanager hoàn chỉnh":
@@ -65,5 +68,6 @@ inhibit_rules:
 receivers:
   - name: oncall
     webhook_configs:
-      - url: http://127.0.0.1:9/oncall   # không gửi đi đâu: chỉ để mô phỏng offline
+      - url: http://am-sink:8080/oncall   # chỉ ghi lại, không gửi tin cho ai
+        send_resolved: true
   - name: blackhole

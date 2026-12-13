@@ -193,6 +193,31 @@ def simulate_alertmanager(alerts: list, cfg: Config, step: float = 1.0) -> ArmRe
     return res
 
 
+def arm_from_sink(lines: list, lo: float, hi: float) -> ArmResult:
+    """B measured (L28): the notifications the shadow Alertmanager really sent in [lo, hi]."""
+    res = ArmResult()
+    told_keys = set()
+    for line in sorted(lines, key=lambda x: x["received_at"]):
+        at = float(line["received_at"])
+        if not lo <= at <= hi:
+            continue
+        body = line.get("body") or {}
+        firing = [a for a in body.get("alerts", []) if a.get("status") == "firing"]
+        if body.get("status") == "firing" and firing:
+            res.messages += 1
+            if not res.first_message:
+                res.first_message = sorted(a["labels"].get("alertname", "") for a in firing)
+            for a in firing:
+                labels = dict(a.get("labels", {}))
+                key = tuple(sorted(labels.items()))
+                if key not in told_keys:
+                    told_keys.add(key)
+                    res.notified.append(Alert(labels.get("alertname", ""), labels, at, at))
+        elif body.get("status") == "resolved":
+            res.resolved_messages += 1
+    return res
+
+
 # -- trials -------------------------------------------------------------------------------
 
 def window_spans(windows: list) -> dict:
@@ -219,7 +244,7 @@ def _epoch(value) -> float | None:
 
 def load_live(run_ids: list, env_file: Path) -> dict:
     sys.path.insert(0, str(ROOT / "src/tools"))
-    from eval_benchmark import LiveDb  # noqa: E402  (same psql path as the benchmark)
+    from eval_benchmark import LiveDb  # noqa: E402  (same Postgres access as the benchmark)
     db = LiveDb(env_file)
     ids = ",".join("'" + r.replace("'", "''") + "'" for r in run_ids)
     windows = db._json(
@@ -240,7 +265,21 @@ def load_live(run_ids: list, env_file: Path) -> dict:
         " 'root', i.root_cause) ORDER BY n.sent_at), '[]'::json)"
         " FROM notification_log n LEFT JOIN incidents i ON i.id = n.incident_id"
         f" WHERE n.ok AND n.sent_at BETWEEN {span}") or []
-    return {"windows": windows, "episodes": episodes, "cards": cards}
+    return {"windows": windows, "episodes": episodes, "cards": cards, "sink": load_sink(env_file)}
+
+
+def load_sink(env_file: Path, run=None) -> list | None:
+    """Lines am-sink wrote (L28); None when the shadow Alertmanager is not deployed."""
+    import subprocess
+    cmd = ["sudo", "docker", "compose", "--env-file", str(env_file), "-f", "deploy/vm1-monitoring/compose.yaml",
+           "exec", "-T", "am-sink", "sh", "-c", "cat /data/am-baseline.jsonl 2>/dev/null || true"]
+    run = run or (lambda c: subprocess.run(c, cwd=ROOT, capture_output=True, text=True, timeout=60, check=True).stdout)
+    try:
+        out = run(cmd)
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"[WARN] không đọc được am-sink ({type(exc).__name__}): bảng chỉ có B mô phỏng\n")
+        return None
+    return [json.loads(x) for x in out.splitlines() if x.strip()]
 
 
 def evaluate(data: dict, cfg: Config) -> list:
@@ -270,6 +309,14 @@ def evaluate(data: dict, cfg: Config) -> list:
             "A_false_down": a.false_down(true_down), "B_false_down": b.false_down(true_down),
             "B_first_message": " ".join(b.first_message),
         })
+        sink = data.get("sink")
+        if sink is None:
+            rows[-1].update({"Breal_msgs": "", "Breal_first_has_root": "", "Breal_false_down": ""})
+        else:
+            br = arm_from_sink(sink, lo, hi)
+            rows[-1].update({"Breal_msgs": br.messages,
+                             "Breal_first_has_root": int(bool(set(br.first_message) & root_alerts)),
+                             "Breal_false_down": br.false_down(true_down)})
     return rows
 
 
@@ -291,6 +338,19 @@ def render(rows: list) -> str:
             f"| {pct([r['A_first_has_root'] for r in g])} / {pct([r['B_first_has_root'] for r in g])} / "
             f"{pct([r['C_root_correct'] for r in g])} "
             f"| {sum(r['A_false_down'] for r in g)} / {sum(r['B_false_down'] for r in g)} |")
+    real = [r for r in rows if r.get("Breal_msgs") != ""]
+    if real:
+        lines += ["", "B thật (L28, Alertmanager đối chứng chạy song song) so với B mô phỏng:", "",
+                  "| Kịch bản | N | B thật: tin | B mô phỏng: tin | Tin đầu có gốc: thật / mô phỏng "
+                  "| Báo DOWN sai: thật / mô phỏng |", "|---|---|---|---|---|---|"]
+        byr = defaultdict(list)
+        for r in real:
+            byr[r["scenario"]].append(r)
+        for name, g in byr.items():
+            lines.append(
+                f"| {name} | {len(g)} | {mean([r['Breal_msgs'] for r in g])} | {mean([r['B_msgs'] for r in g])} "
+                f"| {pct([r['Breal_first_has_root'] for r in g])} / {pct([r['B_first_has_root'] for r in g])} "
+                f"| {sum(r['Breal_false_down'] for r in g)} / {sum(r['B_false_down'] for r in g)} |")
     lines.append("")
     lines.append("Số tin là trung bình mỗi lần thử (chỉ tin báo đang lỗi, không tính tin \"đã hết\"). "
                  "C: \"Tin đầu có gốc\" là thẻ chỉ đúng gốc. B là mô hình Alertmanager, xem docstring eval_rq2.py.")

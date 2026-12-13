@@ -5,6 +5,7 @@ from pathlib import Path
 import importlib.util
 import sys
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("eval_rq2", ROOT / "src/tools/eval_rq2.py")
@@ -175,6 +176,18 @@ class ShadowAlertmanagerWiringTests(unittest.TestCase):
         hooks = [w["url"] for r in self.base["receivers"] for w in r.get("webhook_configs", [])]
         self.assertEqual(hooks, ["http://am-sink:8080/oncall"])
         self.assertTrue(all(w.get("send_resolved") for r in self.base["receivers"] for w in r.get("webhook_configs", [])))
+
+
+class LoadSinkTests(unittest.TestCase):
+    def test_parses_lines_and_returns_none_when_the_sink_is_not_deployed(self):
+        out = '{"received_at": 1.5, "body": {"status": "firing", "alerts": []}}\n\n'
+        self.assertEqual(rq2.load_sink(Path("x"), run=lambda c: out)[0]["received_at"], 1.5)
+        import subprocess
+
+        def boom(c):
+            raise subprocess.CalledProcessError(1, c)
+        with unittest.mock.patch("sys.stderr"):
+            self.assertIsNone(rq2.load_sink(Path("x"), run=boom))
 
 
 if __name__ == "__main__":

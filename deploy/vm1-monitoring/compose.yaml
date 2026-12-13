@@ -146,6 +146,35 @@ services:
       - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
 
+  # L28 · RQ2 arm B measured for real: a "complete" Alertmanager (group_by host +
+  # inhibit_rules) beside the real one. Its only receiver is am-sink; it pages no one.
+  alertmanager-baseline:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *default-logging
+    cpus: "0.1"
+    command:
+      - --config.file=/etc/alertmanager/baseline/alertmanager-baseline.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./alertmanager/baseline:/etc/alertmanager/baseline:ro
+      - alertmanager-baseline-data:/alertmanager
+
+  am-sink:
+    build: ../../src/engine
+    image: moni-webhook:local
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *default-logging
+    cpus: "0.1"
+    command: ["python", "am_sink.py"]
+    environment:
+      AM_SINK_FILE: /data/am-baseline.jsonl
+    volumes:
+      - am-sink-data:/data
+
   webhook:
     build: ../../src/engine
     image: moni-webhook:local
@@ -241,6 +270,8 @@ volumes:
   prometheus-data:
   grafana-data:
   alertmanager-data:
+  alertmanager-baseline-data:
+  am-sink-data:
   webhook-data:
   postgres-data:
   loki-data:

@@ -89,6 +89,20 @@ Engine phải hơn một Alertmanager **được cấu hình tốt**, không ch�
 | B | Alertmanager hoàn chỉnh: `group_by [host]`, `group_wait 30s`, `group_interval 5m`, 7 `inhibit_rules` | `deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml`, mô phỏng |
 | C | Moni Engine | thẻ thật trong `notification_log` |
 
+**L28: B đo thật.** Từ L28, cấu hình B chạy thật trên VM1 (service `alertmanager-baseline`), song song với Alertmanager chính: Prometheus gửi mọi cảnh báo cho cả hai. Receiver duy nhất của B là `am-sink`, chỉ ghi mỗi tin vào `/data/am-baseline.jsonl`, không gửi Telegram cho ai. `eval_rq2.py` in thêm bảng "B thật so với B mô phỏng"; hai cột khớp nhau thì mô hình mô phỏng đáng tin, lệch thì số thật là số dùng trong báo cáo.
+
+Kiểm nhanh sau khi bật (một cảnh báo giả, nhãn `moni_test`, tự hết sau 2 phút):
+
+```bash
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T alertmanager-baseline \
+  amtool alert add moni_test_l28 host=smoke-test moni_test=1 --end=$(date -u -d '+2 min' +%Y-%m-%dT%H:%M:%SZ) \
+  --alertmanager.url=http://127.0.0.1:9093
+sleep 45
+sudo docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec -T am-sink tail -n 2 /data/am-baseline.jsonl
+```
+
+Phải thấy một dòng có `"alertname": "moni_test_l28"`. Cảnh báo này đi thẳng vào B, không qua Prometheus, Engine hay Telegram.
+
 B được viết công bằng: mỗi kịch bản đã kiểm đều có luật chặn tương ứng, dùng cùng hiểu biết về lab mà nhóm dùng để vẽ DAG. Mô hình B theo đúng ngữ nghĩa trong tài liệu Alertmanager (matcher neo hai đầu, nhãn vắng bằng chuỗi rỗng, chỉ chặn khi cảnh báo nguồn đang bắn và nhãn `equal` bằng nhau, một tin mỗi `group_interval` khi tập cảnh báo đổi) và có test riêng (`tests/test_eval_rq2.py`). Đây là mô hình, không phải chạy Alertmanager thật.
 
 Chạy trên VM1 sau một đợt benchmark (cần `python3-yaml`):
