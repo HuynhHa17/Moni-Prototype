@@ -27,6 +27,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import traceback
 import tempfile
 import time
 import urllib.error
@@ -892,7 +893,28 @@ def wait_cooldown(deps: LiveDeps, min_s: float, max_s: float = COOLDOWN_MAX_S,
         deps.sleep(POLL_S)
 
 
-def run_live_benchmark(selected: list[ScenarioSpec], n: int, args, deps: LiveDeps | None = None) -> list[RunRecord]:
+def _failed_record(spec: ScenarioSpec, trial: int, dirty_start: int, t0: float) -> RunRecord:
+    """L25: a trial that raised an unexpected error is kept as one ERROR row."""
+    values = {name: ERROR for name in RunRecord.__dataclass_fields__}
+    values.update(scenario=spec.name, trial=trial, mode="live", t0_iso=_iso_from_epoch(t0), detected=0,
+                  theoretical_limit_s=spec.theoretical_limit_s, within_limit=0,
+                  expected_root=",".join(spec.expected_roots), root_correct=NA,
+                  expected_impacted=",".join(spec.expected_impacted), impact_correct=NA,
+                  expected_cards=spec.expected_cards, cards_correct=NA,
+                  joined_existing=0, reopened=0, dirty_start=dirty_start, measure_error=1)
+    return RunRecord(**values)
+
+
+def _progress(msg: str) -> None:
+    stamp = datetime.now().strftime("%H:%M:%S")
+    sys.stderr.write(f"[TRIAL] {msg} ({stamp})\n")
+    sys.stderr.flush()
+
+
+def run_live_benchmark(selected: list[ScenarioSpec], n: int, args, deps: LiveDeps | None = None,
+                       on_record=None) -> list[RunRecord]:
+    """L25: every finished trial goes to on_record at once (the CSV is rewritten after each
+    trial), progress is printed, and an unexpected error ends only its own trial."""
     deps = deps or LiveDeps(args)
     run_id = f"bench-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     records: list[RunRecord] = []
@@ -902,7 +924,19 @@ def run_live_benchmark(selected: list[ScenarioSpec], n: int, args, deps: LiveDep
             prev = _epoch(records[-1].resolved_at_iso) if records and records[-1].resolved_at_iso not in (NA, ERROR) else None
             dirty = 0 if first else wait_cooldown(deps, args.cooldown, prev_resolved=prev)
             first = False
-            records.append(run_live_trial(spec, trial, args, deps, run_id=run_id, dirty_start=dirty))
+            _progress(f"{spec.name} #{trial}/{n} bắt đầu" + (" (dirty_start)" if dirty else ""))
+            t0 = deps.now()
+            try:
+                rec = run_live_trial(spec, trial, args, deps, run_id=run_id, dirty_start=dirty)
+            except Exception:  # noqa: BLE001 - one broken trial must not end the run
+                sys.stderr.write(f"[ERROR] {spec.name} #{trial}: lỗi không lường trước, ghi ERROR và chạy tiếp\n")
+                traceback.print_exc()
+                rec = _failed_record(spec, trial, dirty, t0)
+            records.append(rec)
+            _progress(f"{spec.name} #{trial}/{n} xong: phát hiện {rec.detect_latency_s} s, "
+                      f"thẻ sau {rec.t0_to_sent_s} s, gốc {rec.observed_root}")
+            if on_record is not None:
+                on_record(rec)
     return records
 
 
@@ -1040,7 +1074,13 @@ def main() -> int:
     if args.mode == "replay":
         records = run_replay_benchmark(selected, args.n)
     else:
-        records = run_live_benchmark(selected, args.n, args)
+        done: list[RunRecord] = []
+
+        def keep(rec: RunRecord) -> None:
+            done.append(rec)
+            if args.csv_out is not None:
+                write_csv(done, args.csv_out)
+        records = run_live_benchmark(selected, args.n, args, on_record=keep)
 
     if args.csv_out is not None:
         write_csv(records, args.csv_out)

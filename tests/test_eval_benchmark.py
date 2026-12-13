@@ -4,6 +4,9 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import contextlib
+import io
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -291,6 +294,59 @@ class LiveDbPsqlTests(unittest.TestCase):
         self.assertEqual(seen["cmd"][i + 1], "-c")
         self.assertIn('PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w', seen["cmd"][i + 2])
         self.assertIn("PGCONNECT_TIMEOUT=5", seen["cmd"])
+
+
+class LiveRunSurvivesTests(unittest.TestCase):
+    """L25, lab 13/12 01:49: the overnight run stopped after disk_almost_full #1 and left
+    nothing: no CSV (written only at the end), no traceback on the (cleared) tmux screen."""
+
+    SPEC = eval_bench.SCENARIOS["db_outage"]
+
+    def deps(self):
+        return FakeDeps(FakeDb(incidents=[db_incident(T0 + 30)]))
+
+    def test_each_trial_is_handed_over_as_soon_as_it_ends(self):
+        seen = []
+        deps = self.deps()
+        calls = {"n": 0}
+
+        def demo(scenario, action):
+            if action == "start":
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise KeyboardInterrupt
+        deps.demo = demo
+        with self.assertRaises(KeyboardInterrupt):
+            eval_bench.run_live_benchmark([self.SPEC], 3, Args(), deps, on_record=seen.append)
+        self.assertEqual([r.trial for r in seen], [1])
+
+    def test_an_unexpected_error_in_one_trial_does_not_end_the_run(self):
+        deps = self.deps()
+        calls = {"n": 0}
+
+        def demo(scenario, action):
+            if action == "start":
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise subprocess.CalledProcessError(255, ["bash", "demo.sh"])
+        deps.demo = demo
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            records = eval_bench.run_live_benchmark([self.SPEC], 2, Args(), deps)
+        self.assertEqual([r.trial for r in records], [1, 2])
+        self.assertEqual(records[0].measure_error, 1)
+        self.assertEqual(records[0].observed_root, "ERROR")
+        self.assertEqual(records[1].measure_error, 0)
+        self.assertIn("Traceback", err.getvalue())
+        self.assertIn("CalledProcessError", err.getvalue())
+
+    def test_progress_is_printed_for_every_trial(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            eval_bench.run_live_benchmark([self.SPEC], 2, Args(), self.deps())
+        text = err.getvalue()
+        self.assertEqual(text.count("[TRIAL] db_outage #1/2"), 2)  # start and end
+        self.assertEqual(text.count("[TRIAL] db_outage #2/2"), 2)
 
 
 if __name__ == "__main__":
