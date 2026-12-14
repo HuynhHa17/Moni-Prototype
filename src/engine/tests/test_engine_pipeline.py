@@ -2267,3 +2267,86 @@ class EvidenceRecoveryTailTests(unittest.TestCase):
                        severity="critical", moni_state="down"))
         self.assertEqual([i["root_cause"] for i in rig.incidents()], ["vpn-tunnel"])
         self.assertEqual(len(rig.tg.of("send")), 1)
+
+
+def _lab_dag_gpu():
+    spec = {"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "gpu-0", "kind": "gpu", "depends_on": ["workload-vm2"]},
+    ]}
+    return dagmod.load_topology(spec)
+
+
+class IndependentRootsTests(unittest.TestCase):
+    """L33 · E2 (docs/rq2-protocol.md §5): two failures on the same host that do not
+    explain each other get one card each, the second sent the moment it arrives, and each
+    one recovers on its own. Alertmanager's group_by [host] puts both in one group, so the
+    second fault waits for group_interval (W1); the Engine must not."""
+
+    def two_faults(self):
+        rig = Rig(self, dag=_lab_dag_gpu())
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(40)
+        rig.send(alert("GpuLost", "fp-gpu", at(70), host="workload-vm2", service="gpu-0", gpu="0",
+                       severity="critical", moni_state="down"))
+        return rig
+
+    def test_each_root_gets_its_own_card(self):
+        rig = self.two_faults()
+        self.assertEqual(sorted(i["root_cause"] for i in rig.incidents()), ["gpu-0", "workload-db"])
+        sends = rig.tg.of("send")
+        self.assertEqual(len(sends), 2)
+        self.assertIn("gốc: workload-db", sends[0][2])
+        self.assertIn("gốc: gpu-0", sends[1][2])
+
+    def test_the_second_card_goes_out_when_the_second_fault_arrives(self):
+        rig = self.two_faults()
+        self.assertEqual(rig.tg.of("send")[1][3], parse_time(at(70)))
+
+    def test_the_first_card_is_not_edited_or_rung_again_by_the_second_fault(self):
+        rig = self.two_faults()
+        first_msg = rig.tg.of("send")[0][1]
+        self.assertEqual([e for e in rig.tg.of("edit") if e[1] == first_msg], [])
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_each_root_recovers_on_its_own(self):
+        rig = self.two_faults()
+        rig.clock.advance(30)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), status="resolved", ends=at(100),
+                       host="workload-vm2", service="postgres-exporter", severity="critical", moni_state="down"))
+        rig.clock.advance(1000)
+        rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        state = {i["root_cause"]: i["status"] for i in rig.incidents()}
+        self.assertEqual(state["workload-db"], "resolved")
+        self.assertNotEqual(state["gpu-0"], "resolved")
+
+    def test_a_host_failure_folds_the_unlocked_root_and_leaves_the_locked_one(self):
+        """VM2 dies 20 s after the GPU and 60 s after the database. The database root is
+        already locked (watermark past its t0): it stays its own card. The GPU root is not
+        locked yet: it is the host's symptom and its card moves to the host."""
+        rig = self.two_faults()
+        rig.clock.advance(20)
+        rig.send(alert("HostDown", "fp-vm2", at(90), host="workload-vm2", severity="critical", moni_state="down"))
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "resolved")
+        self.assertEqual(open_roots, ["workload-db", "workload-vm2"])
+
+    def test_a_host_failure_folds_every_unlocked_root_into_one_card(self):
+        """Both roots still unlocked when VM2 dies: one host card, not a host card plus a
+        leftover child card (relocation used to take only the first candidate)."""
+        rig = Rig(self, dag=_lab_dag_gpu())
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("GpuLost", "fp-gpu", at(35), host="workload-vm2", service="gpu-0", gpu="0",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("HostDown", "fp-vm2", at(40), host="workload-vm2", severity="critical", moni_state="down"))
+        open_roots = [i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"]
+        self.assertEqual(open_roots, ["workload-vm2"])
