@@ -2350,3 +2350,99 @@ class IndependentRootsTests(unittest.TestCase):
         rig.send(alert("HostDown", "fp-vm2", at(40), host="workload-vm2", severity="critical", moni_state="down"))
         open_roots = [i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"]
         self.assertEqual(open_roots, ["workload-vm2"])
+
+
+class TimeOrderTests(unittest.TestCase):
+    """L34 · E3 (W3): what an anomaly means depends on when it started relative to an
+    outage on the same branch of the DAG. Alertmanager inhibit rules have no time order.
+    * aftershock: starts after a root recovered, on that root's scope -> the old card;
+    * precursor: on P, started before an outage rooted at P or below P -> a line
+      "Dấu hiệu từ trước" on the outage card (no claim of cause), no extra ring;
+    * trap: starts after the outage, on a node above it -> its own card."""
+
+    def anomaly(self, name, fp, start, **labels):
+        return alert(name, fp, start, severity="warning", moni_state="anomaly", **labels)
+
+    def test_aftershock_after_vpn_recovery_joins_the_vpn_incident(self):
+        """Lab 13/12 #156: HostNetworkDegraded on EC2 fired ~3 min after the tunnel came back."""
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT)
+        vpn = alert("VpnTunnelDown", "fp-vpn", at(0), node="vpn-tunnel", severity="critical", moni_state="down")
+        host = alert("HostDown", "fp-cld", at(0), host="cloud-workload", path="tailscale",
+                     severity="critical", moni_state="down")
+        rig.send(vpn, host)
+        for _ in range(12):  # the Engine ticks through the 3-minute cut, as on the lab
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in EC2_CUT]
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(0), status="resolved", ends=at(180), node="vpn-tunnel",
+                       severity="critical", moni_state="down"),
+                 alert("HostDown", "fp-cld", at(0), status="resolved", ends=at(180), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
+        for _ in range(10):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.send(self.anomaly("HostNetworkDegraded", "fp-net", at(330), host="cloud-workload", job="icmp",
+                              path="tailscale"))
+        rig.clock.advance(30)
+        rig.engine.tick()
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["vpn-tunnel"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_precursor_on_the_same_node_is_shown_on_the_outage_card(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("GpuOverheat", "fp-hot", at(0), host="workload-vm2", service="gpu-0", gpu="0"))
+        rig.clock.advance(250)
+        rig.send(alert("GpuLost", "fp-gpu", at(250), host="workload-vm2", service="gpu-0", gpu="0",
+                       severity="critical", moni_state="down"))
+        outage = [s for s in rig.tg.of("send") if "gốc: gpu-0" in s[2]]
+        self.assertEqual(len(outage), 1)
+        self.assertIn("Dấu hiệu từ trước: GpuOverheat@gpu-0", outage[0][2])
+        self.assertNotIn("nguyên nhân", outage[0][2])
+
+    def test_precursor_on_an_ancestor_is_shown_without_claiming_cause(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("HostHighMemory", "fp-mem", at(0), host="workload-vm2", job="node"))
+        rig.clock.advance(210)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(210), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        db = [s for s in rig.tg.of("send") if "gốc: workload-db" in s[2]]
+        self.assertEqual(len(db), 1)
+        self.assertIn("Dấu hiệu từ trước: HostHighMemory@workload-vm2", db[0][2])
+        self.assertNotIn("nguyên nhân", db[0][2])
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_precursor_line_survives_later_edits(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("HostHighMemory", "fp-mem", at(0), host="workload-vm2", job="node"))
+        rig.clock.advance(210)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(210), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(120)
+        rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        db_msg = next(s[1] for s in rig.tg.of("send") if "gốc: workload-db" in s[2])
+        edits = [e[2] for e in rig.tg.of("edit") if e[1] == db_msg]
+        self.assertTrue(edits)
+        self.assertIn("Dấu hiệu từ trước: HostHighMemory@workload-vm2", edits[-1])
+
+    def test_trap_an_anomaly_that_starts_after_the_outage_is_not_a_precursor(self):
+        """25% packet loss on VM2 and the database dies at the same moment; the loss alert
+        (for: 2m) fires after the outage: two separate cards, no precursor line."""
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(0), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(150)
+        rig.send(self.anomaly("HostNetworkDegraded", "fp-net", at(150), host="workload-vm2", job="icmp"))
+        self.assertEqual(sorted(i["root_cause"] for i in rig.incidents()),
+                         ["anomaly:workload-vm2", "workload-db"])
+        self.assertFalse([c for c in rig.tg.calls if len(c) > 2 and "Dấu hiệu từ trước" in str(c[2])])
+
+    def test_an_anomaly_on_an_unrelated_branch_is_not_a_precursor(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("GpuOverheat", "fp-hot", at(0), host="workload-vm2", service="gpu-0", gpu="0"))
+        rig.clock.advance(200)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(200), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        db = next(s[2] for s in rig.tg.of("send") if "gốc: workload-db" in s[2])
+        self.assertNotIn("Dấu hiệu từ trước", db)
