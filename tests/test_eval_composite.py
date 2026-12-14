@@ -1,0 +1,199 @@
+"""L37: composite (multi-fault) scenario runner, against a fake lab clock and database."""
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src/tools"))
+spec = importlib.util.spec_from_file_location("eval_composite", ROOT / "src/tools/eval_composite.py")
+comp = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = comp
+spec.loader.exec_module(comp)
+
+T0 = 1_797_000_000.0
+
+# Seconds from a demo.sh start to the alert that marks it detected (lab ETAs).
+DELAYS = {"db-down": {"WorkloadDatabaseDown": 70}, "gpu-lost": {"GpuLost": 140},
+          "gpu-overheat": {"GpuOverheat": 340}, "mem-high": {"HostHighMemory": 200},
+          "caddy-down": {"ServiceHttpDown": 70}, "disk-full": {"FilesystemAlmostFull": 130},
+          "vm2-net-cut": {"HostDown": 70}, "icmp-drop": {"HostDown": 70},
+          "vpn-cut": {"VpnTunnelDown": 70}, "net-loss": {"HostNetworkDegraded": 260}}
+
+
+class FakeDb:
+    def __init__(self):
+        self.incidents = []
+        self.rows = []
+        self.windows = {}
+
+    def open_window(self, run_id, scenario, trial, started_at):
+        self.windows[1] = [run_id, scenario, trial, started_at, None]
+        return 1
+
+    def close_window(self, window_id, ended_at):
+        self.windows[window_id][4] = ended_at
+
+    def trial_incidents(self, since):
+        return list(self.incidents)
+
+    def ring_rows(self, since, until):
+        return [r for r in self.rows if since <= r["t"] <= until]
+
+
+class FakeDeps:
+    def __init__(self, db):
+        self.db = db
+        self.t = T0
+        self.started = {}
+        self.calls = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += max(0.0, seconds)
+
+    def demo(self, scenario, action):
+        self.calls.append((round(self.t - T0), scenario, action))
+        if action == "start":
+            self.started[scenario] = self.t
+        else:
+            for it in self.db.incidents:
+                it["status"] = "resolved"
+                it["resolved_at"] = self.t + 30
+
+    def fire_time(self, alertname):
+        times = [t0 + DELAYS[s][alertname] for s, t0 in self.started.items() if alertname in DELAYS.get(s, {})]
+        return min(times) if times else None
+
+    def wait_alert(self, alertname, timeout_s):
+        fired = self.fire_time(alertname)
+        if fired is None or fired > self.t + timeout_s:
+            self.t += timeout_s
+            raise TimeoutError(alertname)
+        self.t = max(self.t, fired)
+        return self.t
+
+
+def card(db, inc_id, root, t, first_root=None, body=""):
+    db.incidents.append({"id": inc_id, "root": root, "status": "open"})
+    db.rows.append({"incident_id": inc_id, "kind": "card", "ring": True, "root": first_root or root,
+                    "t": t, "body": body})
+
+
+class CompositeCatalogTests(unittest.TestCase):
+    def test_catalog_covers_every_weakness_and_scenario_of_the_plan(self):
+        groups = {s.group for s in comp.COMPOSITES.values()}
+        self.assertEqual(groups, {"W1", "W2", "W3", "E4", "storm"})
+        self.assertIn("w3_trap_loss_db", comp.COMPOSITES)
+        storm = comp.COMPOSITES["storm_four_faults"]
+        self.assertEqual(len(storm.expected_roots), 4)
+
+    def test_every_step_uses_a_demo_scenario_and_a_known_alert(self):
+        demo = (ROOT / "demo.sh").read_text()
+        rules = "".join(p.read_text() for p in (ROOT / "deploy/vm1-monitoring/prometheus/rules").glob("*.yml"))
+        for c in comp.COMPOSITES.values():
+            for step in c.steps:
+                with self.subTest(composite=c.name, step=step.scenario):
+                    self.assertRegex(demo, rf"\n  (\S+\|)*{step.scenario}(\|\S+)*\)\n")
+                    self.assertIn(f"alert: {step.detect}", rules)
+                    if step.after:
+                        self.assertIn(f"alert: {step.after}", rules)
+
+
+class CompositeRunTests(unittest.TestCase):
+    def run_one(self, name, cards=None):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        orig_demo = deps.demo
+
+        def demo(scenario, action):
+            orig_demo(scenario, action)
+            if action == "start" and cards:
+                for inc_id, root, after, kw in cards.get(scenario, []):
+                    card(db, inc_id, root, deps.t + after, **kw)
+        deps.demo = demo
+        rec = comp.run_composite_trial(comp.COMPOSITES[name], 1, deps=deps, run_id="t")
+        return rec, deps, db
+
+    def test_offsets_are_measured_from_the_composite_start(self):
+        _, deps, _ = self.run_one("w1_db_then_gpu")
+        starts = [(t, s) for t, s, a in deps.calls if a == "start"]
+        self.assertEqual(starts, [(0, "db-down"), (40, "gpu-lost")])
+
+    def test_after_firing_waits_for_the_alert_then_the_offset(self):
+        _, deps, _ = self.run_one("w3_mem_then_db")
+        starts = [(t, s) for t, s, a in deps.calls if a == "start"]
+        self.assertEqual(starts, [(0, "mem-high"), (230, "db-down")])  # HostHighMemory at 200 + 30
+
+    def test_faults_are_held_60_s_after_the_last_detection_and_stopped_in_reverse(self):
+        _, deps, _ = self.run_one("w1_db_then_gpu")
+        stops = [(t, s) for t, s, a in deps.calls if a == "stop"]
+        # db detected at 70, gpu at 40 + 140 = 180: hold until 240.
+        self.assertEqual(stops, [(240, "gpu-lost"), (240, "db-down")])
+
+    def test_a_failing_start_still_stops_what_was_started(self):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        orig = deps.demo
+
+        def demo(scenario, action):
+            if scenario == "gpu-lost" and action == "start":
+                raise RuntimeError("ssh lỗi")
+            orig(scenario, action)
+        deps.demo = demo
+        rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=deps, run_id="t")
+        self.assertEqual([c for c in deps.calls if c[2] == "stop"], [(0 + 40, "db-down", "stop")])
+        self.assertEqual(rec["measure_error"], 1)
+
+    def test_per_fault_scores_first_card_root_and_delay(self):
+        rec, _, _ = self.run_one("w1_db_then_gpu", cards={
+            "db-down": [(1, "workload-db", 72, {})],
+            "gpu-lost": [(2, "gpu-0", 142, {})],
+        })
+        self.assertEqual(rec["roots_ok"], 1)
+        self.assertEqual(rec["observed_roots"], "gpu-0,workload-db")
+        self.assertEqual(rec["rings"], 2)
+        faults = {f["root"]: f for f in rec["faults"]}
+        self.assertEqual(faults["workload-db"]["card_s"], 72)
+        self.assertEqual(faults["gpu-0"]["card_s"], 142)  # from the gpu step's own start
+        self.assertEqual(faults["gpu-0"]["first_root_ok"], 1)
+
+    def test_a_first_card_on_the_wrong_root_is_scored_wrong(self):
+        rec, _, _ = self.run_one("w2_vpn_and_caddy", cards={
+            "vpn-cut": [(1, "vpn-tunnel", 60, {"first_root": "cloud-workload"})],
+            "caddy-down": [(2, "cloud-ingress", 72, {})],
+        })
+        faults = {f["root"]: f for f in rec["faults"]}
+        self.assertEqual(faults["vpn-tunnel"]["first_root_ok"], 0)
+        self.assertEqual(rec["roots_ok"], 1)
+
+    def test_precursor_is_checked_on_the_outage_card_body(self):
+        body = "🔴 [CRITICAL] Sự cố #2 — gốc: workload-db\n• Dấu hiệu từ trước: HostHighMemory@workload-vm2 (từ 16:00:00)"
+        rec, _, _ = self.run_one("w3_mem_then_db", cards={
+            "mem-high": [(1, "anomaly:workload-vm2", 205, {})],
+            "db-down": [(2, "workload-db", 72, {"body": body})],
+        })
+        self.assertEqual(rec["precursor_ok"], 1)
+
+    def test_trap_must_not_show_a_precursor(self):
+        body = "🔴 [CRITICAL] Sự cố #1 — gốc: workload-db\n• Dấu hiệu từ trước: HostNetworkDegraded@workload-vm2"
+        rec, _, _ = self.run_one("w3_trap_loss_db", cards={
+            "db-down": [(1, "workload-db", 72, {"body": body})],
+            "net-loss": [(2, "anomaly:workload-vm2", 262, {})],
+        })
+        self.assertEqual(rec["precursor_ok"], 0)
+
+    def test_missing_detection_is_reported_not_invented(self):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        deps.fire_time = lambda name: None
+        rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=deps, run_id="t")
+        self.assertEqual([f["detected"] for f in rec["faults"]], [0, 0])
+        self.assertEqual(rec["roots_ok"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
