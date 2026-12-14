@@ -131,6 +131,15 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(rows[7]["observed_roots"], "vpn-tunnel")
         self.assertEqual(rows[8]["observed_roots"], "cloud-ingress")
 
+    def test_a_window_with_no_alert_in_the_dump_is_left_out(self):
+        """Lab 14/12: window 84 (vpn-cut 09:26) began before the export range: scoring it
+        would print a wrong 0, not 'not measured'."""
+        dump = vpn_cut_dump()
+        dump.insert(1, {"type": "window", "id": 5, "scenario": "vpn-cut", "trial": None,
+                        "started_at": iso(-3000), "ended_at": iso(-2800)})
+        ids = [r["window_id"] for r in replay.score(dump, replay.run(dump, "v2"), "v2")]
+        self.assertEqual(ids, [7])
+
     def test_replay_does_not_touch_the_network(self):
         engine = replay.build_engine(vpn_cut_dump(), "v2", Path(tempfile.mkdtemp()) / "x.db")
         self.assertFalse(getattr(engine.notifier.telegram, "real", True))
