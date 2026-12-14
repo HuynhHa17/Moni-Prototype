@@ -238,6 +238,7 @@ class Engine:
         self.evidence_probe = None        # object with take(now) -> evidence.Snapshot
         self.evidence_enabled = True      # ablation switch (MONI_E1=0)
         self._evidence_notes: dict[str, str] = {}
+        self._seen_alive: set = set()
 
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
@@ -680,6 +681,7 @@ class Engine:
     def _apply_evidence(self, conn, now: float, obs: dict, by_node: dict, anomalies: dict) -> None:
         """L32 · E1: re-judge nodes whose firing alerts are all blind (evidence.BLIND_ALERTS)."""
         self._evidence_notes = {}
+        self._seen_alive = set()   # L39: nodes E1 found alive this round (lost observation)
         if not self.evidence_enabled:
             return
         blind = sorted(n for n, eps in by_node.items()
@@ -709,6 +711,7 @@ class Engine:
                     continue
                 anomalies.setdefault(node, []).extend(by_node.pop(node))
                 obs.pop(node, None)
+                self._seen_alive.add(node)
                 self._evidence_notes.setdefault(ANOMALY_PREFIX + node, verdict.note)
             elif verdict.kind == evidence.ALL_DEAD:
                 # Lift to the highest ancestor that is dead on every path too (VM2 cut off:
@@ -833,6 +836,8 @@ class Engine:
         def takes(inc, node, ep) -> bool:
             if node != inc["root_cause"]:
                 return node in scope_of(inc)
+            if node in self._seen_alive:
+                return False  # L39: E1 sees the node alive: not the old outage flapping
             if inc["id"] not in names_cache:
                 names_cache[inc["id"]] = {e["alertname"] for e in store.linked_episodes(conn, inc["id"])}
             return ep["alertname"] in names_cache[inc["id"]]
