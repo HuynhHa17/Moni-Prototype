@@ -2114,3 +2114,117 @@ class LedgerFromEngineTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(tuple(row), ("card", 1, "srv-01", 0, "critical"))
+
+
+def _lab_dag():
+    return dagmod.load_topology({"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+    ]})
+
+
+def _series(metric, value, **labels):
+    return {"metric": metric, "labels": labels, "min": float(value), "max": float(value)}
+
+
+EC2_CUT = [
+    _series("probe_success", 0, job="vpn-tunnel", host="cloud-workload", node="vpn-tunnel", path="tailscale"),
+    _series("up", 0, job="node", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 0, job="icmp", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 1, job="http", host="cloud-workload", service="cloud-ingress", path="public"),
+]
+VM2_PING_BLOCKED = [
+    _series("probe_success", 0, job="icmp", host="workload-vm2"),
+    _series("up", 1, job="node", host="workload-vm2"),
+    _series("up", 1, job="cadvisor", host="workload-vm2", service="cadvisor"),
+    _series("up", 1, job="postgres", host="workload-vm2", service="postgres-exporter"),
+]
+VM2_ISOLATED = [dict(x, min=0.0, max=0.0) for x in VM2_PING_BLOCKED]
+
+
+class FakeProbe:
+    """Stands in for storage.prom_evidence: returns a fixed snapshot of raw series."""
+
+    def __init__(self, series):
+        self.series = series
+        self.calls = 0
+
+    def take(self, now):
+        from core.evidence import Snapshot
+        self.calls += 1
+        return Snapshot(taken_at=now, series=self.series)
+
+
+class EvidencePipelineTests(unittest.TestCase):
+    """L32 · E1 wired into the Engine (docs/rq2-protocol.md §5, scenarios §6)."""
+
+    def rig(self, series, enabled=True):
+        rig = Rig(self, dag=_lab_dag())
+        rig.engine.evidence_probe = FakeProbe(series)
+        rig.engine.evidence_enabled = enabled
+        return rig
+
+    def test_vpn_cut_first_card_names_the_tunnel_before_vpntunneldown_fires(self):
+        rig = self.rig(EC2_CUT)
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        first = rig.tg.of("send")[0][2]
+        self.assertIn("gốc: vpn-tunnel", first)
+        self.assertIn("UNKNOWN: cloud-workload", first)
+        self.assertIn("Bằng chứng", first)
+        rig.clock.advance(15)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(45), node="vpn-tunnel", moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["vpn-tunnel"])  # never relocated
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_ping_blocked_does_not_hide_a_dead_database(self):
+        rig = self.rig(VM2_PING_BLOCKED)
+        rig.send(alert("HostDown", "fp-vm2", at(30), host="workload-vm2", severity="critical", moni_state="down"),
+                 alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        roots = sorted(i["root_cause"] for i in rig.incidents())
+        self.assertEqual(roots, ["anomaly:workload-vm2", "workload-db"])
+        db = next(i for i in rig.incidents() if i["root_cause"] == "workload-db")
+        self.assertNotIn("workload-db", (db["blast_radius"] or {}).get("impacted", []))
+
+    def test_vm2_cut_off_roots_at_the_host_even_when_an_exporter_alert_comes_first(self):
+        rig = self.rig(VM2_ISOLATED)
+        rig.send(alert("ExporterDown", "fp-cadv", at(30), host="workload-vm2", service="cadvisor", job="cadvisor",
+                       severity="warning", moni_state="unknown"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["workload-vm2"])
+        self.assertIn("gốc: workload-vm2", rig.tg.of("send")[0][2])
+
+    def test_the_snapshot_is_stored_for_replay(self):
+        rig = self.rig(EC2_CUT)
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        conn = store.connect(rig.db)
+        try:
+            snap = store.latest_evidence_snapshot(conn, parse_time(at(30)))
+        finally:
+            conn.close()
+        self.assertEqual(snap.series, EC2_CUT)
+
+    def test_switched_off_behaves_like_v1(self):
+        rig = self.rig(EC2_CUT, enabled=False)
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        self.assertIn("gốc: cloud-workload", rig.tg.of("send")[0][2])
+        self.assertEqual(rig.engine.evidence_probe.calls, 0)
+
+    def test_without_a_probe_or_snapshot_behaves_like_v1(self):
+        rig = Rig(self, dag=_lab_dag())
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        self.assertIn("gốc: cloud-workload", rig.tg.of("send")[0][2])
+
+    def test_service_failures_never_trigger_a_probe(self):
+        rig = self.rig(EC2_CUT)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(rig.engine.evidence_probe.calls, 0)
