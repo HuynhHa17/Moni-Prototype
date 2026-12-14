@@ -30,12 +30,14 @@ Phản biện đã lường trước: *"sao không viết `HostDown` = ping ch�
 
 | Nhánh | Là gì | Cách đo |
 |---|---|---|
-| **A** | Alertmanager thô: `group_by ['...']`, không chặn, mỗi cảnh báo một tin | Mô phỏng từ chuỗi cảnh báo đã ghi |
+| **A** | Alertmanager mặc định (chưa cấu hình): `group_by ['...']`, không chặn, mỗi cảnh báo một tin. **Chỉ là mốc sàn**, không phải đối thủ | Mô phỏng từ chuỗi cảnh báo đã ghi |
 | **B1** | Alertmanager "gom theo máy", tối ưu **ít tin** (mục 4) | **Đo thật**: `alertmanager-baseline` chạy song song, ghi `am-sink` `/b1`; gửi Telegram nhóm riêng nếu có `TELEGRAM_CHAT_ID_BASELINE` |
 | **B2** | Alertmanager "gom theo máy + tên cảnh báo", tối ưu **không trễ, không che** (mục 4) | **Đo thật**: `alertmanager-baseline-b2`, ghi `am-sink` `/b2` |
 | **C v1** | Engine trước L31 | Chạy lại chuỗi `events` đã ghi, theo đúng `received_at` (không dùng bảng gộp `episodes`, để giữ độ lệch vài giây giữa tín hiệu) |
 | **C v2** | Engine sau L31–L35 | Chạy thật trên lab |
 | **C v2 − Ex** | Engine v2 tắt từng cải tiến (ablation) | Chạy lại chuỗi `events` |
+
+**Đối thủ chính của Engine là B1 và B2** (Alertmanager đủ luật). A chỉ để trả lời câu "cấu hình Alertmanager có giúp gì không" (A so với B); câu chính của RQ2 là B so với C.
 
 B1 và B2 cũng được mô phỏng trong `eval_rq2.py` để đối chiếu với số đo thật. Lệch nhau thì số đo thật là số dùng trong báo cáo.
 
@@ -130,7 +132,7 @@ Chấm theo **từng lỗi** (mỗi bước của kịch bản là một lỗi),
 | Số tin, số chuông | B: mỗi tin gửi là 1 chuông, tách tin firing và tin resolved. C: thẻ mới 1, sửa 0, tin trả lời khi nâng mức hoặc mở lại 1 |
 | Gắn đúng dấu hiệu | Chỉ cho `w3_*`: dấu hiệu báo trước được gắn (hoặc không gắn, ở ca bẫy) đúng đáp án |
 
-Báo cáo: trung vị và khoảng min–max theo từng kịch bản, bảng so A / B1 / B2 / C v1 / C v2, bảng ablation. **Ca C thua hoặc hoà cũng báo cáo đầy đủ.**
+Báo cáo: trung vị và khoảng min–max theo từng kịch bản, bảng so B1 / B2 / C v1 / C v2 (kèm A làm mốc sàn), bảng ablation. **Ca C thua hoặc hoà cũng báo cáo đầy đủ.**
 
 ## 8. Quy trình chạy
 
