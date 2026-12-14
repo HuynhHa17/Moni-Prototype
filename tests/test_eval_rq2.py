@@ -292,5 +292,40 @@ class LoadSinkTests(unittest.TestCase):
             self.assertIsNone(rq2.load_sink(Path("x"), run=boom))
 
 
+class FirstCardRootTests(unittest.TestCase):
+    """L31 · E0: C is scored on the root its FIRST card showed, and rings are counted."""
+
+    def data(self, cards):
+        win = [{"id": 1, "run_id": "r", "scenario": "vpn_tunnel_cut", "trial": 1,
+                "started_at": 0.0, "ended_at": 300.0}]
+        return {"windows": win, "episodes": [], "cards": cards}
+
+    def test_a_relocated_root_scores_the_first_card_wrong(self):
+        cards = [
+            {"action": "send", "kind": "card", "ring": True, "sent_at": 90.0, "root": "vpn-tunnel",
+             "card_root": "cloud-workload"},
+            {"action": "edit", "kind": "edit", "ring": False, "sent_at": 100.0, "root": "vpn-tunnel",
+             "card_root": "vpn-tunnel"},
+        ]
+        row = rq2.evaluate(self.data(cards), BASELINE)[0]
+        self.assertEqual(row["C_first_root_ok"], 0)
+        self.assertEqual(row["C_root_correct"], 1)     # the final root is still right
+        self.assertEqual(row["C_rings"], 1)
+        self.assertEqual(row["C_right_root_after_s"], 10.0)
+
+    def test_replies_ring_but_are_not_cards(self):
+        cards = [
+            {"action": "send", "kind": "card", "ring": True, "sent_at": 90.0, "root": "vpn-tunnel", "card_root": "vpn-tunnel"},
+            {"action": "send", "kind": "reply", "ring": True, "sent_at": 95.0, "root": "vpn-tunnel", "card_root": "vpn-tunnel"},
+        ]
+        row = rq2.evaluate(self.data(cards), BASELINE)[0]
+        self.assertEqual((row["C_cards"], row["C_rings"], row["C_first_root_ok"]), (1, 2, 1))
+
+    def test_rows_from_before_the_ledger_say_unknown(self):
+        cards = [{"action": "send", "sent_at": 90.0, "root": "vpn-tunnel"}]
+        row = rq2.evaluate(self.data(cards), BASELINE)[0]
+        self.assertEqual((row["C_cards"], row["C_first_root_ok"], row["C_rings"]), (1, "", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
