@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app  # noqa: E402
 from core import dag as dagmod  # noqa: E402
+from core import correlator  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
 from delivery.notifier import (  # noqa: E402
     LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
@@ -2640,3 +2641,45 @@ class AblationSwitchTests(unittest.TestCase):
             engine = app.Engine.from_env(":memory:")
         self.assertEqual((engine.evidence_enabled, engine.precursors_enabled, engine.promote_lost_observation),
                          (True, True, True))
+
+
+EC2_CUT_CADDY_DOWN = [dict(x, min=0.0, max=0.0) if x["labels"].get("path") == "public" else x for x in EC2_CUT]
+
+
+class SeenDownUnderAnUnknownParentTests(unittest.TestCase):
+    """Lab 14/12 17:51–18:37 (w2_vpn_and_caddy, 3/3): Caddy died, 10 s later the tunnel was
+    cut. cloud-workload became UNKNOWN, so cloud-ingress (seen down over the public path,
+    which does not ride the tunnel) was no longer a root: its card moved into the VPN
+    incident and Caddy only came back as its own card ~270 s later, after the tunnel. An
+    UNKNOWN parent explains nothing; a node seen down under it stays a root."""
+
+    def test_correlator_keeps_a_seen_down_child_of_an_unknown_parent_as_root(self):
+        dag = _lab_dag_gpu()
+        obs = {"vpn-tunnel": correlator.DOWN, "cloud-workload": correlator.UNKNOWN,
+               "cloud-ingress": correlator.DOWN}
+        self.assertEqual(sorted(correlator.find_roots(dag, obs)), ["cloud-ingress", "vpn-tunnel"])
+
+    def test_a_child_of_a_confirmed_down_parent_is_still_its_symptom(self):
+        dag = _lab_dag_gpu()
+        obs = {"workload-vm2": correlator.DOWN, "workload-db": correlator.DOWN}
+        self.assertEqual(correlator.find_roots(dag, obs), ["workload-vm2"])
+
+    def test_caddy_down_then_vpn_cut_keeps_two_cards(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT_CADDY_DOWN)
+        caddy = alert("ServiceHttpDown", "fp-caddy", at(0), host="cloud-workload", service="cloud-ingress",
+                      path="public", severity="critical", moni_state="down")
+        rig.send(caddy)
+        rig.clock.advance(15)
+        rig.send(alert("HostDown", "fp-cld", at(15), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"),
+                 alert("VpnTunnelDown", "fp-vpn", at(15), node="vpn-tunnel", severity="warning", moni_state="down"))
+        for _ in range(6):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual(sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"),
+                         ["cloud-ingress", "vpn-tunnel"])
+        caddy_msg = rig.tg.of("send")[0][1]
+        self.assertFalse([e for e in rig.tg.of("edit") if e[1] == caddy_msg and "gốc: vpn-tunnel" in e[2]])
+        self.assertEqual(len(rig.tg.of("send")), 2)
