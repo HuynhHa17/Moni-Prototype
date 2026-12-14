@@ -2500,7 +2500,9 @@ class MinimalRootSetTests(unittest.TestCase):
 
     def test_undecided_evidence_first_then_dead_moves_the_unlocked_card_to_the_host(self):
         """The first ExporterDown arrives while the 30 s window still holds live samples;
-        20 s later every path is dead. One card, moved to the host, no second ring."""
+        20 s later every path is dead. One card, moved to the host. L47: the host dead on
+        every path is CRITICAL, so the warning card rings once more as it escalates (it
+        used to stay a WARNING card for a dead host)."""
         rig = self.rig(VM2_FLAPPING)
         rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)))
         rig.clock.advance(25)
@@ -2508,7 +2510,7 @@ class MinimalRootSetTests(unittest.TestCase):
         rig.send(self.exporter_down("postgres-exporter", "postgres", at(25)))
         self.assertEqual(self.open_roots(rig), ["workload-vm2"])
         self.assertEqual(len(rig.tg.of("send")), 1)
-        self.assertEqual(rig.tg.of("reply"), [])
+        self.assertEqual([r[2] for r in rig.tg.of("reply")], ["‼️ Sự cố #1 tăng lên CRITICAL"])
 
     def test_a_locked_root_is_never_moved(self):
         """Same as above, but the first root was locked before the host went dark."""

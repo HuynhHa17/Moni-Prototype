@@ -241,6 +241,7 @@ class Engine:
         self.promote_lost_observation = True  # L40 ablation: E4 lost-observation card -> outage (MONI_E4=0)
         self._evidence_notes: dict[str, str] = {}
         self._seen_alive: set = set()
+        self._seen_dead: set = set()
 
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
@@ -688,6 +689,7 @@ class Engine:
         """L32 · E1: re-judge nodes whose firing alerts are all blind (evidence.BLIND_ALERTS)."""
         self._evidence_notes = {}
         self._seen_alive = set()   # L39: nodes E1 found alive this round (lost observation)
+        self._seen_dead = set()    # L47: nodes E1 found dead on every path this round
         if not self.evidence_enabled:
             return
         blind = sorted(n for n, eps in by_node.items()
@@ -699,6 +701,16 @@ class Engine:
             return
         for node in blind:
             verdict = evidence.decide(self.dag, self.node_of, node, snap)
+            if verdict.kind == evidence.UNDECIDED:
+                # L47: a node with no series of its own (ExporterDown labels node-exporter,
+                # but up{job="node"} carries only the host) cannot be decided by itself; when
+                # an ancestor is dead on every path, it is that ancestor's outage.
+                for anc in self.dag.order:
+                    if anc in self.dag.ancestors(node):
+                        up_there = evidence.decide(self.dag, self.node_of, anc, snap)
+                        if up_there.kind == evidence.ALL_DEAD:
+                            verdict = up_there
+                            break
             if verdict.kind == evidence.CHANNEL_DOWN:
                 if obs.get(verdict.observer) in (None, UP):
                     obs[verdict.observer] = DOWN
@@ -729,6 +741,7 @@ class Engine:
                         target = anc
                         break
                 obs[target] = DOWN
+                self._seen_dead.add(target)
                 if target != node:
                     obs[node] = DOWN
                 self._evidence_notes.setdefault(target, verdict.note if target == node else
@@ -1015,6 +1028,10 @@ class Engine:
                 severity = "warning"
             else:
                 severity = _max_severity([ep.get("severity") for ep in counted or linked])
+            if root in self._seen_dead:
+                # L47: dead on every path is an outage, even when the first signal to
+                # arrive is a warning-level ExporterDown: no second ring when HostDown lands.
+                severity = "critical"
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:
