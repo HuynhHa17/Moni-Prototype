@@ -308,3 +308,23 @@ class HoldTests(unittest.TestCase):
     def test_cli_rejects_a_hold_past_the_fault_guards(self):
         with self.assertRaises(SystemExit):
             comp.main(["--dry-run", "-s", "w1_db_then_gpu", "--hold", "900"])
+
+
+class DetectTimeTests(unittest.TestCase):
+    """L46: night 1 storm: db detected at ~70 s after its start was recorded as ~105 s,
+    because the runner waited for the GPU alert first. detect_s must be when the alert
+    really started firing, whatever order the runner waits in."""
+
+    def test_detect_time_is_the_alerts_own_start_not_when_the_runner_looked(self):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        deps.alert_started = lambda name, since: deps.fire_time(name)
+        rec = comp.run_composite_trial(comp.COMPOSITES["storm_four_faults"], 1, deps=deps, run_id="t")
+        faults = {f["scenario"]: f for f in rec["faults"]}
+        self.assertEqual(faults["db-down"]["detect_s"], 70.0)        # started at 20, fired at 90
+        self.assertEqual(faults["gpu-lost"]["detect_s"], 140.0)
+
+    def test_without_that_lookup_the_old_reading_stays(self):
+        db = FakeDb()
+        rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=FakeDeps(db), run_id="t")
+        self.assertEqual([f["detect_s"] for f in rec["faults"]], [70.0, 140.0])
