@@ -80,6 +80,8 @@ jobs:
           python3 src/tools/eval_benchmark.py --help > /dev/null
           python3 -m pip install --disable-pip-version-check "pyyaml==6.0.2" > /dev/null
           python3 src/tools/eval_rq2.py --help > /dev/null
+          python3 src/tools/eval_composite.py --help > /dev/null
+          python3 src/tools/replay_engine.py --help > /dev/null
       - name: Create placeholder secret files for Alertmanager, Engine & CloudWatch
         run: |
           # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.

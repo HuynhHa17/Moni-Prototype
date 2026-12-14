@@ -1,0 +1,113 @@
+"""L41: replay a lab dump (events, evidence snapshots, DAG, test windows) through Engine variants."""
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src/tools"))
+spec = importlib.util.spec_from_file_location("replay_engine", ROOT / "src/tools/replay_engine.py")
+replay = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = replay
+spec.loader.exec_module(replay)
+
+T0 = 1_797_000_000.0
+DAG = {"nodes": [
+    {"id": "vpn-tunnel", "kind": "tunnel"},
+    {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+    {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+]}
+
+
+def iso(t):
+    return replay.format_time(T0 + t)
+
+
+def series(metric, value, **labels):
+    return {"metric": metric, "labels": labels, "min": float(value), "max": float(value)}
+
+
+EC2_CUT = [
+    series("probe_success", 0, job="vpn-tunnel", host="cloud-workload", node="vpn-tunnel", path="tailscale"),
+    series("up", 0, job="node", host="cloud-workload", path="tailscale"),
+    series("probe_success", 1, job="http", host="cloud-workload", service="cloud-ingress", path="public"),
+]
+
+
+def event(t, status, fp, name, starts, ends=None, **labels):
+    labels = {"alertname": name, **labels}
+    return {"type": "event", "received_at": iso(t), "group_key": f"g-{name}", "status": status,
+            "fingerprint": fp, "starts_at": iso(starts), "ends_at": iso(ends) if ends is not None else None,
+            "labels": labels, "annotations": {"summary": name}}
+
+
+def vpn_cut_dump():
+    host = dict(host="cloud-workload", path="tailscale", severity="critical", moni_state="down")
+    vpn = dict(node="vpn-tunnel", severity="warning", moni_state="down")  # cloud.yml
+    return [
+        {"type": "dag", "dag": DAG},
+        {"type": "window", "id": 7, "scenario": "vpn_tunnel_cut", "trial": 1,
+         "started_at": iso(-60), "ended_at": iso(240)},
+        {"type": "snapshot", "taken_at": T0 + 2, "series": EC2_CUT},
+        event(3, "firing", "fp-host", "HostDown", 0, **host),
+        event(18, "firing", "fp-vpn", "VpnTunnelDown", 15, **vpn),
+        event(33, "firing", "fp-host", "HostDown", 0, **host),
+        event(200, "resolved", "fp-host", "HostDown", 0, ends=195, **host),
+        event(205, "resolved", "fp-vpn", "VpnTunnelDown", 15, ends=200, **vpn),
+    ]
+
+
+class ReplayTests(unittest.TestCase):
+    def test_v2_first_card_names_the_tunnel(self):
+        rows = replay.score(vpn_cut_dump(), replay.run(vpn_cut_dump(), "v2"), "v2")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row["observed_roots"], row["roots_ok"], row["first_root_ok"], row["rings"]),
+                         ("vpn-tunnel", 1, 1, 1))
+
+    def test_without_e1_the_first_card_is_wrong_then_relocated(self):
+        for variant in ("no-e1", "v1"):
+            with self.subTest(variant=variant):
+                row = replay.score(vpn_cut_dump(), replay.run(vpn_cut_dump(), variant), variant)[0]
+                self.assertEqual((row["observed_roots"], row["roots_ok"], row["first_root_ok"]),
+                                 ("vpn-tunnel", 1, 0))
+
+    def test_variants_set_the_engine_switches(self):
+        self.assertEqual(replay.VARIANTS["v1"], {"MONI_E1": False, "MONI_E3": False, "MONI_E4": False})
+        self.assertEqual(set(replay.VARIANTS), {"v2", "no-e1", "no-e3", "no-e4", "v1"})
+
+    def test_card_delay_is_measured_from_the_window_start(self):
+        row = replay.score(vpn_cut_dump(), replay.run(vpn_cut_dump(), "v2"), "v2")[0]
+        self.assertGreaterEqual(row["first_card_s"], 63)   # alert received 63 s after the window opened
+        self.assertLessEqual(row["first_card_s"], 70)
+
+    def test_dump_round_trips_through_a_file_and_the_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "d.jsonl"
+            dump.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in vpn_cut_dump()) + "\n")
+            out = Path(tmp) / "r.csv"
+            code = replay.main(["run", "--in", str(dump), "--variants", "v2,v1", "--out", str(out)])
+            self.assertEqual(code, 0)
+            lines = out.read_text().splitlines()
+            self.assertEqual(len(lines), 3)  # header + 2 variants
+            self.assertIn("variant", lines[0])
+
+    def test_postgres_time_text_is_read_on_python_3_10(self):
+        dump = vpn_cut_dump()
+        dump[3] = dict(dump[3], received_at="2026-12-14T03:23:45.74+00:00",
+                       starts_at="2026-12-14T03:23:45.7+00:00")
+        fixed = replay.normalize(dump)
+        self.assertEqual(replay.parse_time(fixed[3]["received_at"]), replay.parse_time("2026-12-14T03:23:45.740Z"))
+        self.assertEqual(replay.parse_time(fixed[3]["starts_at"]), replay.parse_time("2026-12-14T03:23:45.700Z"))
+
+    def test_replay_does_not_touch_the_network(self):
+        engine = replay.build_engine(vpn_cut_dump(), "v2", Path(tempfile.mkdtemp()) / "x.db")
+        self.assertFalse(getattr(engine.notifier.telegram, "real", True))
+        self.assertIsInstance(engine.evidence_probe, replay.ReplayProbe)
+
+
+if __name__ == "__main__":
+    unittest.main()
