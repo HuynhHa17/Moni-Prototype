@@ -280,6 +280,65 @@ tests:
         alertname: HostNetworkDegraded
         exp_alerts: []
 
+  # L30: demo.sh net-loss (tc netem loss 25%) as Prometheus sees it, seeded and fixed.
+  - name: Random 25% packet loss still fires HostNetworkDegraded
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="alpha",host="alpha"}'
+        values: '1 1 1 0 1 1 0 1 1 1 1 1 0 1 1 1 1 1 1 0 1 1 0 1 1 0 1 1 0 0 1 0 1 1 0 1 0 0 1 0'
+      - series: 'up{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HostNetworkDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              job: icmp
+              instance: alpha
+              host: alpha
+            exp_annotations:
+              summary: "Mạng tới alpha mất gói"
+              description: "Chỉ 70% lần kiểm tra ICMP tới alpha thành công trong 5 phút gần nhất (bình thường 100%), nhưng host vẫn còn trả lời. Đường mạng đang chập chờn: mất gói, nghẽn hoặc card mạng lỗi."
+              action: "Trên alpha chạy ip -s link (lỗi, gói rơi trên card mạng) và tc qdisc show (giới hạn băng thông hoặc giả lập mất gói); từ VM1 chạy ping -c 50 tới alpha để đo tỉ lệ mất gói."
+              dashboard: "/d/moni-host/?var-host=alpha"
+              runbook: "docs/alerts.md#hostnetworkdegraded"
+
+  # L30: VPN cut on 13/12 (#156): a 3-minute outage, then recovery, looked like packet loss
+  # for 5 minutes. One outage flips probe_success twice: that is not a flapping network.
+  - name: An outage followed by recovery is not HostNetworkDegraded
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x10 0x12 1x40'
+      - series: 'up{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x62'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+
+  # L30: a flicker while the link comes back (0 1 0) must not turn the outage into "packet loss".
+  - name: An outage with a flicker on recovery is not HostNetworkDegraded
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x10 0x12 1 0 1x40'
+      - series: 'up{job="icmp",instance="alpha",host="alpha"}'
+        values: '1x64'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: HostNetworkDegraded
+        exp_alerts: []
+
   # L19: Caddy renews at about a third of the lifetime left; under 14 days means renewal failed.
   - name: A certificate with 10 days left fires TlsCertExpiringSoon
     interval: 1m
