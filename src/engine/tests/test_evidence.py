@@ -143,3 +143,61 @@ class SnapshotJsonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromEvidenceTests(unittest.TestCase):
+    """The Prometheus client merges min/max of up and probe_success per series."""
+
+    def test_four_queries_become_one_series_list(self):
+        import io
+        import json as _json
+        import urllib.parse
+        from storage.prom_evidence import PromEvidence
+
+        answers = {
+            "min_over_time(up[30s])": [{"metric": {"__name__": "up", "job": "node", "host": "vm2"}, "value": [0, "1"]}],
+            "max_over_time(up[30s])": [{"metric": {"__name__": "up", "job": "node", "host": "vm2"}, "value": [0, "1"]}],
+            "min_over_time(probe_success[30s])": [{"metric": {"job": "icmp", "host": "vm2"}, "value": [0, "0"]}],
+            "max_over_time(probe_success[30s])": [{"metric": {"job": "icmp", "host": "vm2"}, "value": [0, "1"]}],
+        }
+        seen = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.close()
+
+        def opener(url, timeout):
+            expr = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["query"][0]
+            seen.append(expr)
+            return Resp(_json.dumps({"status": "success", "data": {"result": answers[expr]}}).encode())
+
+        snap = PromEvidence("http://prom:9090/", opener=opener).take(42.0)
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(snap.taken_at, 42.0)
+        self.assertEqual(snap.series, [
+            {"metric": "probe_success", "labels": {"host": "vm2", "job": "icmp"}, "min": 0.0, "max": 1.0},
+            {"metric": "up", "labels": {"host": "vm2", "job": "node"}, "min": 1.0, "max": 1.0},
+        ])
+
+
+class SnapshotStoreTests(unittest.TestCase):
+    def test_latest_snapshot_at_or_before_a_time(self):
+        import tempfile
+        from storage import store
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = store.connect(str(pathlib.Path(tmp) / "e.db"))
+            try:
+                store.insert_evidence_snapshot(conn, ev.Snapshot(10.0, VM2_ALIVE[:1]))
+                store.insert_evidence_snapshot(conn, ev.Snapshot(20.0, VM2_ALIVE[:2]))
+                self.assertEqual(store.latest_evidence_snapshot(conn, 15.0).taken_at, 10.0)
+                self.assertEqual(len(store.latest_evidence_snapshot(conn, 25.0).series), 2)
+                self.assertIsNone(store.latest_evidence_snapshot(conn, 5.0))
+            finally:
+                conn.close()
+
+    def test_postgres_schema_has_the_table(self):
+        sql = (pathlib.Path(__file__).resolve().parents[1] / "sql/schema_pg.sql").read_text(encoding="utf-8")
+        self.assertIn("CREATE TABLE IF NOT EXISTS evidence_snapshots", sql)

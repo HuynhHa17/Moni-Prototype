@@ -367,6 +367,23 @@ def save_dag_snapshot(conn, dag_json: dict, created_at=None) -> str:
     return version
 
 
+def insert_evidence_snapshot(conn, snapshot) -> None:
+    """L32 · E1: keep the raw series the correlator decided from (offline replay reads them)."""
+    _run(conn, "INSERT INTO evidence_snapshots (taken_at, snapshot_json) VALUES (?, ?j)",
+         (float(snapshot.taken_at), snapshot.dumps()))
+
+
+def latest_evidence_snapshot(conn, at_or_before: float):
+    """The newest snapshot taken at or before ``at_or_before`` (epoch seconds), or None."""
+    from core.evidence import Snapshot
+    row = _run(conn, "SELECT snapshot_json FROM evidence_snapshots WHERE taken_at <= ?"
+                     " ORDER BY taken_at DESC, id DESC LIMIT 1", (float(at_or_before),), fetch="one")
+    if not row:
+        return None
+    raw = row[0]
+    return Snapshot.from_json(raw if isinstance(raw, dict) else json.loads(raw))
+
+
 def open_incident(conn, root_cause, dag_version, t0, created_at=None, severity=None) -> int:
     """The open incident of a root, created if there is none yet."""
     row = _run(conn,

@@ -433,6 +433,8 @@ def render_card(card: dict) -> str:
     if unknown:
         lines.append(f"• UNKNOWN: {', '.join(unknown)}")
 
+    if card.get("evidence_note"):
+        lines.append(f"• Bằng chứng: {card['evidence_note']}")  # L32 · E1
     alerts = card.get("alerts") or []
     if alerts:
         shown = alerts[:6]
@@ -480,6 +482,8 @@ def _render_anomaly(card: dict, severity: str) -> str:
     if card.get("flapping"):
         head += " [FLAPPING]"
     lines = [head, "• Phạm vi: Bất thường đơn lẻ (không lan truyền theo sơ đồ phụ thuộc)"]
+    if card.get("evidence_note"):
+        lines.append(f"• Bằng chứng: {card['evidence_note']}")  # L32 · E1: lost observation, host alive
     alerts = card.get("alerts") or []
     if alerts:
         shown = alerts[:6]

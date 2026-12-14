@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from core.clock import RealClock, format_time, parse_time
+from core import evidence
 from core.correlator import DOWN, UNKNOWN, UP, attribute
 from core.dag import Dag, load_json as load_dag_json
 from core.watermark import (
@@ -118,6 +119,7 @@ class IncidentView:
     residual: list = field(default_factory=list)       # ENG-07: still firing when the hold ran out
     closed_at: str | None = None
     close_note: str | None = None
+    evidence_note: str = ""   # L32 · E1: what the raw-metric snapshot showed
 
     @property
     def kind(self) -> str:
@@ -138,6 +140,7 @@ class IncidentView:
             "residual": list(self.residual),
             "closed_at": self.closed_at,
             "close_note": self.close_note,
+            "evidence_note": self.evidence_note,
         }
 
     def text(self) -> str:
@@ -220,6 +223,10 @@ class Engine:
         self.recovery_hold = float(recovery_hold)
         self._residual_seen: set[int] = set()   # residual episodes already counted
         self.reconciler = None
+        # L32 · E1: raw-metric evidence for blind alerts (docs/rq2-protocol.md §5).
+        self.evidence_probe = None        # object with take(now) -> evidence.Snapshot
+        self.evidence_enabled = True      # ablation switch (MONI_E1=0)
+        self._evidence_notes: dict[str, str] = {}
 
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
@@ -274,6 +281,10 @@ class Engine:
             recovery_hold = RECOVERY_HOLD
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
                      metrics=metrics, recovery_hold=recovery_hold)
+        engine.evidence_enabled = os.environ.get("MONI_E1", "1").strip() not in ("0", "false", "off")
+        if prometheus:
+            from storage.prom_evidence import PromEvidence
+            engine.evidence_probe = PromEvidence(prometheus)
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
                                        prometheus_url=prometheus)
@@ -624,6 +635,58 @@ class Engine:
             states.append(UNKNOWN if raw == "unknown" else DOWN)
         return DOWN if DOWN in states else UNKNOWN
 
+    def _evidence_snapshot(self, conn, now: float):
+        """Latest stored snapshot; take a new one when it is older than 20 s (L32)."""
+        latest = store.latest_evidence_snapshot(conn, now)
+        if self.evidence_probe is not None and (latest is None or now - latest.taken_at > 20.0):
+            try:
+                snap = self.evidence_probe.take(now)
+            except Exception as exc:  # Prometheus down or slow: decide as before L32
+                log.warning("không lấy được ảnh bằng chứng từ Prometheus: %s", type(exc).__name__)
+                return latest
+            store.insert_evidence_snapshot(conn, snap)
+            return snap
+        return latest
+
+    def _apply_evidence(self, conn, now: float, obs: dict, by_node: dict, anomalies: dict) -> None:
+        """L32 · E1: re-judge nodes whose firing alerts are all blind (evidence.BLIND_ALERTS)."""
+        self._evidence_notes = {}
+        if not self.evidence_enabled:
+            return
+        blind = sorted(n for n, eps in by_node.items()
+                       if eps and all(evidence.is_blind(ep["labels"]) for ep in eps))
+        if not blind:
+            return
+        snap = self._evidence_snapshot(conn, now)
+        if not evidence.fresh(snap, now):
+            return
+        for node in blind:
+            verdict = evidence.decide(self.dag, self.node_of, node, snap)
+            if verdict.kind == evidence.CHANNEL_DOWN:
+                if obs.get(verdict.observer) in (None, UP):
+                    obs[verdict.observer] = DOWN
+                self._evidence_notes.setdefault(verdict.observer, verdict.note)
+            elif verdict.kind == evidence.ALIVE:
+                # Not down: a lost observation, shown as an anomaly card of its own. It
+                # must not hide a child that is really down (W2 in the protocol).
+                anomalies.setdefault(node, []).extend(by_node.pop(node))
+                obs.pop(node, None)
+                self._evidence_notes.setdefault(ANOMALY_PREFIX + node, verdict.note)
+            elif verdict.kind == evidence.ALL_DEAD:
+                # Lift to the highest ancestor that is dead on every path too (VM2 cut off:
+                # cAdvisor's ExporterDown arrives before the host's HostDown).
+                target = node
+                for anc in self.dag.order:
+                    if anc in self.dag.ancestors(node) and obs.get(anc) in (None, UP) and \
+                            evidence.decide(self.dag, self.node_of, anc, snap).kind == evidence.ALL_DEAD:
+                        target = anc
+                        break
+                obs[target] = DOWN
+                if target != node:
+                    obs[node] = DOWN
+                self._evidence_notes.setdefault(target, verdict.note if target == node else
+                                                evidence.decide(self.dag, self.node_of, target, snap).note)
+
     @property
     def _observers(self) -> set:
         return {source for source, _ in self.dag.observations}
@@ -656,6 +719,7 @@ class Engine:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
         obs = {node: self._observe(eps) for node, eps in by_node.items()}
+        self._apply_evidence(conn, now, obs, by_node, anomalies)
         # CLN-03: while an observation channel (e.g. vpn-tunnel) is DOWN, only
         # episodes traversing that channel (or lacking a path label) become
         # UNKNOWN; independent out-of-band paths (public, public_api) keep their state.
@@ -903,6 +967,7 @@ class Engine:
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
                 dag_version=inc["dag_version"],
             )
+            view.evidence_note = self._evidence_notes.get(root, "")
             views[inc_id] = view
             claimed.add(inc_id)
             return view
@@ -928,7 +993,9 @@ class Engine:
                         for ep in by_node.get(n, [])]
             symptoms += [ep for n in sorted(home_eps) if anomaly_home[n] == root
                          for ep in home_eps[n]]
-            t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
+            # L32: a channel found dead from raw metrics has no alert of its own yet.
+            t0 = format_time(min((parse_time(ep["starts_at"]) for ep in eps_root or symptoms),
+                                 default=now))
             relocated_from = None
             inc = by_root.get(root)
             if inc is None:

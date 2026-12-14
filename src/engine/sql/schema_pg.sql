@@ -154,3 +154,11 @@ LEFT JOIN LATERAL (
     ORDER BY r.lo DESC
     LIMIT 1
 ) w ON TRUE;
+
+-- L32 · E1: raw up/probe_success snapshots (min/max over 30 s) the correlator decided from.
+CREATE TABLE IF NOT EXISTS evidence_snapshots (
+    id            BIGSERIAL        PRIMARY KEY,
+    taken_at      DOUBLE PRECISION NOT NULL,
+    snapshot_json JSONB            NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_snapshots_at ON evidence_snapshots (taken_at);
