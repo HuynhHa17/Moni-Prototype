@@ -1041,8 +1041,17 @@ class Engine:
             if inc is None:
                 below = affected | descendants(self.dag, root) | watched | folded_observers
                 for cand in sorted(open_incs.values(), key=lambda i: i["id"]):
+                    # L35 · E4: a lost-observation/anomaly card on the root node itself turns
+                    # into the outage card when the node really dies (same thread, no false
+                    # RESOLVED on the anomaly card).
+                    # Only a lost-observation card (every signal a blind one, E1): a real
+                    # anomaly on that node keeps its own card (E3 shows it as a precursor).
+                    own_anomaly = (cand["root_cause"] == ANOMALY_PREFIX + root
+                                   and all(ep["alertname"] in evidence.BLIND_ALERTS
+                                           for ep in store.linked_episodes(conn, cand["id"])))
                     if (cand["id"] in claimed or cand["root_cause"] in root_set
-                            or cand["root_cause"] not in below or cand["root_locked_at"] is not None):
+                            or (cand["root_cause"] not in below and not own_anomaly)
+                            or cand["root_locked_at"] is not None):
                         continue
                     if store.relocate_root(conn, cand["id"], root, t0, stamp):
                         log.info("sự cố #%s: dời gốc %s -> %s (chưa chốt root_locked_at)",
@@ -1223,6 +1232,15 @@ class Engine:
                                       resolved=view.status == "resolved", kind=view.kind,
                                       deferred_sends=deferred_sends,
                                       root=view.root_cause, root_locked=bool(view.root_locked))
+                if (view.relocated_from and view.relocated_from.startswith(ANOMALY_PREFIX)
+                        and view.kind != "anomaly" and view.status != "resolved"):
+                    # L35 · E4: Telegram does not ring on an edit; an anomaly card that turns
+                    # into an outage card is a new alert.
+                    self.notifier.announce(conn, view.incident_id,
+                                           f"‼️ Bất thường #{view.incident_id} thành sự cố "
+                                           f"[{view.severity.upper()}]: gốc {view.root_cause}",
+                                           view.severity, deferred_sends=deferred_sends,
+                                           root=view.root_cause, root_locked=bool(view.root_locked))
                 signals = self._reopened.pop(view.incident_id, None)
                 if signals:
                     # ENG-10: Telegram does not ring on an edit; a reopen is a new alert.

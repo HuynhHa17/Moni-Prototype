@@ -2541,3 +2541,6 @@ class MinimalRootSetTests(unittest.TestCase):
         rig.engine.notifier.flush(rig.engine.connect, force=True)
         texts = [c[2] for c in rig.tg.calls]
         self.assertFalse([t for t in texts if "[RESOLVED]" in t], "VM2 chết thật thì không được báo đã ổn")
+        replies = rig.tg.of("reply")
+        self.assertEqual(len(replies), 1, "bất thường thành sự cố thật phải rung")
+        self.assertIn("thành sự cố", replies[0][2])
