@@ -79,10 +79,11 @@ COMPOSITES = {c.name: c for c in (
         Step("icmp-drop", "HostDown", "anomaly:workload-vm2"),
         Step("db-down", "WorkloadDatabaseDown", "workload-db", at_s=10)),
         "VM2 chỉ mất ping (mất quan sát) + DB chết thật: không được che DB"),
+    # Caddy first: demo.sh reaches EC2 over SSH through the tunnel that vpn-cut breaks.
     Composite("w2_vpn_and_caddy", "W2", (
-        Step("vpn-cut", "VpnTunnelDown", "vpn-tunnel"),
-        Step("caddy-down", "ServiceHttpDown", "cloud-ingress", at_s=10)),
-        "Cắt VPN + Caddy chết: B1 che Caddy bắc cầu (W2), Engine giữ 2 gốc"),
+        Step("caddy-down", "ServiceHttpDown", "cloud-ingress"),
+        Step("vpn-cut", "VpnTunnelDown", "vpn-tunnel", at_s=10)),
+        "Caddy chết rồi cắt VPN: B1 che Caddy bắc cầu (W2), Engine giữ 2 gốc"),
     Composite("w3_gpu_overheat_then_lost", "W3", (
         Step("gpu-overheat", "GpuOverheat", "anomaly:gpu-0"),
         Step("gpu-lost", "GpuLost", "gpu-0", at_s=30, after="GpuOverheat")),
