@@ -700,7 +700,12 @@ class Engine:
                 # must not hide a child that is really down (W2 in the protocol).
                 # L32b: blind alerts that already belong to an open incident (e.g. EC2
                 # behind a tunnel that just came back) are its recovery tail: leave them.
-                if any(store.open_incidents_of_episode(conn, ep["id"]) for ep in by_node[node]):
+                # L38: the node's own lost-observation card is not a recovery tail.
+                own_card = {
+                    inc["id"] for inc in store.open_incidents(conn)
+                    if inc["root_cause"] == ANOMALY_PREFIX + node}
+                if any(set(store.open_incidents_of_episode(conn, ep["id"])) - own_card
+                       for ep in by_node[node]):
                     continue
                 anomalies.setdefault(node, []).extend(by_node.pop(node))
                 obs.pop(node, None)
