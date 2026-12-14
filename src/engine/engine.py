@@ -1112,13 +1112,15 @@ class Engine:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
-                                      deferred_sends=deferred_sends)
+                                      deferred_sends=deferred_sends,
+                                      root=view.root_cause, root_locked=bool(view.root_locked))
                 signals = self._reopened.pop(view.incident_id, None)
                 if signals:
                     # ENG-10: Telegram does not ring on an edit; a reopen is a new alert.
                     self.notifier.announce(conn, view.incident_id,
                                            f"🔁 Sự cố #{view.incident_id} mở lại: {', '.join(signals)}",
-                                           view.severity, deferred_sends=deferred_sends)
+                                           view.severity, deferred_sends=deferred_sends,
+                                           root=view.root_cause, root_locked=bool(view.root_locked))
             except TelegramError as exc:
                 self.metrics.inc_telegram_error(exc.reason)
                 log_telegram_error(view.incident_id, exc)
@@ -1176,7 +1178,8 @@ class Engine:
             for view in changed:
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
-                                      deferred_sends=deferred_sends)
+                                      deferred_sends=deferred_sends,
+                                      root=view.root_cause, root_locked=bool(view.root_locked))
         except Exception as exc:
             # Alerts are already out: a watermark failure is retried on the next tick.
             log.warning("watermark chưa cập nhật được: %s: %s", type(exc).__name__, exc)

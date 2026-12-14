@@ -74,6 +74,11 @@ def init_db(target: str) -> None:
         inc_columns = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
         if "recovering_since" not in inc_columns:  # ENG-07
             conn.execute("ALTER TABLE incidents ADD COLUMN recovering_since TEXT")
+        log_columns = {row[1] for row in conn.execute("PRAGMA table_info(notification_log)")}
+        for col_name, col_ddl in (("kind", "TEXT"), ("ring", "INTEGER"), ("root_cause", "TEXT"),
+                                  ("root_locked", "INTEGER"), ("severity", "TEXT"), ("body", "TEXT")):
+            if col_name not in log_columns:  # L31 · E0
+                conn.execute(f"ALTER TABLE notification_log ADD COLUMN {col_name} {col_ddl}")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(notifications)")}
         for col_name, col_ddl in (
             ("severity", "TEXT"),
@@ -530,13 +535,21 @@ def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updat
 
 
 def insert_notification_log(conn, rows) -> None:
-    """C1: rows of (incident_id, channel, action, ok, error, sent_at, text_hash)."""
+    """C1: rows of (incident_id, channel, action, ok, error, sent_at, text_hash), optionally
+    followed by the L31 · E0 ledger (kind, ring, root_cause, root_locked, severity, body)."""
     pg = _is_pg_conn(conn)
-    for incident_id, channel, action, ok, error, sent_at, digest in rows:
+
+    def flag(v):
+        return None if v is None else (bool(v) if pg else int(bool(v)))
+    for row in rows:
+        incident_id, channel, action, ok, error, sent_at, digest = row[:7]
+        kind, ring, root, locked, severity, body = (tuple(row[7:13]) + (None,) * 6)[:6]
         _run(conn,
-             "INSERT INTO notification_log (incident_id, channel, action, ok, error, sent_at, text_hash)"
-             " VALUES (?, ?, ?, ?, ?, ?, ?)",
-             (incident_id, channel, action, bool(ok) if pg else int(bool(ok)), error, sent_at, digest))
+             "INSERT INTO notification_log (incident_id, channel, action, ok, error, sent_at, text_hash,"
+             " kind, ring, root_cause, root_locked, severity, body)"
+             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (incident_id, channel, action, flag(ok), error, sent_at, digest,
+              kind, flag(ring), root, flag(locked), severity, body))
 
 
 def set_pending_notification(conn, incident_id, channel, severity, pending_text, pending_first,

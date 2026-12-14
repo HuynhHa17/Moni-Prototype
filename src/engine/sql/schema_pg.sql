@@ -114,6 +114,13 @@ CREATE TABLE IF NOT EXISTS notification_log (
     text_hash   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notification_log_inc ON notification_log (incident_id, sent_at);
+-- L31 · E0: what the message claimed and whether the phone rang (docs/rq2-protocol.md §7).
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS ring BOOLEAN;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS root_cause TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS root_locked BOOLEAN;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS severity TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS body TEXT;
 
 -- E1: benchmark/demo trial windows. Written by eval_benchmark.py and demo.sh;
 -- the Engine never reads or writes this table.

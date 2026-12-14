@@ -542,10 +542,17 @@ class Notifier:
         self._inflight_new: dict[int, tuple[str, str]] = {}
         self._send_log: deque = deque(maxlen=SEND_LOG_MAX)
         self._backoff: dict = {}  # incident_id -> (retry_at, last_delay), L2
+        self._meta: dict = {}  # incident_id -> (root_cause, root_locked), L31 · E0 ledger
 
     # -- C1: notification_log ----------------------------------------------------
 
-    def _tg(self, action: str, incident_id, text: str, call):
+    def _remember(self, incident_id, root, root_locked) -> None:
+        """L31 · E0: the root the card shows now, for the ledger of the next call."""
+        if root is not None:
+            with self._lock:
+                self._meta[incident_id] = (root, None if root_locked is None else bool(root_locked))
+
+    def _tg(self, action: str, incident_id, text: str, call, kind: str = "card", severity=None):
         """Run one Telegram call and remember its outcome for ``notification_log``.
 
         L2: after a permanent refusal (400/401/403) the incident waits 5, 10, 20 ...
@@ -559,12 +566,12 @@ class Notifier:
         try:
             result = call()
         except TelegramError as exc:
-            self._note(action, incident_id, text, False, f"{type(exc).__name__}: {str(exc)[:200]}")
+            self._note(action, incident_id, text, False, f"{type(exc).__name__}: {str(exc)[:200]}", kind, severity)
             self._wait_after(incident_id, exc)
             raise
         with self._lock:
             self._backoff.pop(incident_id, None)
-        self._note(action, incident_id, text, True, None)
+        self._note(action, incident_id, text, True, None, kind, severity)
         return result
 
     def _wait_after(self, incident_id, exc: TelegramError) -> None:
@@ -578,11 +585,14 @@ class Notifier:
                 delay = min(BACKOFF_MAX, max(BACKOFF_START, last * 2))
                 self._backoff[incident_id] = (now + delay, delay)
 
-    def _note(self, action, incident_id, text, ok, error) -> None:
+    def _note(self, action, incident_id, text, ok, error, kind="card", severity=None) -> None:
         channel = CHANNEL if getattr(self.telegram, "real", True) else f"{CHANNEL}-logonly"
         with self._lock:
+            root, locked = self._meta.get(incident_id, (None, None))
+            ring = kind in ("card", "reply")  # Telegram does not ring on editMessageText
             self._send_log.append((incident_id, channel, action, ok, error,
-                                   _stamp(self.clock), text_hash(text)))
+                                   _stamp(self.clock), text_hash(text),
+                                   kind, ring, root, locked, severity, text))
 
     def save_send_log(self, conn) -> None:
         """Write remembered calls. A database error is only logged: it must never
@@ -714,7 +724,8 @@ class Notifier:
     def publish(self, conn, incident_id, text: str, severity: str = "warning",
                 resolved: bool = False,
                 kind: str = "incident",
-                deferred_sends: list | None = None) -> str:
+                deferred_sends: list | None = None,
+                root: str | None = None, root_locked: bool | None = None) -> str:
         """Bring the incident's card in line with ``text``.
 
         * no card yet: send a new one at once (or append to ``deferred_sends``);
@@ -724,6 +735,7 @@ class Notifier:
         Returns what happened: sent, deferred, queued or unchanged.
         """
         severity = (severity or "warning").lower()
+        self._remember(incident_id, root, root_locked)
         card = self.card(conn, incident_id)
         if card is None:
             if deferred_sends is not None:
@@ -751,7 +763,8 @@ class Notifier:
                 return "deferred"
             try:
                 message_id = self._tg("send", incident_id, text,
-                                      lambda: self.telegram.send(self.chat_id, text))
+                                      lambda: self.telegram.send(self.chat_id, text),
+                                      kind="card", severity=severity)
             finally:
                 self.save_send_log(conn)
             self.sent += 1
@@ -772,7 +785,8 @@ class Notifier:
                 else:
                     try:
                         self._tg("send", incident_id, reply_text,
-                                 lambda: self.telegram.send(self.chat_id, reply_text, reply_to=card.message_id))
+                                 lambda: self.telegram.send(self.chat_id, reply_text, reply_to=card.message_id),
+                                 kind="reply", severity=severity)
                     finally:
                         self.save_send_log(conn)
                     self.replies += 1
@@ -799,8 +813,10 @@ class Notifier:
         return "queued"
 
     def announce(self, conn, incident_id, text: str, severity: str = "warning",
-                 deferred_sends: list | None = None) -> None:
+                 deferred_sends: list | None = None,
+                 root: str | None = None, root_locked: bool | None = None) -> None:
         """Ringing reply to the incident's card (same path as "tăng lên CRITICAL")."""
+        self._remember(incident_id, root, root_locked)
         card = self.card(conn, incident_id)
         if card is None:
             return
@@ -809,7 +825,8 @@ class Notifier:
             return
         try:
             self._tg("send", incident_id, text,
-                     lambda: self.telegram.send(self.chat_id, text, reply_to=card.message_id))
+                     lambda: self.telegram.send(self.chat_id, text, reply_to=card.message_id),
+                     kind="reply", severity=severity)
         finally:
             self.save_send_log(conn)
         self.replies += 1
@@ -823,7 +840,8 @@ class Notifier:
             try:
                 if kind == "new":
                     message_id = self._tg("send", incident_id, text,
-                                          lambda: self.telegram.send(self.chat_id, text))
+                                          lambda: self.telegram.send(self.chat_id, text),
+                                          kind="card", severity=severity)
                     self.sent += 1
                     card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity, persisted=False)
                     with self._lock:
@@ -832,7 +850,8 @@ class Notifier:
                     sent_cards.append((incident_id, card))
                 else:
                     self._tg("send", incident_id, text,
-                             lambda: self.telegram.send(self.chat_id, text, reply_to=reply_to))
+                             lambda: self.telegram.send(self.chat_id, text, reply_to=reply_to),
+                             kind="reply", severity=severity)
                     self.replies += 1
             except TelegramError as exc:
                 if kind == "new":
@@ -859,7 +878,8 @@ class Notifier:
 
     def _edit_now(self, card: Card, text: str, incident_id=None) -> None:
         self._tg("edit", incident_id, text,
-                 lambda: self.telegram.edit(self.chat_id, card.message_id, text))
+                 lambda: self.telegram.edit(self.chat_id, card.message_id, text),
+                 kind="edit", severity=card.severity)
         self.edits += 1
         card.sent_hash = text_hash(text)
 

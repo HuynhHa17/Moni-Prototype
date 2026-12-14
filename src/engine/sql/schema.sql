@@ -99,7 +99,14 @@ CREATE TABLE IF NOT EXISTS notification_log (
     ok          INTEGER NOT NULL CHECK (ok IN (0, 1)),
     error       TEXT,
     sent_at     TEXT    NOT NULL,
-    text_hash   TEXT
+    text_hash   TEXT,
+    -- L31 · E0: what the message claimed and whether the phone rang (docs/rq2-protocol.md §7).
+    kind        TEXT,               -- card (new card), reply (ringing reply), edit
+    ring        INTEGER,            -- 1: Telegram rings (card, reply); 0: edit
+    root_cause  TEXT,               -- root shown on the card at that moment
+    root_locked INTEGER,            -- 1: watermark had locked the root
+    severity    TEXT,
+    body        TEXT                -- the exact text sent
 );
 CREATE INDEX IF NOT EXISTS idx_notification_log_inc ON notification_log (incident_id, sent_at);
 
