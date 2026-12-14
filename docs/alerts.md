@@ -29,7 +29,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | HostHighMemory | `noise` | warning | RAM đã dùng (`1 − MemAvailable/MemTotal`) > 90% | 3m | host, instance |
 | HostOomKill | `noise` | warning | `increase(node_vmstat_oom_kill[10m]) > 0` và `up{job="node"} == 1` | 0 | host, instance |
 | ContainerRestarting | `service` | warning | `changes(container_start_time_seconds[15m]) >= 3` theo container Compose, cAdvisor trên host `up = 1` | 0 | host, project, service, name |
-| HostNetworkDegraded | `service` | warning | `100 × avg_over_time(probe_success{job="icmp"}[5m]) < 90`, có ít nhất 1 lần thành công trong 1 phút gần nhất, `up{job="icmp"} == 1` | 2m | host, instance |
+| HostNetworkDegraded | `service` | warning | `100 × avg_over_time(probe_success{job="icmp"}[5m]) < 90`, có ít nhất 1 lần thành công trong 1 phút gần nhất, trạng thái ping lật ít nhất 3 lần trong 5 phút, không có quãng 90 s mất hẳn trong 5 phút (L30), `up{job="icmp"} == 1` | 2m | host, instance |
 | TlsCertExpiringSoon | `service` | warning | `(probe_ssl_earliest_cert_expiry{job="http"} − time()) / 86400 < 14` và `up{job="http"} == 1` | 10m | host, service, instance |
 | HostRebooted | `noise` | info | `max_over_time − min_over_time` của `node_boot_time_seconds` trong 15m > 60s | 0 | host, instance |
 | FilesystemAlmostFull | `noise` | warning | `1 − avail/size` > 90% | 2m | host, mountpoint, device |
@@ -528,9 +528,9 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
 
 - **Quan sát:** tỉ lệ kiểm tra ICMP thành công tới host trong 5 phút dưới 90%, nhưng host vẫn trả lời ít nhất một lần trong phút gần nhất. Mỗi lần kiểm tra là một gói echo, nên tỉ lệ này xấp xỉ tỉ lệ gói đến nơi.
 - **Kiểm tra đầu tiên:** trên host `ip -s link` (cột errors, dropped), `tc qdisc show` (giới hạn hoặc `netem`); từ VM1 `ping -c 50` tới host để đo lại.
-- **Không kết luận:** host mất hẳn (không trả lời suốt 1 phút) là `HostDown`, không phải rule này. Mất gói làm scrape chập chờn, nên có thể kèm `ExporterDown`/`ProbeScrapeFailed` ngắn: đó là hệ quả, gốc vẫn là mạng.
+- **Không kết luận:** host mất hẳn (không trả lời suốt 1 phút) là `HostDown`, không phải rule này. Từ L30, một lần mất hẳn rồi hồi phục cũng không bật rule này: một lần mất chỉ làm trạng thái ping lật 2 lần, và mọi quãng 90 s mất hẳn trong 5 phút gần nhất đều loại cảnh báo (trước L30, cắt VPN 3 phút ngày 13/12 sinh báo giả #156 sau khi đường đã nối lại). Mất gói làm scrape chập chờn, nên có thể kèm `ExporterDown`/`ProbeScrapeFailed` ngắn: đó là hệ quả, gốc vẫn là mạng.
 - **Hết cảnh báo:** khi tỉ lệ thành công trong 5 phút trở lại từ 90% trở lên.
-- **Cơ sở tham số:** `< 90 %` trong `5m`, `for: 2m` — **Đ** — đặt tạm: lab bình thường đạt 100%; với 20 mẫu trong 5 phút, 2 gói mất đã là 90%. Chờ baseline.
+- **Cơ sở tham số:** `< 90 %` trong `5m`, `for: 2m` — **Đ** — đặt tạm: lab bình thường đạt 100%; với 20 mẫu trong 5 phút, 2 gói mất đã là 90%. Chờ baseline. `changes >= 3` và quãng `90s` — **Đ** (L30): một lần mất hẳn lật đúng 2 lần; với mất gói ngẫu nhiên 25% xác suất có 6 lần trượt liên tiếp (90 s) trong 5 phút dưới 1%. Có test promtool cho cả ca mất gói ngẫu nhiên lẫn ca mất hẳn rồi hồi phục.
 
 ## TlsCertExpiringSoon
 

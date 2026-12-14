@@ -8,8 +8,10 @@ alerting:
     - static_configs:
         - targets:
             - alertmanager:9093
-            # L28: RQ2 arm B, same alerts, records its notifications in am-sink only
+            # L28/L30: RQ2 arms B1 and B2 (docs/rq2-protocol.md), same alerts; they write to
+            # am-sink, and only B1 may also post to its own Telegram group.
             - alertmanager-baseline:9093
+            - alertmanager-baseline-b2:9093
 
 scrape_configs:
   - job_name: prometheus

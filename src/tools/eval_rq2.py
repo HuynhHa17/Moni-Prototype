@@ -89,6 +89,7 @@ class ArmResult:
     resolved_messages: int = 0
     first_message: list = field(default_factory=list)
     notified: list = field(default_factory=list)   # alerts a person was told about
+    sent: list = field(default_factory=list)       # (second, [firing alertnames]) per firing message
 
     def false_down(self, expected_down: set) -> int:
         return sum(1 for a in self.notified
@@ -179,6 +180,7 @@ def simulate_alertmanager(alerts: list, cfg: Config, step: float = 1.0) -> ArmRe
                     if visible:
                         res.messages += 1
                         names = sorted(a.name for a in members if id(a) in visible)
+                        res.sent.append((t, names))
                         if first_sent_at is None or t < first_sent_at:
                             first_sent_at, res.first_message = t, names
                         told.extend(a for a in members if id(a) in visible and a not in told)
@@ -190,21 +192,24 @@ def simulate_alertmanager(alerts: list, cfg: Config, step: float = 1.0) -> ArmRe
                     last_sent = frozenset()
             t += step
     res.notified = told
+    res.sent.sort(key=lambda x: x[0])
     return res
 
 
-def arm_from_sink(lines: list, lo: float, hi: float) -> ArmResult:
-    """B measured (L28): the notifications the shadow Alertmanager really sent in [lo, hi]."""
+def arm_from_sink(lines: list, lo: float, hi: float, arm: str = "B1") -> ArmResult:
+    """B measured (L28/L30): what one shadow Alertmanager really sent in [lo, hi].
+    Lines written before L30 carry no `arm` and came from B1."""
     res = ArmResult()
     told_keys = set()
     for line in sorted(lines, key=lambda x: x["received_at"]):
         at = float(line["received_at"])
-        if not lo <= at <= hi:
+        if not lo <= at <= hi or line.get("arm", "B1") != arm:
             continue
         body = line.get("body") or {}
         firing = [a for a in body.get("alerts", []) if a.get("status") == "firing"]
         if body.get("status") == "firing" and firing:
             res.messages += 1
+            res.sent.append((at, sorted(a["labels"].get("alertname", "") for a in firing)))
             if not res.first_message:
                 res.first_message = sorted(a["labels"].get("alertname", "") for a in firing)
             for a in firing:
@@ -310,13 +315,14 @@ def evaluate(data: dict, cfg: Config) -> list:
             "B_first_message": " ".join(b.first_message),
         })
         sink = data.get("sink")
-        if sink is None:
-            rows[-1].update({"Breal_msgs": "", "Breal_first_has_root": "", "Breal_false_down": ""})
-        else:
-            br = arm_from_sink(sink, lo, hi)
-            rows[-1].update({"Breal_msgs": br.messages,
-                             "Breal_first_has_root": int(bool(set(br.first_message) & root_alerts)),
-                             "Breal_false_down": br.false_down(true_down)})
+        for arm, key in (("B1", "Breal"), ("B2", "B2real")):
+            if sink is None:
+                rows[-1].update({f"{key}_msgs": "", f"{key}_first_has_root": "", f"{key}_false_down": ""})
+                continue
+            br = arm_from_sink(sink, lo, hi, arm)
+            rows[-1].update({f"{key}_msgs": br.messages,
+                             f"{key}_first_has_root": int(bool(set(br.first_message) & root_alerts)),
+                             f"{key}_false_down": br.false_down(true_down)})
     return rows
 
 

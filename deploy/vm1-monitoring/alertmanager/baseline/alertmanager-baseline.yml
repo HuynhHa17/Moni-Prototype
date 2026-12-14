@@ -1,20 +1,18 @@
-# L26/L28 · Cấu hình ĐỐI CHỨNG cho RQ2 — chạy song song trên VM1, KHÔNG gửi tin cho ai.
+# RQ2 · Alertmanager ĐỐI CHỨNG B1 "gom theo máy" — chạy song song trên VM1 (L26, L28, L30).
 #
-# L28: service `alertmanager-baseline` (compose VM1) nhận cùng cảnh báo với Alertmanager
-# thật; receiver duy nhất là `am-sink`, chỉ ghi từng tin vào file. Không có Telegram.
+# Nhận cùng cảnh báo với Alertmanager thật. Không gửi gì vào nhóm trực của Engine:
+#   - luôn ghi từng tin vào am-sink (/b1) để eval_rq2.py đếm;
+#   - nếu .env có TELEGRAM_CHAT_ID_BASELINE thì gửi thêm vào NHÓM TELEGRAM RIÊNG đó
+#     (render-b1.sh xoá khối Telegram khi biến rỗng). Cùng bot, khác nhóm.
 #
-# Câu hỏi RQ2: Engine giảm nhiễu được bao nhiêu SO VỚI một Alertmanager được cấu hình
-# đàng hoàng (không phải so với Alertmanager thô). File này là "Alertmanager hoàn chỉnh":
-# cách một kỹ sư sẽ cấu hình chính lab này chỉ bằng tính năng có sẵn (group_by +
-# inhibit_rules), viết công bằng, không cố ý làm yếu.
-#
-# eval_rq2.py cho cùng các cảnh báo đã ghi trong `episodes` chạy qua 3 cấu hình:
-#   A. Alertmanager thô      : group_by ['...'], không inhibit (mỗi cảnh báo một tin)
-#   B. Alertmanager hoàn chỉnh: file này
-#   C. Moni Engine           : thẻ thật trong notification_log
+# Câu hỏi RQ2: Engine có hơn một Alertmanager được cấu hình ĐÀNG HOÀNG không. B1 là cách
+# một kỹ sư cấu hình chính lab này bằng group_by + inhibit_rules, tối ưu cho ÍT TIN NHẮN.
+# B2 (alertmanager-baseline-b2.yml) tối ưu cho KHÔNG TRỄ, KHÔNG CHE. Mọi luật và lý do
+# nằm trong docs/rq2-protocol.md, viết trước Engine v2 (L30).
 #
 # Nhãn dùng ở đây là nhãn Prometheus thật sự gửi: host (workload-vm2, cloud-workload,
-# monitoring-vm1), service, alertname, severity, container_label_com_docker_compose_service.
+# monitoring-vm1), node, service, alertname, severity, job,
+# container_label_com_docker_compose_service.
 
 global:
   resolve_timeout: 5m
@@ -45,6 +43,10 @@ inhibit_rules:
   - source_matchers: ['alertname="VpnTunnelDown"']
     target_matchers: ['host="cloud-workload"', 'alertname=~"HostDown|ExporterDown|TargetMissing|ProbeScrapeFailed"']
 
+  # 3b (L30). Đứt VPN: ping qua Tailscale tới EC2 chập chờn cũng là mất quan sát.
+  - source_matchers: ['alertname="VpnTunnelDown"']
+    target_matchers: ['host="cloud-workload"', 'alertname="HostNetworkDegraded"']
+
   # 4. PostgreSQL ngừng: container của nó vắng mặt là hệ quả.
   - source_matchers: ['alertname="WorkloadDatabaseDown"']
     target_matchers: ['alertname="ContainerDown"', 'container_label_com_docker_compose_service="postgres"']
@@ -65,9 +67,25 @@ inhibit_rules:
     target_matchers: ['severity="warning"']
     equal: ['alertname', 'host']
 
+  # 8 (L30). PostgreSQL ngừng: container của nó khởi động lại hay ăn RAM là hệ quả.
+  - source_matchers: ['alertname="WorkloadDatabaseDown"']
+    target_matchers: ['alertname=~"ContainerRestarting|ContainerHighMemory"', 'container_label_com_docker_compose_service="postgres"']
+    equal: ['host']
+
 receivers:
   - name: oncall
     webhook_configs:
-      - url: http://am-sink:8080/oncall   # chỉ ghi lại, không gửi tin cho ai
+      - url: http://am-sink:8080/b1   # ghi lại để eval_rq2.py đếm
         send_resolved: true
+    # >>> B1_TELEGRAM (render-b1.sh xoá khối này khi TELEGRAM_CHAT_ID_BASELINE rỗng)
+    telegram_configs:
+      - bot_token_file: /etc/alertmanager/telegram_bot_token
+        chat_id: -1000000000001
+        parse_mode: ''
+        send_resolved: true
+        message: |-
+          [B1 Alertmanager đối chứng] {{ .Status | toUpper }} · host {{ or .GroupLabels.host "(không có host)" }}
+          {{ range .Alerts }}- {{ .Status }} {{ .Labels.alertname }}{{ if .Labels.service }} ({{ .Labels.service }}){{ end }}{{ if .Labels.node }} ({{ .Labels.node }}){{ end }}: {{ .Annotations.summary }}
+          {{ end }}
+    # <<< B1_TELEGRAM
   - name: blackhole

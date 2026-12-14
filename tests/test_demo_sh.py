@@ -207,3 +207,14 @@ class VpnStopRetriesTests(unittest.TestCase):
         pause = int(re.search(r'VPN_STOP_RETRY_SLEEP:-(\d+)', text).group(1))
         hold = int(re.search(r'VPN_CUT_SECONDS:-(\d+)', text).group(1))
         self.assertGreater(tries * pause, hold + 60)
+
+
+class L30ScenarioTimingTests(unittest.TestCase):
+    """L30 (docs/rq2-protocol.md): 25% loss needs ~2-3 min of flips plus for: 2m, and the
+    "mem-high then db down" pair waits for HostHighMemory (for: 3m) before db goes down."""
+
+    def test_net_loss_lasts_seven_minutes_by_default(self):
+        self.assertIn('hold_s="${NET_LOSS_SECONDS:-420}"', DEMO.read_text(encoding="utf-8"))
+
+    def test_mem_hog_holds_eight_minutes(self):
+        self.assertIn("mem-hog.py -d 480", DEMO.read_text(encoding="utf-8"))

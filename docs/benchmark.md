@@ -81,6 +81,8 @@ Trong lúc benchmark, thẻ Telegram vẫn được gửi bình thường. Muố
 
 ## RQ2: so với Alertmanager cấu hình hoàn chỉnh (L26)
 
+> **L30:** bản cam kết đo cho Engine v2 (giả thuyết, cấu hình đối chứng B1/B2, kịch bản nhiều lỗi, đáp án, cách chấm) nằm ở `docs/rq2-protocol.md`. Phần dưới đây mô tả công cụ và kết quả v1.
+
 Engine phải hơn một Alertmanager **được cấu hình tốt**, không chỉ hơn Alertmanager thô. `src/tools/eval_rq2.py` cho cùng các cảnh báo thật của mỗi lần thử benchmark (bảng `episodes`) chạy qua ba cấu hình:
 
 | | Cấu hình | Nguồn |

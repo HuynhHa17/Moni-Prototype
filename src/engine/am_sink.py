@@ -3,7 +3,7 @@
 RQ2 arm B ("complete Alertmanager", deploy/vm1-monitoring/alertmanager/baseline/) runs on
 VM1 beside the real one and receives the same alerts from Prometheus. It must never page
 anyone, so its only receiver is this sink: one JSON line per notification,
-{"received_at": <epoch>, "body": <Alertmanager webhook payload>}, appended to AM_SINK_FILE.
+{"received_at": <epoch>, "arm": "B1"|"B2", "body": <Alertmanager webhook payload>}, appended to AM_SINK_FILE.
 eval_rq2.py reads the file and counts what arm B really sent per benchmark trial.
 
 Runs from the Engine image (same Python, same non-root user), never published on a host port.
@@ -20,6 +20,8 @@ from pathlib import Path
 
 MAX_BODY = 1024 * 1024
 DEFAULT_FILE = "/data/am-baseline.jsonl"
+# L30: B1 posts to /b1, B2 to /b2; /oncall is the L28 path, which was B1.
+ARMS = {"/b1": "B1", "/b2": "B2", "/oncall": "B1"}
 
 
 def make_server(address: tuple[str, int], path: Path) -> ThreadingHTTPServer:
@@ -47,7 +49,8 @@ def make_server(address: tuple[str, int], path: Path) -> ThreadingHTTPServer:
                 body = json.loads(raw)
             except ValueError:
                 return self._reply(400)
-            line = json.dumps({"received_at": time.time(), "body": body}, ensure_ascii=False)
+            arm = ARMS.get(self.path.rstrip("/"), "B1")
+            line = json.dumps({"received_at": time.time(), "arm": arm, "body": body}, ensure_ascii=False)
             with lock, path.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
             self._reply(200)

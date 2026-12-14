@@ -1,0 +1,74 @@
+# RQ2 · Alertmanager ĐỐI CHỨNG B2 "gom theo máy + tên cảnh báo" (L30).
+#
+# Cùng luật với B1 trừ hai chỗ, đổi để KHÔNG TRỄ và KHÔNG CHE lỗi thật:
+#   - group_by [host, alertname], group_interval 1m: lỗi thứ hai trên cùng máy có nhóm
+#     riêng, không phải chờ 5 phút như B1 (đổi lại: nhiều tin hơn);
+#   - luật 1: HostDown chỉ che tín hiệu "mất dấu" (exporter, target, probe, mạng chập chờn),
+#     không che cảnh báo "thấy hỏng" như WorkloadDatabaseDown hay ServiceHttpDown.
+# Chỉ ghi am-sink (/b2), không gửi tin cho ai. Xem docs/rq2-protocol.md.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: oncall
+  # Một nhóm cho mỗi (máy, tên cảnh báo): lỗi mới có tin riêng, cập nhật mỗi phút.
+  group_by: ['host', 'alertname']
+  group_wait: 30s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['alertname="Watchdog"']
+      receiver: blackhole
+      repeat_interval: 1m
+
+inhibit_rules:
+  # 1 (B2). Ping chết: chỉ che những gì cũng là "không thấy" (exporter, target, probe,
+  #    mạng chập chờn). Cảnh báo "thấy hỏng" của máy đó vẫn được gửi.
+  - source_matchers: ['alertname="HostDown"']
+    target_matchers: ['alertname=~"ExporterDown|TargetMissing|ProbeScrapeFailed|HostNetworkDegraded"']
+    equal: ['host']
+
+  # 2. AWS xác nhận EC2 hỏng: mọi cảnh báo khác của EC2 là hệ quả.
+  - source_matchers: ['alertname="CloudVmStatusCheckFailed"']
+    target_matchers: ['host="cloud-workload"', 'alertname!="CloudVmStatusCheckFailed"']
+
+  # 3. Đứt VPN: những gì đo qua Tailscale tới EC2 là mất quan sát, không phải EC2 hỏng.
+  - source_matchers: ['alertname="VpnTunnelDown"']
+    target_matchers: ['host="cloud-workload"', 'alertname=~"HostDown|ExporterDown|TargetMissing|ProbeScrapeFailed"']
+
+  # 3b (L30). Đứt VPN: ping qua Tailscale tới EC2 chập chờn cũng là mất quan sát.
+  - source_matchers: ['alertname="VpnTunnelDown"']
+    target_matchers: ['host="cloud-workload"', 'alertname="HostNetworkDegraded"']
+
+  # 4. PostgreSQL ngừng: container của nó vắng mặt là hệ quả.
+  - source_matchers: ['alertname="WorkloadDatabaseDown"']
+    target_matchers: ['alertname="ContainerDown"', 'container_label_com_docker_compose_service="postgres"']
+    equal: ['host']
+
+  # 5. Mất cAdvisor: không kết luận gì về container của máy đó.
+  - source_matchers: ['alertname="ExporterDown"', 'job="cadvisor"']
+    target_matchers: ['alertname=~"ContainerDown|ContainerHighMemory|ContainerRestarting"']
+    equal: ['host']
+
+  # 6. GPU rơi khỏi bus: nhiệt độ, ECC của nó không còn ý nghĩa.
+  - source_matchers: ['alertname="GpuLost"']
+    target_matchers: ['alertname=~"GpuOverheat|GpuEccDoubleBit"']
+    equal: ['host']
+
+  # 7. Mẫu chuẩn trong tài liệu Alertmanager: critical che warning cùng tên, cùng máy.
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: ['alertname', 'host']
+
+  # 8 (L30). PostgreSQL ngừng: container của nó khởi động lại hay ăn RAM là hệ quả.
+  - source_matchers: ['alertname="WorkloadDatabaseDown"']
+    target_matchers: ['alertname=~"ContainerRestarting|ContainerHighMemory"', 'container_label_com_docker_compose_service="postgres"']
+    equal: ['host']
+
+receivers:
+  - name: oncall
+    webhook_configs:
+      - url: http://am-sink:8080/b2   # chỉ ghi lại, không gửi tin cho ai
+        send_resolved: true
+  - name: blackhole
