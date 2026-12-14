@@ -209,3 +209,65 @@ class CompositeRunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def sink_line(t, arm, status, names, host="workload-vm2"):
+    alerts = [{"status": status, "labels": {"alertname": n, "host": host}} for n in names]
+    return {"received_at": T0 + t, "arm": arm, "body": {"status": status, "alerts": alerts}}
+
+
+def trial_record(name="w1_db_then_gpu", t0=T0, trial=1):
+    return {"composite": name, "trial": trial, "t0_iso": comp.bench._iso_from_epoch(t0)}
+
+
+class CompareTests(unittest.TestCase):
+    """L43: per-fault comparison Engine / B1 / B2 over the same composite trials."""
+
+    def test_b1_second_fault_waits_for_group_interval_engine_does_not(self):
+        sink = [sink_line(100, "B1", "firing", ["WorkloadDatabaseDown"]),
+                sink_line(400, "B1", "firing", ["GpuLost", "WorkloadDatabaseDown"]),
+                sink_line(100, "B2", "firing", ["WorkloadDatabaseDown"]),
+                sink_line(200, "B2", "firing", ["GpuLost"])]
+        ledger = [{"incident_id": 1, "ring": True, "root": "workload-db", "t": T0 + 72},
+                  {"incident_id": 2, "ring": True, "root": "gpu-0", "t": T0 + 180}]
+        incidents = [{"id": 1, "root": "workload-db"}, {"id": 2, "root": "gpu-0"}]
+        rows = comp.compare([trial_record()], sink, ledger, incidents)
+        gpu = {r["arm"]: r for r in rows if r["scenario"] == "gpu-lost"}
+        self.assertEqual(gpu["Engine"]["told_s"], 140.0)   # from its own start, t0 + 40
+        self.assertEqual(gpu["B1"]["told_s"], 360.0)
+        self.assertEqual(gpu["B2"]["told_s"], 160.0)
+        self.assertEqual(gpu["B1"]["mixed"], 1)            # arrived together with the db alert
+        self.assertEqual(gpu["B2"]["mixed"], 0)
+
+    def test_a_fault_never_named_by_an_arm_is_masked(self):
+        sink = [sink_line(80, "B1", "firing", ["VpnTunnelDown"], host="cloud-workload")]
+        ledger = [{"incident_id": 1, "ring": True, "root": "cloud-ingress", "t": T0 + 70},
+                  {"incident_id": 2, "ring": True, "root": "vpn-tunnel", "t": T0 + 85}]
+        incidents = [{"id": 1, "root": "cloud-ingress"}, {"id": 2, "root": "vpn-tunnel"}]
+        rows = comp.compare([trial_record("w2_vpn_and_caddy")], sink, ledger, incidents)
+        caddy = {r["arm"]: r for r in rows if r["scenario"] == "caddy-down"}
+        self.assertEqual((caddy["B1"]["masked"], caddy["B1"]["told_s"]), (1, comp.bench.NA))
+        self.assertEqual(caddy["Engine"]["masked"], 0)
+
+    def test_rings_count_every_message_of_an_arm_in_the_trial(self):
+        sink = [sink_line(100, "B1", "firing", ["WorkloadDatabaseDown"]),
+                sink_line(700, "B1", "resolved", ["WorkloadDatabaseDown"]),
+                sink_line(5000, "B1", "firing", ["WorkloadDatabaseDown"])]   # another trial
+        rows = comp.compare([trial_record()], sink, [], [])
+        b1 = [r for r in rows if r["arm"] == "B1"]
+        self.assertEqual({r["trial_rings"] for r in b1}, {2})
+
+    def test_summary_gives_medians_and_masked_counts_per_composite(self):
+        sink = [sink_line(100, "B1", "firing", ["WorkloadDatabaseDown"]),
+                sink_line(400, "B1", "firing", ["GpuLost", "WorkloadDatabaseDown"])]
+        rows = comp.compare([trial_record()], sink, [], [])
+        text = comp.render_compare(rows)
+        self.assertIn("w1_db_then_gpu", text)
+        self.assertIn("gpu-lost", text)
+        self.assertIn("360", text)
+
+    def test_the_run_records_when_each_step_really_started(self):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=deps, run_id="t")
+        self.assertEqual([f["started_s"] for f in rec["faults"]], [0.0, 40.0])
