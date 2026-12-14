@@ -2099,3 +2099,18 @@ class IngressTopologyTests(unittest.TestCase):
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["cloud-ingress"])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
+
+
+class LedgerFromEngineTests(unittest.TestCase):
+    """L31 · E0: the Engine hands the card's root and lock state to the notifier."""
+
+    def test_first_card_row_carries_the_incident_root_and_an_unlocked_root(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(30), severity="critical", host="srv-01"))
+        conn = store.connect(rig.db)
+        try:
+            row = conn.execute("SELECT kind, ring, root_cause, root_locked, severity FROM notification_log"
+                               " WHERE action = 'send' ORDER BY id LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(tuple(row), ("card", 1, "srv-01", 0, "critical"))
