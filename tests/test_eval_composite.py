@@ -286,3 +286,25 @@ class ReadRecordsTests(unittest.TestCase):
                 w.writerow({"composite": "w1_db_then_gpu", "trial": 1, "measure_error": 0, "faults": "[]"})
             kept = comp.read_records([str(path)])
         self.assertEqual([r["composite"] for r in kept], ["w1_db_then_gpu"])
+
+
+class HoldTests(unittest.TestCase):
+    """L45: --hold sets how long faults stay after the last detection (night 2 runs W1 with
+    360 s so that B1's group_interval delay is measured, not scored as 'not told')."""
+
+    def test_hold_is_a_parameter_of_the_trial(self):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=deps, run_id="t", hold_s=360)
+        stops = [(t, s) for t, s, a in deps.calls if a == "stop"]
+        self.assertEqual(stops, [(180 + 360, "gpu-lost"), (180 + 360, "db-down")])
+
+    def test_the_record_says_which_hold_was_used(self):
+        db = FakeDb()
+        rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=FakeDeps(db), run_id="t", hold_s=360)
+        self.assertEqual(rec["hold_s"], 360)
+        self.assertIn("hold_s", comp.FIELDS)
+
+    def test_cli_rejects_a_hold_past_the_fault_guards(self):
+        with self.assertRaises(SystemExit):
+            comp.main(["--dry-run", "-s", "w1_db_then_gpu", "--hold", "900"])
