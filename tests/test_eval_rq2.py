@@ -6,6 +6,8 @@ import importlib.util
 import sys
 import unittest
 import unittest.mock
+import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("eval_rq2", ROOT / "src/tools/eval_rq2.py")
@@ -150,32 +152,132 @@ class RealArmBTests(unittest.TestCase):
 
 
 class ShadowAlertmanagerWiringTests(unittest.TestCase):
-    """L28: the shadow Alertmanager gets every alert but can never page anyone."""
+    """L28/L30: two shadow Alertmanagers (B1, B2) get every alert; B1 may page only its own
+    Telegram group, B2 pages no one; both write every notification to am-sink."""
 
     def setUp(self):
         import yaml
         self.compose = yaml.safe_load((ROOT / "deploy/vm1-monitoring/compose.yaml").read_text(encoding="utf-8"))
         self.prom = yaml.safe_load((ROOT / "deploy/vm1-monitoring/prometheus/prometheus.yml").read_text(encoding="utf-8"))
-        self.base = yaml.safe_load((ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml")
-                                   .read_text(encoding="utf-8"))
+        self.b1 = yaml.safe_load(B1_FILE.read_text(encoding="utf-8"))
+        self.b2 = yaml.safe_load(B2_FILE.read_text(encoding="utf-8"))
 
-    def test_prometheus_sends_to_both_alertmanagers(self):
+    def test_prometheus_sends_to_all_three_alertmanagers(self):
         targets = [t for am in self.prom["alerting"]["alertmanagers"] for sc in am["static_configs"] for t in sc["targets"]]
-        self.assertEqual(sorted(targets), ["alertmanager-baseline:9093", "alertmanager:9093"])
+        self.assertEqual(sorted(targets), ["alertmanager-baseline-b2:9093", "alertmanager-baseline:9093", "alertmanager:9093"])
 
     def test_shadow_services_exist_publish_no_port_and_are_limited(self):
-        for name in ("alertmanager-baseline", "am-sink"):
+        for name in ("alertmanager-baseline", "alertmanager-baseline-b2", "am-sink"):
             svc = self.compose["services"][name]
             self.assertNotIn("ports", svc, name)
             self.assertIn("mem_limit", svc, name)
-        self.assertIn("alertmanager-baseline.yml", " ".join(self.compose["services"]["alertmanager-baseline"]["command"]))
 
-    def test_shadow_only_writes_to_the_sink(self):
-        text = (ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml").read_text(encoding="utf-8")
-        self.assertNotIn("telegram_configs", text)
-        hooks = [w["url"] for r in self.base["receivers"] for w in r.get("webhook_configs", [])]
-        self.assertEqual(hooks, ["http://am-sink:8080/oncall"])
-        self.assertTrue(all(w.get("send_resolved") for r in self.base["receivers"] for w in r.get("webhook_configs", [])))
+    def test_each_arm_writes_to_its_own_sink_path(self):
+        def hooks(doc):
+            return [w["url"] for r in doc["receivers"] for w in r.get("webhook_configs", [])]
+        self.assertEqual(hooks(self.b1), ["http://am-sink:8080/b1"])
+        self.assertEqual(hooks(self.b2), ["http://am-sink:8080/b2"])
+        for doc in (self.b1, self.b2):
+            self.assertTrue(all(w.get("send_resolved") for r in doc["receivers"] for w in r.get("webhook_configs", [])))
+
+    def test_b2_never_pages_anyone(self):
+        self.assertNotIn("telegram_configs", B2_FILE.read_text(encoding="utf-8"))
+
+    def test_b1_telegram_block_is_removed_when_no_chat_is_set(self):
+        import yaml
+        out = render_b1(chat_id="")
+        doc = yaml.safe_load(out)
+        self.assertFalse(any(r.get("telegram_configs") for r in doc["receivers"]))
+        self.assertEqual([w["url"] for r in doc["receivers"] for w in r.get("webhook_configs", [])], ["http://am-sink:8080/b1"])
+
+    def test_b1_telegram_goes_to_the_baseline_chat_only(self):
+        import yaml
+        doc = yaml.safe_load(render_b1(chat_id="-1009876543210"))
+        tg = [t for r in doc["receivers"] for t in r.get("telegram_configs", [])]
+        self.assertEqual([t["chat_id"] for t in tg], [-1009876543210])
+        self.assertEqual(tg[0]["bot_token_file"], "/etc/alertmanager/telegram_bot_token")
+        self.assertTrue(tg[0]["send_resolved"])
+
+    def test_b1_render_refuses_a_chat_id_that_is_not_a_number(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            render_b1(chat_id="-100; rm -rf /")
+
+
+B1_FILE = ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline.yml"
+B2_FILE = ROOT / "deploy/vm1-monitoring/alertmanager/baseline/alertmanager-baseline-b2.yml"
+RENDER = ROOT / "deploy/vm1-monitoring/alertmanager/baseline/render-b1.sh"
+
+
+def render_b1(chat_id: str) -> str:
+    import os, tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "b1.yml"
+        subprocess.run(["sh", str(RENDER), str(B1_FILE), str(out)], check=True, capture_output=True,
+                       env={**os.environ, "AM_B1_CHAT_ID": chat_id})
+        return out.read_text(encoding="utf-8")
+
+
+def alert_at(name, start, end, **labels):
+    return alert(name, start, end, **labels)
+
+
+def first_time_told(res, name):
+    """Second at which the arm first notified `name` as firing (None: never)."""
+    for t, names in res.sent:
+        if name in names:
+            return t
+    return None
+
+
+class PreRegisteredB1B2Tests(unittest.TestCase):
+    """L30: predictions written BEFORE Engine v2 (docs/rq2-protocol.md). The simulator follows
+    Alertmanager v0.28.1: an inhibited alert still inhibits others (inhibit/inhibit.go)."""
+
+    def setUp(self):
+        self.b1 = rq2.load_config(B1_FILE)
+        self.b2 = rq2.load_config(B2_FILE)
+
+    def test_configs_are_what_the_protocol_says(self):
+        self.assertEqual((self.b1.group_by, self.b1.group_wait, self.b1.group_interval), (["host"], 30, 300))
+        self.assertEqual((self.b2.group_by, self.b2.group_wait, self.b2.group_interval), (["host", "alertname"], 30, 60))
+        self.assertEqual(len(self.b1.inhibit), 9)
+
+    def test_w1_second_fault_on_the_same_host_waits_for_group_interval_in_b1_only(self):
+        a = [alert_at("WorkloadDatabaseDown", 0, 900, host="workload-vm2", severity="critical", moni_state="down"),
+             alert_at("GpuLost", 40, 900, host="workload-vm2", severity="critical", moni_state="down")]
+        b1, b2 = rq2.simulate_alertmanager(a, self.b1), rq2.simulate_alertmanager(a, self.b2)
+        self.assertGreaterEqual(first_time_told(b1, "GpuLost"), 300)
+        self.assertLessEqual(first_time_told(b2, "GpuLost"), 75)
+
+    def test_w2_icmp_loss_hides_a_dead_database_in_b1_not_b2(self):
+        a = [alert_at("HostDown", 0, 400, host="workload-vm2", severity="critical", moni_state="down"),
+             alert_at("WorkloadDatabaseDown", 10, 400, host="workload-vm2", severity="critical", moni_state="down")]
+        self.assertIsNone(first_time_told(rq2.simulate_alertmanager(a, self.b1), "WorkloadDatabaseDown"))
+        self.assertIsNotNone(first_time_told(rq2.simulate_alertmanager(a, self.b2), "WorkloadDatabaseDown"))
+
+    def test_w2_an_inhibited_hostdown_still_hides_caddy_in_b1(self):
+        a = [alert_at("VpnTunnelDown", 0, 300, node="vpn-tunnel", severity="warning", moni_state="down"),
+             alert_at("HostDown", 15, 300, host="cloud-workload", severity="critical", moni_state="down"),
+             alert_at("ServiceHttpDown", 5, 300, host="cloud-workload", service="cloud-ingress", severity="critical",
+                      moni_state="down")]
+        b1, b2 = rq2.simulate_alertmanager(a, self.b1), rq2.simulate_alertmanager(a, self.b2)
+        self.assertIsNone(first_time_told(b1, "HostDown"))
+        self.assertIsNone(first_time_told(b1, "ServiceHttpDown"))
+        self.assertIsNone(first_time_told(b2, "HostDown"))
+        self.assertIsNotNone(first_time_told(b2, "ServiceHttpDown"))
+
+    def test_rule_3b_vpn_cut_hides_network_degraded_on_ec2(self):
+        a = [alert_at("VpnTunnelDown", 0, 300, node="vpn-tunnel", severity="warning"),
+             alert_at("HostNetworkDegraded", 20, 300, host="cloud-workload", severity="warning", moni_state="anomaly")]
+        for cfg in (self.b1, self.b2):
+            self.assertIsNone(first_time_told(rq2.simulate_alertmanager(a, cfg), "HostNetworkDegraded"))
+
+    def test_rule_8_dead_database_hides_its_container_restarts(self):
+        a = [alert_at("WorkloadDatabaseDown", 0, 600, host="workload-vm2", severity="critical"),
+             alert_at("ContainerRestarting", 20, 600, host="workload-vm2", severity="warning",
+                      container_label_com_docker_compose_service="postgres")]
+        for cfg in (self.b1, self.b2):
+            self.assertIsNone(first_time_told(rq2.simulate_alertmanager(a, cfg), "ContainerRestarting"))
 
 
 class LoadSinkTests(unittest.TestCase):

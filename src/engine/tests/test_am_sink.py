@@ -27,8 +27,8 @@ class SinkTests(unittest.TestCase):
         self.server.server_close()
         self.dir.cleanup()
 
-    def post(self, body: bytes):
-        req = urllib.request.Request(self.url + "/oncall", data=body, method="POST",
+    def post(self, body: bytes, path: str = "/oncall"):
+        req = urllib.request.Request(self.url + path, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         return urllib.request.urlopen(req, timeout=5).status
 
@@ -58,6 +58,13 @@ class SinkTests(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 413)
         conn.close()
         self.assertFalse(self.path.exists())
+
+    def test_each_line_says_which_shadow_alertmanager_sent_it(self):
+        body = json.dumps({"status": "firing", "alerts": []}).encode()
+        for path in ("/b1", "/b2", "/oncall"):
+            self.assertEqual(self.post(body, path), 200)
+        arms = [json.loads(x)["arm"] for x in self.path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(arms, ["B1", "B2", "B1"])  # /oncall is the L28 path, which was B1
 
 
 if __name__ == "__main__":
