@@ -45,6 +45,8 @@ Lab scenarios (aliases in parentheses):
   mem-high            (host_high_memory)         Hold VM2 RAM until ~94% used for 5 minutes (1 anomaly card HostHighMemory)
   container-oom       (container_oom)            Hold ~82% of postgres mem_limit, then overflow it (ContainerHighMemory, then HostOomKill)
   net-loss            (network_loss)             25% packet loss on VM2 for 5 minutes, undoes itself (1 anomaly card HostNetworkDegraded)
+  icmp-drop           (icmp_drop)                VM2 drops only ping from VM1 (exporters still scraped): 1 'mất quan sát' card, not an outage
+  vm2-net-cut         (vm2_net_cut)              VM2 dark to VM1 except SSH (ICMP + every TCP port, Docker ports too): root workload-vm2
 EOF
 }
 
@@ -449,6 +451,31 @@ case "$CMD" in
       print_eta "HostNetworkDegraded (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–5 phút (ICMP thành công ~75% < 90% và trạng thái ping lật ít nhất 3 lần trong 5 phút, rồi for: 2m); tự gỡ mất gói sau ${hold_s}s."
     else
       run_vm2 "pkill -f '[m]oni_net_loss_guard' 2>/dev/null || true; IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc del dev \$IF root netem 2>/dev/null || true"
+    fi
+    ;;
+
+  icmp-drop|icmp_drop|vm2-net-cut|vm2_net_cut)
+    # L36: chaos/netcut.sh keeps its rules in its own iptables chains, always lets tcp/22
+    # through and removes itself after hold_s. VM2's narrow sudoers rule names it by path.
+    if [[ "$CMD" == icmp-drop || "$CMD" == icmp_drop ]]; then
+      mode=icmp; hold_s="${ICMP_DROP_SECONDS:-300}"
+    else
+      mode=full; hold_s="${VM2_NET_CUT_SECONDS:-240}"
+    fi
+    if [[ "$ACTION" == "start" ]]; then
+      vm1_ips="${MONI_VM1_IPS:-$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9.]+$' | grep -Ev '^(127\.|172\.(1[6-9]|2[0-9]|3[01])\.)' | tr '\n' ' ')}"
+      if [[ -z "${vm1_ips// /}" ]]; then
+        echo "[ERROR] Không tìm được IP của VM1 (đặt MONI_VM1_IPS=\"<ip LAN> <ip Tailscale>\")." >&2
+        exit 1
+      fi
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/netcut.sh ${mode} start ${hold_s} ${vm1_ips}"
+      if [[ "$mode" == icmp ]]; then
+        print_eta "HostDown (ICMP) dự kiến bật sau khoảng 60–75 giây; node-exporter, cAdvisor, postgres-exporter vẫn sống nên Engine ra thẻ 'mất quan sát' tại workload-vm2, không phải sự cố; tự gỡ sau ${hold_s}s."
+      else
+        print_eta "HostDown và ExporterDown các job VM2 dự kiến bật sau khoảng 60–75 giây; Engine nâng workload-vm2 lên DOWN (mọi đường chết); tự gỡ sau ${hold_s}s, SSH vẫn vào được."
+      fi
+    else
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/netcut.sh stop"
     fi
     ;;
 

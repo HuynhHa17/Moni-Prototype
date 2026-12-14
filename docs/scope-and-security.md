@@ -33,7 +33,7 @@ Mọi credential đều **riêng cho lab**, không có credential sản xuất. 
 | `POSTGRES_PASSWORD` (Engine), `GRAFANA_PG_PASSWORD` | VM1 `.env` (0600) | Grafana dùng vai trò `grafana_ro`: **chỉ đọc**, phiên mặc định read-only, không `COPY ... PROGRAM` | root, chủ repo |
 | `WORKLOAD_PG_PASSWORD`, `WORKLOAD_PG_EXPORTER_PASSWORD` | VM2 `.env` (0600) | Exporter dùng vai trò `exporter` chỉ có `pg_monitor`, tối đa 2 kết nối | root, chủ repo |
 | `GF_SECURITY_ADMIN_PASSWORD` | VM1 `.env` (0600) | Quản trị Grafana; Grafana chỉ nghe trên địa chỉ lab | root, chủ repo |
-| SSH key `moni_lab` | VM1 `~/.ssh` của chủ repo | Khoá dùng cho VM2 và EC2 với ràng buộc `from=` IP Tailscale của VM1; trên VM2, sudo không mật khẩu chỉ cho `docker`, `tc` và `disktest.sh` | chủ repo, root của VM1 |
+| SSH key `moni_lab` | VM1 `~/.ssh` của chủ repo | Khoá dùng cho VM2 và EC2 với ràng buộc `from=` IP Tailscale của VM1; trên VM2, sudo không mật khẩu chỉ cho `docker`, `tc`, `disktest.sh` và `netcut.sh` (L36, chỉ thêm/xoá chain riêng `MONI_NETCUT_*`, luôn cho qua tcp/22, tự gỡ sau tối đa 600 s) | chủ repo, root của VM1 |
 
 **Khi một credential bị lộ:** thu hồi ngay tại nơi cấp (BotFather, IAM, healthchecks.io), tạo cái mới, ghi vào đúng file trên máy rồi restart dịch vụ đọc nó. Không dán credential vào chat, ảnh chụp màn hình hay issue.
 
