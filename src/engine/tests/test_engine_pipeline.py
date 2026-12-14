@@ -2567,3 +2567,37 @@ class LostObservationStaysTests(unittest.TestCase):
         self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:workload-vm2"])
         self.assertFalse([c for c in rig.tg.calls if "[CRITICAL]" in str(c[2])])
         self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_a_lost_observation_does_not_reopen_a_recent_host_outage(self):
+        """Lab 14/12 10:3x: #193 (wrongly CRITICAL) was in its recovery hold when ping was
+        blocked again. HostDown is the same signal on the same root, so ENG-10 took it as a
+        flap and reopened #193 in red, although E1 had just seen VM2 alive."""
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_ISOLATED)   # a real VM2 outage first
+        host = alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                     severity="critical", moni_state="down")
+        rig.send(host)
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in VM2_ISOLATED]
+        rig.send(alert("HostDown", "fp-vm2", at(0), status="resolved", ends=at(120), host="workload-vm2",
+                       job="icmp", severity="critical", moni_state="down"))
+        for _ in range(20):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        self.assertEqual(rig.incidents()[0]["status"], "resolved")
+        rig.engine.evidence_probe.series = VM2_PING_BLOCKED                  # 5 min later: ping only
+        rig.send(alert("HostDown", "fp-vm2", at(420), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        for _ in range(8):   # many rounds: the 10:33:21 step ("lỗi lại trong lúc hồi phục") too
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        state = {i["root_cause"]: i["status"] for i in rig.incidents()}
+        self.assertEqual(state.get("workload-vm2"), "resolved", "không mở lại sự cố VM2 chết")
+        self.assertEqual(state.get("anomaly:workload-vm2"), "open")
+        self.assertFalse([c for c in rig.tg.of("reply") if "mở lại" in c[2]])
+        vm2_msg = rig.tg.of("send")[0][1]
+        self.assertFalse([e for e in rig.tg.of("edit") if e[1] == vm2_msg and "[CRITICAL]" in e[2]
+                          and e[3] > parse_time(at(420))])
