@@ -397,6 +397,12 @@ def _minutes_between(start: str | None, end: str | None) -> str:
         return "?"
 
 
+def _label_signal(label, name: str) -> str:
+    """alert@node with the node shown through the card's labeler."""
+    alert, sep, node = name.partition("@")
+    return f"{alert}@{label(node)}" if sep else name
+
+
 def render_card(card: dict) -> str:
     """Plain text of an incident card (compact SRE layout, no empty-row noise)."""
     severity = (card.get("severity") or "warning").lower()
@@ -435,6 +441,14 @@ def render_card(card: dict) -> str:
 
     if card.get("evidence_note"):
         lines.append(f"• Bằng chứng: {card['evidence_note']}")  # L32 · E1
+    precursors = card.get("precursors") or []
+    if precursors:
+        # L34 · E3: shown as an earlier sign on the same branch, never as the cause.
+        shown = []
+        for item in precursors[:4]:
+            name, _, since = str(item).partition(" ")
+            shown.append(f"{_label_signal(label, name)} (từ {_format_clock(since)})" if since else name)
+        lines.append(f"• Dấu hiệu từ trước: {', '.join(shown)}")
     alerts = card.get("alerts") or []
     if alerts:
         shown = alerts[:6]

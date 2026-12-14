@@ -69,6 +69,15 @@ SEVERITY_ORDER = ("info", "warning", "critical")
 # L12: AlertmanagerNotificationFailed is about the path to the Engine: telegram-direct only.
 BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing",
                            "AlertmanagerNotificationFailed"})
+# L34 · E3 precursor: an anomaly on the root node or one of its operational ancestors
+# that started at least PRECURSOR_MIN_LEAD before the outage's t0 (and no more than
+# PRECURSOR_WINDOW before it), still firing at t0 or cleared at most PRECURSOR_MAX_GAP
+# before it, is shown on the outage card as an earlier sign. It is a time-and-DAG
+# heuristic: the card never calls it the cause. An anomaly that starts after the
+# outage (e.g. packet loss whose for: 2m makes it fire later) is never a precursor.
+PRECURSOR_WINDOW = 1800.0
+PRECURSOR_MIN_LEAD = 15.0
+PRECURSOR_MAX_GAP = 300.0
 # Recovery stagger: when a root recovers, its former symptoms may still fire
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
@@ -120,6 +129,7 @@ class IncidentView:
     closed_at: str | None = None
     close_note: str | None = None
     evidence_note: str = ""   # L32 · E1: what the raw-metric snapshot showed
+    precursors: list = field(default_factory=list)   # L34 · E3: "alert@node HH:MM:SS"
 
     @property
     def kind(self) -> str:
@@ -141,6 +151,7 @@ class IncidentView:
             "closed_at": self.closed_at,
             "close_note": self.close_note,
             "evidence_note": self.evidence_note,
+            "precursors": list(self.precursors),
         }
 
     def text(self) -> str:
@@ -620,6 +631,24 @@ class Engine:
         """Nodes whose anomalies belong with the incident of ``root``."""
         return {root} | affected | descendants(self.dag, root)
 
+    def _precursors(self, conn, root: str, t0_text) -> list:
+        """L34 · E3: anomalies on ``root`` or its ancestors that began before the outage."""
+        if not t0_text or root not in self.dag.nodes:
+            return []
+        t0 = parse_time(t0_text)
+        branch = {root} | set(self.dag.ancestors(root))
+        found = []
+        for ep in store.episodes_started_between(conn, format_time(t0 - PRECURSOR_WINDOW),
+                                                 format_time(t0 - PRECURSOR_MIN_LEAD)):
+            if not self._is_anomaly(ep) or self.node_of(ep["labels"]) not in branch:
+                continue
+            if ep["ends_at"] and ep["status"] == "resolved" and parse_time(ep["ends_at"]) < t0 - PRECURSOR_MAX_GAP:
+                continue
+            name = f"{ep['alertname']}@{self.node_of(ep['labels'])}"
+            if all(not p.startswith(name + " ") for p in found):
+                found.append(f"{name} {ep['starts_at']}")
+        return found
+
     def _observe(self, episodes: list, *, channel_down: bool = False):
         states = []
         for ep in episodes:
@@ -977,6 +1006,8 @@ class Engine:
                 dag_version=inc["dag_version"],
             )
             view.evidence_note = self._evidence_notes.get(root, "")
+            if root == node:
+                view.precursors = self._precursors(conn, root, inc["t0"])
             views[inc_id] = view
             claimed.add(inc_id)
             return view
@@ -1137,6 +1168,7 @@ class Engine:
                         stabilized_by_timeout=inc["stabilized_by_timeout"],
                         dag_version=inc["dag_version"],
                         recovering_since=since, consequences=consequences,
+                        precursors=self._precursors(conn, root, inc["t0"]),
                     )
                     claimed.add(inc["id"])
                     continue
@@ -1169,6 +1201,7 @@ class Engine:
                 superseded_root=successor.root_cause if successor else "",
                 recovering_since=since, residual=residual_names, closed_at=stamp,
                 close_note=close_note,
+                precursors=[] if still_abnormal else self._precursors(conn, root, inc["t0"]),
             )
             views[inc["id"]] = view
         simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))

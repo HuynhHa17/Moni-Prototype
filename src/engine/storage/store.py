@@ -665,6 +665,17 @@ def firing_episodes(conn) -> list[dict]:
     return out
 
 
+def episodes_started_between(conn, lo, hi) -> list[dict]:
+    """L34 · E3: every episode (firing or resolved) that started in [lo, hi), oldest first."""
+    rows = _run(conn,
+                "SELECT id, alertname, starts_at, ends_at, status, labels_json FROM episodes"
+                f" WHERE starts_at >= ? AND starts_at < ? AND {NOT_SEED_EPISODE}"
+                " ORDER BY starts_at, id",
+                (lo, hi), fetch="all")
+    return [{"id": int(r[0]), "alertname": r[1], "starts_at": _as_text_time(r[2]),
+             "ends_at": _as_text_time(r[3]), "status": r[4], "labels": _as_json(r[5])} for r in rows]
+
+
 def set_forced_unknown(conn, fingerprints) -> None:
     fps = sorted({str(fp) for fp in fingerprints if fp})
     for fp in fps:
