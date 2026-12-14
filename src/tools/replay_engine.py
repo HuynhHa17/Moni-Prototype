@@ -155,7 +155,19 @@ def _watchdog(now: float) -> dict:
             "labels": labels, "annotations": {}}
 
 
+# Windows written by demo.sh carry the demo name (one fault, scenario label of its case).
+DEMO_EXPECTED = {
+    "vpn-cut": ("vpn-tunnel",), "db-down": ("workload-db",), "caddy-down": ("cloud-ingress",),
+    "gpu-lost": ("gpu-0",), "gpu-overheat": ("anomaly:gpu-0",), "gpu-ecc": ("anomaly:gpu-0",),
+    "disk-full": ("anomaly:workload-vm2",), "cpu-high": ("anomaly:workload-vm2",),
+    "mem-high": ("anomaly:workload-vm2",), "net-loss": ("anomaly:workload-vm2",),
+    "icmp-drop": ("anomaly:workload-vm2",), "vm2-net-cut": ("workload-vm2",),
+}
+
+
 def _expected(scenario: str) -> tuple:
+    if scenario in DEMO_EXPECTED:
+        return DEMO_EXPECTED[scenario]
     if scenario in comp.COMPOSITES:
         return comp.COMPOSITES[scenario].expected_roots
     if scenario in bench.SCENARIOS:

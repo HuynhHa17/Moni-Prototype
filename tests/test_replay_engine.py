@@ -103,6 +103,14 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(replay.parse_time(fixed[3]["received_at"]), replay.parse_time("2026-12-14T03:23:45.740Z"))
         self.assertEqual(replay.parse_time(fixed[3]["starts_at"]), replay.parse_time("2026-12-14T03:23:45.700Z"))
 
+    def test_demo_windows_are_scored_by_their_demo_name(self):
+        dump = [dict(x, scenario="vpn-cut") if x["type"] == "window" else x for x in vpn_cut_dump()]
+        row = replay.score(dump, replay.run(dump, "v2"), "v2")[0]
+        self.assertEqual((row["expected_roots"], row["roots_ok"]), ("vpn-tunnel", 1))
+        demo = (ROOT / "demo.sh").read_text()
+        for name in replay.DEMO_EXPECTED:
+            self.assertRegex(demo, rf"\n  (\S+\|)*{name}(\|\S+)*\)\n")
+
     def test_replay_does_not_touch_the_network(self):
         engine = replay.build_engine(vpn_cut_dump(), "v2", Path(tempfile.mkdtemp()) / "x.db")
         self.assertFalse(getattr(engine.notifier.telegram, "real", True))
