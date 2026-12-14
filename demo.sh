@@ -423,8 +423,8 @@ case "$CMD" in
 
   mem-high|host_high_memory)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -d 300 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 &"
-      print_eta "HostHighMemory (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–3,5 phút (RAM dùng ~94% > 90%, for: 3m); tự trả RAM sau 5 phút."
+      run_vm2 "cd ~/Moni-Prototype && nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -d 480 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 &"
+      print_eta "HostHighMemory (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–3,5 phút (RAM dùng ~94% > 90%, for: 3m); tự trả RAM sau 8 phút."
     else
       run_vm2 "pkill -f '[m]em-hog.py' 2>/dev/null || true"
     fi
@@ -444,9 +444,9 @@ case "$CMD" in
     # tc is in VM2's narrow sudoers rule. The guard undoes the loss after hold_s even if nobody
     # runs stop (25% loss still lets SSH through, but nobody should have to rely on that).
     if [[ "$ACTION" == "start" ]]; then
-      hold_s="${NET_LOSS_SECONDS:-300}"
+      hold_s="${NET_LOSS_SECONDS:-420}"
       run_vm2 "IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc replace dev \$IF root netem loss 25% && echo \"net-loss: 25% loss on \$IF for ${hold_s}s\" 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos && nohup bash -c \"exec -a moni_net_loss_guard bash -c 'sleep ${hold_s}; sudo tc qdisc del dev \$IF root netem && echo net-loss: removed 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos'\" >/dev/null 2>&1 </dev/null &"
-      print_eta "HostNetworkDegraded (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 2,5–3 phút (ICMP thành công ~75% < 90%, for: 2m); tự gỡ mất gói sau ${hold_s}s."
+      print_eta "HostNetworkDegraded (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–5 phút (ICMP thành công ~75% < 90% và trạng thái ping lật ít nhất 3 lần trong 5 phút, rồi for: 2m); tự gỡ mất gói sau ${hold_s}s."
     else
       run_vm2 "pkill -f '[m]oni_net_loss_guard' 2>/dev/null || true; IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc del dev \$IF root netem 2>/dev/null || true"
     fi
