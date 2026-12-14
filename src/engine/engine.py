@@ -793,6 +793,19 @@ class Engine:
                 blinded_into.setdefault(child, src)
         roots = [r for r in raw_roots if r not in observer_folded_into and r not in blinded_into]
         root_set = set(roots)
+        # L44: a node blinded only because its observation channel is dead explains nothing.
+        # A descendant still seen DOWN over an independent path (Caddy over the public
+        # /healthz while the tunnel to EC2 is cut) is a root of its own, unless a confirmed
+        # DOWN ancestor explains it. A node UNKNOWN by its own signal (switch unreachable)
+        # is not blinded and keeps absorbing its children, as before.
+        for src, child in self.dag.observations:
+            if obs.get(src) != DOWN or obs.get(child) == DOWN:
+                continue
+            for node in sorted(descendants(self.dag, child)):
+                if (node not in root_set and obs.get(node) == DOWN
+                        and not any(obs.get(a) == DOWN for a in self.dag.ancestors(node))):
+                    roots.append(node)
+                    root_set.add(node)
 
         by_root = {inc["root_cause"]: inc for inc in open_incs.values()}
         views: dict[int, IncidentView] = {}
@@ -869,7 +882,7 @@ class Engine:
             live_scope = set()
             for root in roots:
                 if root not in waiting:
-                    live_scope |= self._anomaly_scope(root, {n for n, _ in attribution.impact[root]})
+                    live_scope |= self._anomaly_scope(root, {n for n, _ in attribution.impact.get(root, set())})
             homes = list(recovering.values()) + list(reopenable.values())
             for node in list(anomalies):
                 keep = []
@@ -928,7 +941,7 @@ class Engine:
             for root in roots:
                 if root in waiting:
                     continue  # skipped this round: the anomaly must not vanish with it
-                affected = {n for n, _ in attribution.impact[root]}
+                affected = {n for n, _ in attribution.impact.get(root, set())}
                 if node in self._anomaly_scope(root, affected):
                     home = root
                     break
@@ -1040,7 +1053,7 @@ class Engine:
             blinded = {child for child, src in blinded_into.items() if src == root}
             if blinded:
                 radius["unknown"] = sorted(set(radius.get("unknown", [])) | blinded)
-            affected = {n for n, _ in attribution.impact[root]}
+            affected = {n for n, _ in attribution.impact.get(root, set())}
             watched = {child for src, child in self.dag.observations if src == root}
             watched_symptoms = watched - root_set
             folded_observers = {obs_node for obs_node, target in observer_folded_into.items() if target == root}

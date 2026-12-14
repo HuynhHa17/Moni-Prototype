@@ -2653,11 +2653,14 @@ class SeenDownUnderAnUnknownParentTests(unittest.TestCase):
     incident and Caddy only came back as its own card ~270 s later, after the tunnel. An
     UNKNOWN parent explains nothing; a node seen down under it stays a root."""
 
-    def test_correlator_keeps_a_seen_down_child_of_an_unknown_parent_as_root(self):
+    def test_the_rule_lives_in_the_engine_not_in_the_correlator(self):
+        """The correlator alone cannot tell 'blind because the channel died' from 'UNKNOWN by
+        its own signal' (a switch that stopped answering, which must keep absorbing the
+        server that lost its link: SwitchAndPowerGroupTests). The Engine knows the channel."""
         dag = _lab_dag_gpu()
         obs = {"vpn-tunnel": correlator.DOWN, "cloud-workload": correlator.UNKNOWN,
                "cloud-ingress": correlator.DOWN}
-        self.assertEqual(sorted(correlator.find_roots(dag, obs)), ["cloud-ingress", "vpn-tunnel"])
+        self.assertNotIn("cloud-ingress", correlator.find_roots(dag, obs))
 
     def test_a_child_of_a_confirmed_down_parent_is_still_its_symptom(self):
         dag = _lab_dag_gpu()
