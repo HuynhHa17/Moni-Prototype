@@ -2228,3 +2228,42 @@ class EvidencePipelineTests(unittest.TestCase):
         rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
                        severity="critical", moni_state="down"))
         self.assertEqual(rig.engine.evidence_probe.calls, 0)
+
+
+class EvidenceRecoveryTailTests(unittest.TestCase):
+    """L32b, lab 14/12 09:27-09:31 (#189/#190). E1 put the first card on vpn-tunnel at once
+    (no relocation), but two flaws showed:
+    1. the card rang twice: HostDown (critical) of EC2, an UNKNOWN node, raised the
+       channel's card to CRITICAL 4 s after it was sent, because the channel had no alert
+       of its own yet (L17 counts UNKNOWN signals when nothing else is there);
+    2. when the tunnel came back, VpnTunnelDown was still firing for ~50 s while the raw
+       metrics already showed EC2 alive; E1 moved EC2's blind alerts out of #189 into a new
+       "lost observation" card #190 (one more ring)."""
+
+    def cut(self):
+        rig = Rig(self, dag=_lab_dag())
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT)
+        rig.send(alert("ExporterDown", "fp-exp", at(30), host="cloud-workload", path="tailscale", job="node",
+                       severity="warning", moni_state="unknown"))
+        rig.clock.advance(3)
+        rig.send(alert("HostDown", "fp-cld", at(33), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        return rig
+
+    def test_an_unknown_node_does_not_raise_the_channel_card_found_from_evidence(self):
+        rig = self.cut()
+        self.assertEqual(rig.tg.of("reply"), [])
+        self.assertIn("[WARNING]", rig.tg.of("send")[0][2])
+
+    def test_blind_alerts_of_an_open_incident_stay_there_when_the_host_is_seen_again(self):
+        rig = self.cut()
+        rig.clock.advance(4)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(37), node="vpn-tunnel", moni_state="down"))
+        rig.clock.advance(150)
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in EC2_CUT]  # tunnel back
+        rig.clock.advance(25)
+        rig.engine.tick()
+        rig.send(alert("HostDown", "fp-cld", at(33), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["vpn-tunnel"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
