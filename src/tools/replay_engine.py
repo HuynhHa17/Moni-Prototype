@@ -195,6 +195,8 @@ def score(dump: list, db_path: Path, variant: str) -> list[dict]:
             hi = parse_time(windows[index + 1]["started_at"]) - WINDOW_SLACK_S
         else:
             hi = float("inf")
+        if not any(lo <= parse_time(ev["received_at"]) <= hi for ev in _of(dump, "event")):
+            continue  # outside the exported range: not measured, not a 0
         mine = {int(i): root for i, root, t0 in incidents if lo <= parse_time(t0) <= hi}
         rings = [(int(iid), root, parse_time(at)) for iid, kind, ring, root, at in ledger
                  if int(iid) in mine and ring]
