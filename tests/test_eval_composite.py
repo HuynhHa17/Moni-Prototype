@@ -103,6 +103,18 @@ class CompositeCatalogTests(unittest.TestCase):
                         self.assertIn(f"alert: {step.after}", rules)
 
 
+    def test_nothing_needs_ssh_to_ec2_after_the_tunnel_is_cut(self):
+        """Lab 14/12 14:32: 'caddy-down start' runs over SSH to EC2, which rides the Tailscale
+        tunnel: started 10 s after vpn-cut it failed 3/3 (exit 255). EC2 steps go first."""
+        ec2_steps = {"caddy-down"}
+        for c in comp.COMPOSITES.values():
+            names = [s.scenario for s in c.steps]
+            if "vpn-cut" in names:
+                cut = names.index("vpn-cut")
+                with self.subTest(composite=c.name):
+                    self.assertFalse(ec2_steps & set(names[cut + 1:]))
+
+
 class CompositeRunTests(unittest.TestCase):
     def run_one(self, name, cards=None):
         db = FakeDb()
@@ -163,8 +175,8 @@ class CompositeRunTests(unittest.TestCase):
 
     def test_a_first_card_on_the_wrong_root_is_scored_wrong(self):
         rec, _, _ = self.run_one("w2_vpn_and_caddy", cards={
-            "vpn-cut": [(1, "vpn-tunnel", 60, {"first_root": "cloud-workload"})],
             "caddy-down": [(2, "cloud-ingress", 72, {})],
+            "vpn-cut": [(1, "vpn-tunnel", 60, {"first_root": "cloud-workload"})],
         })
         faults = {f["root"]: f for f in rec["faults"]}
         self.assertEqual(faults["vpn-tunnel"]["first_root_ok"], 0)
