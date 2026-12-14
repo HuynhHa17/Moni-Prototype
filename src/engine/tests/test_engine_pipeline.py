@@ -2446,3 +2446,98 @@ class TimeOrderTests(unittest.TestCase):
                        severity="critical", moni_state="down"))
         db = next(s[2] for s in rig.tg.of("send") if "gốc: workload-db" in s[2])
         self.assertNotIn("Dấu hiệu từ trước", db)
+
+
+EC2_CADDY_DOWN = [
+    _series("probe_success", 1, job="vpn-tunnel", host="cloud-workload", node="vpn-tunnel", path="tailscale"),
+    _series("up", 1, job="node", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 1, job="icmp", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 0, job="http", host="cloud-workload", service="cloud-ingress", path="public"),
+]
+VM2_FLAPPING = [dict(x, min=0.0, max=1.0) for x in VM2_PING_BLOCKED]
+
+
+class MinimalRootSetTests(unittest.TestCase):
+    """L35 · E4 (docs/rq2-protocol.md §5): the smallest set of roots that explains every
+    'seen broken' signal and every node E1 lifted to DOWN, moved only while unlocked.
+    Lab scenario: VM2 cut off from VM1 (vm2-net-cut.sh) while Caddy on EC2 is down."""
+
+    def rig(self, series):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(series)
+        return rig
+
+    def exporter_down(self, service, job, start):
+        return alert("ExporterDown", f"fp-{job}", start, host="workload-vm2", service=service, job=job,
+                     severity="warning", moni_state="unknown")
+
+    def caddy_down(self, start):
+        return alert("ServiceHttpDown", "fp-caddy", start, host="cloud-workload", service="cloud-ingress",
+                     path="public", severity="critical", moni_state="down")
+
+    def open_roots(self, rig):
+        return sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "resolved")
+
+    def test_vm2_cut_and_caddy_down_give_exactly_two_roots(self):
+        rig = self.rig(VM2_ISOLATED + EC2_CADDY_DOWN)
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)),
+                 self.exporter_down("postgres-exporter", "postgres", at(0)),
+                 self.caddy_down(at(0)))
+        rig.clock.advance(15)
+        rig.send(alert("HostDown", "fp-vm2", at(15), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(self.open_roots(rig), ["cloud-ingress", "workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_children_of_the_lifted_host_are_its_symptoms_not_roots(self):
+        rig = self.rig(VM2_ISOLATED)
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)),
+                 self.exporter_down("postgres-exporter", "postgres", at(0)))
+        self.assertEqual(self.open_roots(rig), ["workload-vm2"])
+        card = rig.tg.of("send")[0][2]
+        self.assertIn("gốc: workload-vm2", card)
+
+    def test_undecided_evidence_first_then_dead_moves_the_unlocked_card_to_the_host(self):
+        """The first ExporterDown arrives while the 30 s window still holds live samples;
+        20 s later every path is dead. One card, moved to the host, no second ring."""
+        rig = self.rig(VM2_FLAPPING)
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)))
+        rig.clock.advance(25)
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(self.exporter_down("postgres-exporter", "postgres", at(25)))
+        self.assertEqual(self.open_roots(rig), ["workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_a_locked_root_is_never_moved(self):
+        """Same as above, but the first root was locked before the host went dark."""
+        rig = self.rig(VM2_FLAPPING)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(0), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        self.assertIsNotNone(rig.incidents()[0]["root_locked_at"])
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(alert("HostDown", "fp-vm2", at(120), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(self.open_roots(rig), ["workload-db", "workload-vm2"])
+
+    def test_a_lost_observation_card_becomes_the_host_card_when_the_host_really_dies(self):
+        """Ping blocked first (E1: 'mất quan sát' card on VM2), then VM2 goes dark on every
+        path: one card for VM2, not a lost-observation card plus an outage card."""
+        rig = self.rig(VM2_PING_BLOCKED)
+        rig.send(alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(self.open_roots(rig), ["anomaly:workload-vm2"])
+        rig.clock.advance(20)
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(20)),
+                 self.exporter_down("postgres-exporter", "postgres", at(20)))
+        rig.clock.advance(5)
+        rig.engine.tick()
+        self.assertEqual(self.open_roots(rig), ["workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        texts = [c[2] for c in rig.tg.calls]
+        self.assertFalse([t for t in texts if "[RESOLVED]" in t], "VM2 chết thật thì không được báo đã ổn")
