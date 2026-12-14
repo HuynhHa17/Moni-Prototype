@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import eval_benchmark as bench  # noqa: E402
 
 HOLD_S = 60.0
+MAX_HOLD_S = 600.0   # past this, chaos guards (vpn-cut 180 s, vm2-net-cut 240 s, ...) end faults on their own
 DETECT_TIMEOUT_S = 600.0
 POLL_S = 15.0
 PRECURSOR_PREFIX = "Dấu hiệu từ trước: "
@@ -137,7 +138,7 @@ def _sleep_until(deps, t: float) -> None:
         deps.sleep(t - deps.now())
 
 
-def run_composite_trial(spec: Composite, trial: int, deps, run_id: str = "") -> dict:
+def run_composite_trial(spec: Composite, trial: int, deps, run_id: str = "", hold_s: float = HOLD_S) -> dict:
     db = deps.db
     errors: list[str] = []
     t0 = deps.now()
@@ -165,7 +166,7 @@ def run_composite_trial(spec: Composite, trial: int, deps, run_id: str = "") -> 
                 except TimeoutError:
                     pass
             if detected:
-                deps.sleep(HOLD_S)
+                deps.sleep(hold_s)
         except TimeoutError as exc:
             errors.append(f"điều kiện kích hoạt không tới: {exc}")
         except Exception as exc:  # a failing start: stop what is running, record an error
@@ -203,7 +204,9 @@ def run_composite_trial(spec: Composite, trial: int, deps, run_id: str = "") -> 
 
     for msg in errors:
         sys.stderr.write(f"[ERROR] {spec.name} #{trial}: {msg}\n")
-    return score(spec, trial, t0, started, detected, incidents, rows, errors)
+    rec = score(spec, trial, t0, started, detected, incidents, rows, errors)
+    rec["hold_s"] = hold_s
+    return rec
 
 
 def score(spec, trial, t0, started, detected, incidents, rows, errors) -> dict:
@@ -381,7 +384,7 @@ def load_compare_inputs(records: list, env_file: Path) -> tuple:
 
 
 FIELDS = ("composite", "group", "trial", "t0_iso", "expected_roots", "observed_roots", "roots_ok",
-          "rings", "precursor_ok", "measure_error", "dirty_start", "faults")
+          "rings", "precursor_ok", "measure_error", "dirty_start", "hold_s", "faults")
 
 
 def write_csv(records: list[dict], path: Path) -> None:
@@ -398,7 +401,7 @@ def _plan(spec: Composite) -> str:
     for s in spec.steps:
         when = f"sau khi {s.after} bắn +{s.at_s:.0f}s" if s.after else f"t0+{s.at_s:.0f}s"
         lines.append(f"  {when:<34} demo.sh {s.scenario:<13} chờ {s.detect:<22} gốc mong đợi {s.root}")
-    lines.append(f"  giữ {HOLD_S:.0f}s sau lần phát hiện cuối, gỡ ngược; gốc mong đợi: {', '.join(spec.expected_roots)}")
+    lines.append(f"  giữ (mặc định) {HOLD_S:.0f}s sau lần phát hiện cuối, gỡ ngược; gốc mong đợi: {', '.join(spec.expected_roots)}")
     return "\n".join(lines)
 
 
@@ -411,6 +414,8 @@ def main(argv=None) -> int:
     p.add_argument("--prom-url", default="http://127.0.0.1:9090")
     p.add_argument("--env-file", default=str(bench.ROOT / ".env"))
     p.add_argument("--cooldown", type=float, default=300.0)
+    p.add_argument("--hold", type=float, default=HOLD_S,
+                   help=f"giây giữ lỗi sau lần phát hiện cuối (mặc định {HOLD_S:.0f}, tối đa {MAX_HOLD_S:.0f})")
     p.add_argument("--out", default=str(bench.ROOT / "evidence/composite.csv"))
     p.add_argument("--list", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="in kế hoạch, không đụng vào lab")
@@ -418,6 +423,8 @@ def main(argv=None) -> int:
                    help="so sánh Engine / B1 / B2 từng lỗi trên các lần thử đã ghi (đọc DB và am-sink trên VM1)")
     p.add_argument("--md-out", help="ghi bảng so sánh ra file Markdown")
     args = p.parse_args(argv)
+    if not 0 <= args.hold <= MAX_HOLD_S:
+        p.error(f"--hold phải từ 0 đến {MAX_HOLD_S:.0f} giây")
 
     if args.compare:
         records = read_records([x for x in args.compare.split(",") if x.strip()])
@@ -449,7 +456,7 @@ def main(argv=None) -> int:
         for trial in range(1, args.n + 1):
             dirty = bench.wait_cooldown(deps, args.cooldown, prev_resolved=prev_resolved)
             print(f"[{time.strftime('%H:%M:%S')}] {spec.name} #{trial}/{args.n} bắt đầu", flush=True)
-            rec = run_composite_trial(spec, trial, deps, run_id=run_id)
+            rec = run_composite_trial(spec, trial, deps, run_id=run_id, hold_s=args.hold)
             rec["dirty_start"] = dirty
             records.append(rec)
             prev_resolved = deps.now()
