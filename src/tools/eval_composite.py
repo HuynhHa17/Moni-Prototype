@@ -229,6 +229,7 @@ def score(spec, trial, t0, started, detected, incidents, rows, errors) -> dict:
         ring = first_ring(step.root)
         faults.append({
             "scenario": step.scenario, "root": step.root,
+            "started_s": round(t_start - t0, 1) if t_start is not None else bench.NA,
             "detected": 1 if t_det is not None else 0,
             "detect_s": round(t_det - t_start, 1) if t_det is not None and t_start is not None else bench.NA,
             "card_s": round(ring["t"] - t_start, 1) if ring and t_start is not None else bench.NA,
@@ -252,6 +253,131 @@ def score(spec, trial, t0, started, detected, incidents, rows, errors) -> dict:
         "measure_error": 1 if errors else 0,
         "faults": faults,
     }
+
+
+# -- Engine / B1 / B2, fault by fault (L43) -------------------------------------------------
+
+ARMS = ("Engine", "B1", "B2")
+TRIAL_BEFORE_S = 30.0
+TRIAL_MAX_S = 1800.0
+
+
+def _trial_spans(records: list) -> list:
+    ordered = sorted(records, key=lambda r: bench._epoch(r["t0_iso"]))
+    spans = []
+    for i, rec in enumerate(ordered):
+        t0 = bench._epoch(rec["t0_iso"])
+        hi = t0 + TRIAL_MAX_S
+        if i + 1 < len(ordered):
+            hi = min(hi, bench._epoch(ordered[i + 1]["t0_iso"]) - TRIAL_BEFORE_S)
+        spans.append((rec, t0, t0 - TRIAL_BEFORE_S, hi))
+    return spans
+
+
+def _step_starts(spec: Composite, rec: dict, t0: float) -> dict:
+    """Real start of each step when the run recorded it (L43), else the planned offset."""
+    recorded = {f.get("scenario"): f.get("started_s") for f in rec.get("faults") or []}
+    starts = {}
+    for step in spec.steps:
+        got = recorded.get(step.scenario)
+        if isinstance(got, (int, float)):
+            starts[step.scenario] = t0 + float(got)
+        elif step.after is None:
+            starts[step.scenario] = t0 + step.at_s
+        else:
+            starts[step.scenario] = None   # after_firing without a record: unknown
+    return starts
+
+
+def compare(records: list, sink: list, ledger: list, incidents: list) -> list:
+    final_root = {int(i["id"]): str(i["root"]) for i in incidents}
+    rows = []
+    for rec, t0, lo, hi in _trial_spans(records):
+        spec = COMPOSITES.get(rec["composite"])
+        if spec is None:
+            continue
+        starts = _step_starts(spec, rec, t0)
+        rings = [r for r in ledger if lo <= r["t"] <= hi]
+        msgs = [m for m in sink if lo <= float(m["received_at"]) <= hi]
+        detects = {s.detect for s in spec.steps}
+        for step in spec.steps:
+            start = starts[step.scenario]
+            base = {"composite": spec.name, "trial": rec.get("trial", ""), "scenario": step.scenario,
+                    "root": step.root}
+            hits = sorted(r["t"] for r in rings if r.get("ring") and final_root.get(int(r["incident_id"])) == step.root)
+            rows.append(dict(base, arm="Engine",
+                             told_s=round(hits[0] - start, 1) if hits and start is not None else bench.NA,
+                             masked=0 if hits else 1, mixed=bench.NA,
+                             trial_rings=sum(1 for r in rings if r.get("ring"))))
+            for arm in ("B1", "B2"):
+                mine = sorted((m for m in msgs if m.get("arm", "B1") == arm), key=lambda m: float(m["received_at"]))
+                told = None
+                for m in mine:
+                    body = m.get("body") or {}
+                    firing = {a["labels"].get("alertname") for a in body.get("alerts", [])
+                              if a.get("status") == "firing"}
+                    if body.get("status") == "firing" and step.detect in firing:
+                        told = (float(m["received_at"]), firing)
+                        break
+                rows.append(dict(base, arm=arm,
+                                 told_s=round(told[0] - start, 1) if told and start is not None else bench.NA,
+                                 masked=0 if told else 1,
+                                 mixed=(1 if told and (told[1] & detects) - {step.detect} else 0) if told else bench.NA,
+                                 trial_rings=len(mine)))
+    return rows
+
+
+def _median(values: list):
+    vals = sorted(v for v in values if isinstance(v, (int, float)))
+    if not vals:
+        return bench.NA
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else round((vals[mid - 1] + vals[mid]) / 2, 1)
+
+
+def render_compare(rows: list) -> str:
+    out = ["| Kịch bản | Lỗi | Bên | n | Báo sau (s, trung vị) | Bị che | Bị trộn | Chuông/lần thử (TB) |",
+           "|---|---|---|---|---|---|---|---|"]
+    keys = []
+    for r in rows:
+        k = (r["composite"], r["scenario"], r["arm"])
+        if k not in keys:
+            keys.append(k)
+    for comp_name, scenario, arm in keys:
+        mine = [r for r in rows if (r["composite"], r["scenario"], r["arm"]) == (comp_name, scenario, arm)]
+        mixed = [r["mixed"] for r in mine if isinstance(r["mixed"], int)]
+        rings = [r["trial_rings"] for r in mine]
+        out.append(f"| {comp_name} | {scenario} | {arm} | {len(mine)} | {_median([r['told_s'] for r in mine])}"
+                   f" | {sum(r['masked'] for r in mine)}/{len(mine)}"
+                   f" | {f'{sum(mixed)}/{len(mixed)}' if mixed else '-'}"
+                   f" | {round(sum(rings) / len(rings), 1) if rings else '-'} |")
+    return "\n".join(out) + "\n"
+
+
+def read_records(paths: list) -> list:
+    records = []
+    for path in paths:
+        with Path(path).open(encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                if str(row.get("measure_error", "0")).strip() == "1":
+                    sys.stderr.write(f"[BỎ] {row['composite']} #{row.get('trial')}: lần thử lỗi đo, không so sánh\n")
+                    continue
+                row["faults"] = json.loads(row.get("faults") or "[]")
+                records.append(row)
+    return records
+
+
+def load_compare_inputs(records: list, env_file: Path) -> tuple:
+    import eval_rq2
+    db = CompositeDb(env_file)
+    spans = _trial_spans(records)
+    lo, hi = min(s[2] for s in spans), max(s[3] for s in spans)
+    ledger = db.ring_rows(lo, hi)
+    ids = sorted({int(r["incident_id"]) for r in ledger}) or [0]
+    incidents = db._json("SELECT coalesce(json_agg(json_build_object('id', id, 'root', root_cause)), '[]'::json)"
+                         f" FROM incidents WHERE id IN ({','.join(map(str, ids))})") or []
+    sink = eval_rq2.load_sink(env_file) or []
+    return sink, ledger, incidents
 
 
 FIELDS = ("composite", "group", "trial", "t0_iso", "expected_roots", "observed_roots", "roots_ok",
@@ -288,7 +414,18 @@ def main(argv=None) -> int:
     p.add_argument("--out", default=str(bench.ROOT / "evidence/composite.csv"))
     p.add_argument("--list", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="in kế hoạch, không đụng vào lab")
+    p.add_argument("--compare", metavar="CSV[,CSV]",
+                   help="so sánh Engine / B1 / B2 từng lỗi trên các lần thử đã ghi (đọc DB và am-sink trên VM1)")
+    p.add_argument("--md-out", help="ghi bảng so sánh ra file Markdown")
     args = p.parse_args(argv)
+
+    if args.compare:
+        records = read_records([x for x in args.compare.split(",") if x.strip()])
+        table = render_compare(compare(records, *load_compare_inputs(records, Path(args.env_file))))
+        if args.md_out:
+            Path(args.md_out).write_text(table, encoding="utf-8")
+        print(table)
+        return 0
 
     names = [x.strip() for x in args.scenarios.split(",") if x.strip()]
     if names == ["all"]:

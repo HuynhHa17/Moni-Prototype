@@ -271,3 +271,18 @@ class CompareTests(unittest.TestCase):
         deps = FakeDeps(db)
         rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=deps, run_id="t")
         self.assertEqual([f["started_s"] for f in rec["faults"]], [0.0, 40.0])
+
+
+class ReadRecordsTests(unittest.TestCase):
+    def test_trials_with_a_measure_error_are_left_out(self):
+        """Night 1 (14/12): the three w2_vpn_and_caddy trials where caddy-down never started."""
+        import csv as _csv, tempfile as _tmp
+        with _tmp.TemporaryDirectory() as d:
+            path = Path(d) / "c.csv"
+            with path.open("w", newline="", encoding="utf-8") as fh:
+                w = _csv.DictWriter(fh, fieldnames=comp.FIELDS, restval="")
+                w.writeheader()
+                w.writerow({"composite": "w2_vpn_and_caddy", "trial": 1, "measure_error": 1, "faults": "[]"})
+                w.writerow({"composite": "w1_db_then_gpu", "trial": 1, "measure_error": 0, "faults": "[]"})
+            kept = comp.read_records([str(path)])
+        self.assertEqual([r["composite"] for r in kept], ["w1_db_then_gpu"])
