@@ -114,6 +114,14 @@ COMPOSITES = {c.name: c for c in (
 
 
 class CompositeDb(bench.LiveDb):
+    def alert_started(self, alertname: str, since: float):
+        """When Prometheus started firing the first episode of an alert since a moment (L46)."""
+        name = alertname.replace("'", "''")
+        got = self._json(
+            "SELECT coalesce(json_agg(starts_at ORDER BY starts_at), '[]'::json) FROM episodes"
+            f" WHERE alertname = '{name}' AND starts_at >= {bench._ts(since)}")
+        return bench._epoch(got[0]) if got else None
+
     def ring_rows(self, since: float, until: float) -> list[dict]:
         """Every ledger row (card, reply, edit) of the window, with the root it named (E0)."""
         rows = self._json(
@@ -131,6 +139,12 @@ class CompositeDb(bench.LiveDb):
 class CompositeDeps(bench.LiveDeps):
     def __init__(self, args):
         super().__init__(args, db=CompositeDb(Path(args.env_file)))
+
+    def alert_started(self, alertname: str, since: float):
+        try:
+            return self.db.alert_started(alertname, since)
+        except bench.MeasureError:
+            return None
 
 
 def _sleep_until(deps, t: float) -> None:
@@ -165,6 +179,15 @@ def run_composite_trial(spec: Composite, trial: int, deps, run_id: str = "", hol
                     detected[step.scenario] = deps.wait_alert(step.detect, DETECT_TIMEOUT_S)
                 except TimeoutError:
                     pass
+            # L46: the runner waits for the alerts one after the other, so the time it saw
+            # one is not when it fired; ask for the alert's own start when the lab can tell.
+            started_at = getattr(deps, "alert_started", None)
+            if started_at is not None:
+                for step, t_start in started:
+                    if step.scenario in detected:
+                        real = started_at(step.detect, t_start - 5.0)
+                        if real is not None:
+                            detected[step.scenario] = max(float(real), t_start)
             if detected:
                 deps.sleep(hold_s)
         except TimeoutError as exc:
