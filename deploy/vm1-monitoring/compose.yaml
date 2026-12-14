@@ -146,21 +146,43 @@ services:
       - ./alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
 
-  # L28 · RQ2 arm B measured for real: a "complete" Alertmanager (group_by host +
-  # inhibit_rules) beside the real one. Its only receiver is am-sink; it pages no one.
+  # L28/L30 · RQ2 arms measured for real (docs/rq2-protocol.md). B1 "group by host" and
+  # B2 "group by host + alertname, no masking of positive evidence" run beside the real
+  # Alertmanager on the same alerts. Both write every notification to am-sink; only B1 may
+  # also post to its OWN Telegram group (TELEGRAM_CHAT_ID_BASELINE, same bot), never to
+  # the Engine's chat. No host ports.
   alertmanager-baseline:
     image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
     restart: unless-stopped
     mem_limit: 64m
     logging: *default-logging
     cpus: "0.1"
+    environment:
+      AM_B1_CHAT_ID: "${TELEGRAM_CHAT_ID_BASELINE:-}"
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - --config.file=/etc/alertmanager/baseline/alertmanager-baseline.yml
+      - |
+        sh /etc/alertmanager/baseline/render-b1.sh /etc/alertmanager/baseline/alertmanager-baseline.yml /tmp/b1.yml
+        amtool check-config /tmp/b1.yml
+        exec /bin/alertmanager --config.file=/tmp/b1.yml --storage.path=/alertmanager --cluster.listen-address=
+    volumes:
+      # baseline/ plus the gitignored telegram_bot_token (same bot as the Engine).
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-baseline-data:/alertmanager
+
+  alertmanager-baseline-b2:
+    image: prom/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *default-logging
+    cpus: "0.1"
+    command:
+      - --config.file=/etc/alertmanager/baseline/alertmanager-baseline-b2.yml
       - --storage.path=/alertmanager
       - --cluster.listen-address=
     volumes:
       - ./alertmanager/baseline:/etc/alertmanager/baseline:ro
-      - alertmanager-baseline-data:/alertmanager
+      - alertmanager-baseline-b2-data:/alertmanager
 
   am-sink:
     build: ../../src/engine
@@ -271,6 +293,7 @@ volumes:
   grafana-data:
   alertmanager-data:
   alertmanager-baseline-data:
+  alertmanager-baseline-b2-data:
   am-sink-data:
   webhook-data:
   postgres-data:

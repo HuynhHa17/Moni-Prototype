@@ -165,6 +165,11 @@ jobs:
               sed -i "s|# __DEADMAN_WEBHOOK__|webhook_configs:\n      - url: ${AM_DEADMAN_URL%/}/ping\n        send_resolved: false\n        http_config:\n          authorization:\n            type: Bearer\n            credentials_file: /etc/alertmanager/deadman_token|" /tmp/alertmanager.yml
               amtool check-config /tmp/alertmanager.yml
               amtool check-config /etc/alertmanager/baseline/alertmanager-baseline.yml
+              amtool check-config /etc/alertmanager/baseline/alertmanager-baseline-b2.yml
+              sh /etc/alertmanager/baseline/render-b1.sh /etc/alertmanager/baseline/alertmanager-baseline.yml /tmp/b1-quiet.yml
+              amtool check-config /tmp/b1-quiet.yml
+              AM_B1_CHAT_ID=-1009876543210 sh /etc/alertmanager/baseline/render-b1.sh /etc/alertmanager/baseline/alertmanager-baseline.yml /tmp/b1-telegram.yml
+              amtool check-config /tmp/b1-telegram.yml
             '
       - name: Verify Alertmanager routing (Watchdog on both routes, Engine bypass)
         run: |

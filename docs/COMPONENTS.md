@@ -8,8 +8,9 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 |---|---|---|---|
 | `prometheus` | compose, job | Thu thập số liệu, đánh giá rule | Watchdog → deadman (EC2) + hb-a |
 | `alertmanager` | compose, job | Chuyển alert tới Engine; Watchdog tới deadman; đường thẳng Telegram khi Engine hỏng | `AlertmanagerNotificationFailed`, Watchdog |
-| `alertmanager-baseline` | compose | RQ2 nhánh B đo thật: Alertmanager cấu hình hoàn chỉnh chạy song song, không gửi tin cho ai (L28) | Không cần cảnh báo: chỉ dùng cho đánh giá; `eval_rq2.py` báo nếu không có dữ liệu |
-| `am-sink` | compose | Ghi từng tin của `alertmanager-baseline` vào file cho `eval_rq2.py` (L28) | Như trên |
+| `alertmanager-baseline` | compose | RQ2 nhánh B1 "gom theo máy" đo thật: Alertmanager cấu hình hoàn chỉnh chạy song song; ghi `am-sink` `/b1`, gửi Telegram nhóm riêng nếu có `TELEGRAM_CHAT_ID_BASELINE` (L28, L30) | Không cần cảnh báo: chỉ dùng cho đánh giá; `eval_rq2.py` báo nếu không có dữ liệu |
+| `alertmanager-baseline-b2` | compose | RQ2 nhánh B2 "gom theo máy + tên cảnh báo, không che bằng chứng dương"; chỉ ghi `am-sink` `/b2` (L30) | Như trên |
+| `am-sink` | compose | Ghi từng tin của `alertmanager-baseline` (B1) và `alertmanager-baseline-b2` (B2) vào file cho `eval_rq2.py`, kèm nhánh gửi (L28, L30) | Như trên |
 | `webhook` (Engine) | compose, job | Gom sự cố theo DAG, gửi thẻ Telegram | `EngineDown`, `EngineLagging`, `EngineFailOpenRelay` |
 | `postgres` (`moni_history`) | compose | Lịch sử sự cố của Engine: bằng chứng cho EVAL | Engine `moni_engine_ready` → `EngineFailOpenRelay` |
 | `grafana` | compose | Dashboard, xem log | Probe `http://grafana:3000/api/health` (job `http`, ngoài DAG) |
