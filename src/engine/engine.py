@@ -669,6 +669,10 @@ class Engine:
             elif verdict.kind == evidence.ALIVE:
                 # Not down: a lost observation, shown as an anomaly card of its own. It
                 # must not hide a child that is really down (W2 in the protocol).
+                # L32b: blind alerts that already belong to an open incident (e.g. EC2
+                # behind a tunnel that just came back) are its recovery tail: leave them.
+                if any(store.open_incidents_of_episode(conn, ep["id"]) for ep in by_node[node]):
+                    continue
                 anomalies.setdefault(node, []).extend(by_node.pop(node))
                 obs.pop(node, None)
                 self._evidence_notes.setdefault(ANOMALY_PREFIX + node, verdict.note)
@@ -946,8 +950,13 @@ class Engine:
             # L17: a node we cannot see (UNKNOWN, e.g. EC2 behind a cut tunnel) does not
             # set the card's severity; only when every signal is UNKNOWN do they count.
             unknown_nodes = set((radius or {}).get("unknown", []))
-            counted = [ep for ep in linked if self.node_of(ep["labels"]) not in unknown_nodes] or linked
-            severity = _max_severity([ep.get("severity") for ep in counted])
+            counted = [ep for ep in linked if self.node_of(ep["labels"]) not in unknown_nodes]
+            if not counted and not eps_root and root in self._evidence_notes:
+                # L32b: a channel found dead from raw metrics, before its own alert arrives:
+                # what we cannot see (UNKNOWN) does not set the card's severity either.
+                severity = "warning"
+            else:
+                severity = _max_severity([ep.get("severity") for ep in counted or linked])
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:
