@@ -2601,3 +2601,42 @@ class LostObservationStaysTests(unittest.TestCase):
         vm2_msg = rig.tg.of("send")[0][1]
         self.assertFalse([e for e in rig.tg.of("edit") if e[1] == vm2_msg and "[CRITICAL]" in e[2]
                           and e[3] > parse_time(at(420))])
+
+
+class AblationSwitchTests(unittest.TestCase):
+    """L40: E3 and E4 can be switched off (MONI_E3=0, MONI_E4=0) for the replay ablation."""
+
+    def test_e3_off_shows_no_precursor_line(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.precursors_enabled = False
+        rig.send(alert("HostHighMemory", "fp-mem", at(0), host="workload-vm2", job="node", moni_state="anomaly"))
+        rig.clock.advance(210)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(210), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        self.assertFalse([c for c in rig.tg.calls if "Dấu hiệu từ trước" in str(c[2])])
+
+    def test_e4_off_opens_a_second_card_when_a_lost_observation_node_dies(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_PING_BLOCKED)
+        rig.engine.promote_lost_observation = False
+        rig.send(alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(20)
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(alert("ExporterDown", "fp-cadvisor", at(20), host="workload-vm2", service="cadvisor",
+                       job="cadvisor", severity="warning", moni_state="unknown"))
+        rig.clock.advance(5)   # the next snapshot (older than 20 s) shows every path dead
+        rig.engine.tick()
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_switches_come_from_the_environment(self):
+        with mock.patch.dict("os.environ", {"MONI_E1": "0", "MONI_E3": "0", "MONI_E4": "off"}):
+            engine = app.Engine.from_env(":memory:")
+        self.assertEqual((engine.evidence_enabled, engine.precursors_enabled, engine.promote_lost_observation),
+                         (False, False, False))
+        import os
+        clean = {k: v for k, v in os.environ.items() if k not in ("MONI_E1", "MONI_E3", "MONI_E4")}
+        with mock.patch.dict("os.environ", clean, clear=True):
+            engine = app.Engine.from_env(":memory:")
+        self.assertEqual((engine.evidence_enabled, engine.precursors_enabled, engine.promote_lost_observation),
+                         (True, True, True))
