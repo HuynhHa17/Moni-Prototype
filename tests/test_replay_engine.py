@@ -111,6 +111,26 @@ class ReplayTests(unittest.TestCase):
         for name in replay.DEMO_EXPECTED:
             self.assertRegex(demo, rf"\n  (\S+\|)*{name}(\|\S+)*\)\n")
 
+    def test_a_snapshot_taken_just_after_the_receipt_is_used(self):
+        """Live, the Engine takes the snapshot while it handles the alert: taken_at is a
+        fraction of a second after received_at (lab 14/12 #197 replayed as v1)."""
+        dump = [dict(x, taken_at=T0 + 3.4) if x["type"] == "snapshot" else x for x in vpn_cut_dump()]
+        row = replay.score(dump, replay.run(dump, "v2"), "v2")[0]
+        self.assertEqual(row["first_root_ok"], 1)
+
+    def test_an_open_window_ends_where_the_next_one_starts(self):
+        dump = vpn_cut_dump()
+        dump[1] = dict(dump[1], ended_at=None)                    # demo stop never closed it
+        dump.insert(2, {"type": "window", "id": 8, "scenario": "caddy-down", "trial": None,
+                        "started_at": iso(1000), "ended_at": iso(1300)})
+        host = dict(host="cloud-workload", service="cloud-ingress", path="public",
+                    severity="critical", moni_state="down")
+        dump += [event(1010, "firing", "fp-caddy", "ServiceHttpDown", 1005, **host),
+                 event(1200, "resolved", "fp-caddy", "ServiceHttpDown", 1005, ends=1195, **host)]
+        rows = {r["window_id"]: r for r in replay.score(dump, replay.run(dump, "v2"), "v2")}
+        self.assertEqual(rows[7]["observed_roots"], "vpn-tunnel")
+        self.assertEqual(rows[8]["observed_roots"], "cloud-ingress")
+
     def test_replay_does_not_touch_the_network(self):
         engine = replay.build_engine(vpn_cut_dump(), "v2", Path(tempfile.mkdtemp()) / "x.db")
         self.assertFalse(getattr(engine.notifier.telegram, "real", True))
