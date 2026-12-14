@@ -2544,3 +2544,26 @@ class MinimalRootSetTests(unittest.TestCase):
         replies = rig.tg.of("reply")
         self.assertEqual(len(replies), 1, "bất thường thành sự cố thật phải rung")
         self.assertIn("thành sự cố", replies[0][2])
+
+
+class LostObservationStaysTests(unittest.TestCase):
+    """Lab 14/12 10:23 (#193): ping to VM2 blocked (icmp-drop), every exporter alive. Round 1
+    opened the 'mất quan sát' card; one second later the next round saw HostDown already
+    linked to an open incident (that very card), skipped E1 as a recovery tail (L32b) and
+    treated VM2 as down: the card turned into a CRITICAL outage of workload-vm2."""
+
+    def test_ping_blocked_stays_a_lost_observation_across_rounds(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_PING_BLOCKED)
+        host = alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                     severity="critical", moni_state="down")
+        rig.send(host)
+        rig.clock.advance(1)
+        rig.send(host)  # Alertmanager re-sends; the timer ticks too
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:workload-vm2"])
+        self.assertFalse([c for c in rig.tg.calls if "[CRITICAL]" in str(c[2])])
+        self.assertEqual(rig.tg.of("reply"), [])
