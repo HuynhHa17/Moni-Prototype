@@ -47,6 +47,7 @@ TICK_S = 5.0
 WATCHDOG_S = 60.0
 TAIL_S = 1200.0       # after the last event: recovery hold (900 s) + margin
 WINDOW_SLACK_S = 5.0
+SNAPSHOT_LOOKAHEAD_S = 2.0   # live, the snapshot is taken while the alert is handled
 
 VARIANTS = {
     "v2": {"MONI_E1": True, "MONI_E3": True, "MONI_E4": True},
@@ -66,13 +67,14 @@ class ReplayProbe:
     def take(self, now: float) -> Snapshot:
         best = None
         for snap in self.snapshots:
-            if snap["taken_at"] <= now:
+            if snap["taken_at"] <= now + SNAPSHOT_LOOKAHEAD_S:
                 best = snap
             else:
                 break
         if best is None:
             raise LookupError("chưa có ảnh bằng chứng nào trước thời điểm này")
-        return Snapshot(taken_at=float(best["taken_at"]), series=list(best["series"]))
+        # The live Engine took it for this very receipt, a fraction of a second later.
+        return Snapshot(taken_at=min(float(best["taken_at"]), now), series=list(best["series"]))
 
 
 def _of(dump, kind):
@@ -184,9 +186,15 @@ def score(dump: list, db_path: Path, variant: str) -> list[dict]:
     finally:
         conn.close()
     rows = []
-    for win in sorted(_of(dump, "window"), key=lambda w: parse_time(w["started_at"])):
+    windows = sorted(_of(dump, "window"), key=lambda w: parse_time(w["started_at"]))
+    for index, win in enumerate(windows):
         lo = parse_time(win["started_at"]) - WINDOW_SLACK_S
-        hi = parse_time(win["ended_at"]) if win.get("ended_at") else float("inf")
+        if win.get("ended_at"):
+            hi = parse_time(win["ended_at"])
+        elif index + 1 < len(windows):   # never closed (demo stop skipped): up to the next one
+            hi = parse_time(windows[index + 1]["started_at"]) - WINDOW_SLACK_S
+        else:
+            hi = float("inf")
         mine = {int(i): root for i, root, t0 in incidents if lo <= parse_time(t0) <= hi}
         rings = [(int(iid), root, parse_time(at)) for iid, kind, ring, root, at in ledger
                  if int(iid) in mine and ring]
@@ -210,6 +218,16 @@ def score(dump: list, db_path: Path, variant: str) -> list[dict]:
 
 FIELDS = ("window_id", "scenario", "trial", "variant", "expected_roots", "observed_roots", "roots_ok",
           "rings", "first_root_ok", "first_card_s")
+
+
+def table(rows: list[dict]) -> str:
+    """Fixed-width text table (column(1) merges empty CSV cells)."""
+    cols = ("window_id", "scenario", "variant", "expected_roots", "observed_roots", "roots_ok", "rings",
+            "first_root_ok", "first_card_s")
+    cells = [[str(r.get(c, "")) if r.get(c, "") != "" else "-" for c in cols] for r in rows]
+    widths = [max(len(c), *(len(row[i]) for row in cells)) if cells else len(c) for i, c in enumerate(cols)]
+    fmt = "  ".join("{:<%d}" % w for w in widths)
+    return "\n".join([fmt.format(*cols)] + [fmt.format(*row) for row in cells])
 
 
 # -- export (on VM1) ------------------------------------------------------------------------
@@ -296,7 +314,8 @@ def main(argv=None) -> int:
         w = csv.DictWriter(fh, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(rows)
-    print(f"đã ghi {out}: {len(rows)} dòng")
+    print(f"đã ghi {out}: {len(rows)} dòng\n")
+    print(table(rows))
     return 0
 
 
