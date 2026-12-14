@@ -2686,3 +2686,49 @@ class SeenDownUnderAnUnknownParentTests(unittest.TestCase):
         caddy_msg = rig.tg.of("send")[0][1]
         self.assertFalse([e for e in rig.tg.of("edit") if e[1] == caddy_msg and "gốc: vpn-tunnel" in e[2]])
         self.assertEqual(len(rig.tg.of("send")), 2)
+
+
+def _lab_dag_with_exporter():
+    spec = {"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "node-exporter", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "gpu-0", "kind": "gpu", "depends_on": ["workload-vm2"]},
+    ]}
+    return dagmod.load_topology(spec)
+
+
+class SignalWithoutOwnSeriesTests(unittest.TestCase):
+    """Lab 14/12 08:57:57 (e4_vm2_cut_and_caddy #2): VM2 cut off, the first alert was
+    ExporterDown{job=node}, which the rule labels node="node-exporter". up{job="node"}
+    carries only host=workload-vm2, so node-exporter had no series of its own: E1 said
+    'undecided', the first card was node-exporter UNKNOWN, and 4 s later it became the
+    VM2 outage with one more ring. The snapshot already showed every path to VM2 dead."""
+
+    def test_an_undecided_node_under_a_host_dead_on_every_path_lifts_to_the_host(self):
+        rig = Rig(self, dag=_lab_dag_with_exporter(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_ISOLATED)
+        rig.send(alert("ExporterDown", "fp-node", at(0), host="workload-vm2", node="node-exporter", job="node",
+                       severity="warning", moni_state="unknown"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["workload-vm2"])
+        self.assertIn("gốc: workload-vm2", rig.tg.of("send")[0][2])
+        rig.clock.advance(3)
+        rig.send(alert("HostDown", "fp-vm2", at(3), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_an_exporter_down_on_a_live_host_stays_the_exporters_own_card(self):
+        """Only the exporter process died: VM2 still answers ping and its other jobs."""
+        rig = Rig(self, dag=_lab_dag_with_exporter(), clock=SimulatedClock(at(0)))
+        alive_but_node = [dict(x, min=0.0, max=0.0) if x["labels"].get("job") == "node" else x
+                          for x in VM2_PING_BLOCKED if x["labels"].get("job") != "icmp"]
+        alive_but_node.append(_series("probe_success", 1, job="icmp", host="workload-vm2"))
+        rig.engine.evidence_probe = FakeProbe(alive_but_node)
+        rig.send(alert("ExporterDown", "fp-node", at(0), host="workload-vm2", node="node-exporter", job="node",
+                       severity="warning", moni_state="unknown"))
+        self.assertNotIn("workload-vm2", [i["root_cause"] for i in rig.incidents()])
