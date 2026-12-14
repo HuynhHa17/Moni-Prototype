@@ -267,7 +267,8 @@ def load_live(run_ids: list, env_file: Path) -> dict:
         f" FROM episodes WHERE alertname <> 'Watchdog' AND first_received_at BETWEEN {span}") or []
     cards = db._json(
         "SELECT coalesce(json_agg(json_build_object('action', n.action, 'sent_at', n.sent_at,"
-        " 'root', i.root_cause) ORDER BY n.sent_at), '[]'::json)"
+        " 'root', i.root_cause, 'card_root', n.root_cause, 'kind', n.kind, 'ring', n.ring)"
+        " ORDER BY n.sent_at), '[]'::json)"
         " FROM notification_log n LEFT JOIN incidents i ON i.id = n.incident_id"
         f" WHERE n.ok AND n.sent_at BETWEEN {span}") or []
     return {"windows": windows, "episodes": episodes, "cards": cards, "sink": load_sink(env_file)}
@@ -302,8 +303,11 @@ def evaluate(data: dict, cfg: Config) -> list:
         root_alerts, true_down = SCENARIO_TRUTH.get(w["scenario"], (set(), set()))
         a = simulate_raw(mine)
         b = simulate_alertmanager(mine, cfg)
-        sent = [c for c in cards if lo <= c["sent_at"] <= hi and c["action"] == "send"]
-        edits = [c for c in cards if lo <= c["sent_at"] <= hi and c["action"] == "edit"]
+        mine_cards = [c for c in cards if lo <= c["sent_at"] <= hi]
+        # L31: rows written before the E0 ledger have no kind; their sends count as cards.
+        sent = [c for c in mine_cards if c["action"] == "send" and c.get("kind") in (None, "card")]
+        edits = [c for c in mine_cards if c["action"] == "edit"]
+        ledger = all(c.get("kind") is not None for c in mine_cards) and bool(mine_cards)
         expected = set(SCENARIOS[w["scenario"]].expected_roots) if w["scenario"] in SCENARIOS else set()
         rows.append({
             "scenario": w["scenario"], "trial": w["trial"], "alerts": len(mine),
@@ -311,6 +315,7 @@ def evaluate(data: dict, cfg: Config) -> list:
             "A_first_has_root": int(bool(set(a.first_message) & root_alerts)),
             "B_first_has_root": int(bool(set(b.first_message) & root_alerts)),
             "C_root_correct": int(bool(sent) and {c["root"] for c in sent} == expected),
+            **first_card_scores(mine_cards, sent, expected, ledger),
             "A_false_down": a.false_down(true_down), "B_false_down": b.false_down(true_down),
             "B_first_message": " ".join(b.first_message),
         })
@@ -324,6 +329,20 @@ def evaluate(data: dict, cfg: Config) -> list:
                              f"{key}_first_has_root": int(bool(set(br.first_message) & root_alerts)),
                              f"{key}_false_down": br.false_down(true_down)})
     return rows
+
+
+def first_card_scores(mine_cards: list, sent: list, expected: set, ledger: bool) -> dict:
+    """L31 · E0: was the root on the FIRST card right, how long until a card showed the right
+    root, and how many times the phone rang. Empty strings: rows from before the ledger."""
+    if not ledger or not sent:
+        return {"C_first_root_ok": "", "C_right_root_after_s": "", "C_rings": ""}
+    first = min(sent, key=lambda c: c["sent_at"])
+    right = [c["sent_at"] for c in mine_cards if c.get("card_root") in expected]
+    return {
+        "C_first_root_ok": int(first.get("card_root") in expected),
+        "C_right_root_after_s": round(min(right) - first["sent_at"], 3) if right else "",
+        "C_rings": sum(1 for c in mine_cards if c.get("ring")),
+    }
 
 
 def render(rows: list) -> str:
