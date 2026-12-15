@@ -346,3 +346,32 @@ class SingleFaultTests(unittest.TestCase):
         rec = comp.run_composite_trial(comp.COMPOSITES["single_db"], 1, deps=deps, run_id="t")
         self.assertEqual([(t, s, a) for t, s, a in deps.calls], [(0, "db-down", "start"), (130, "db-down", "stop")])
         self.assertEqual(rec["expected_roots"], "workload-db")
+
+
+class PingThenCutTests(unittest.TestCase):
+    """L50: E4 needs a case where it changes the outcome: ping blocked first (a 'mất quan sát'
+    card), then VM2 really cut off. The right answer is ONE card, rooted at workload-vm2:
+    the lost-observation card turned into the outage, not a second card beside it."""
+
+    def test_the_scenario_and_its_answer(self):
+        c = comp.COMPOSITES["e4_ping_then_cut"]
+        self.assertEqual([s.scenario for s in c.steps], ["icmp-drop", "vm2-net-cut"])
+        self.assertEqual(c.steps[1].after, "HostDown")
+        self.assertEqual(c.expected_roots, ("workload-vm2",))
+
+    def test_one_outage_card_scores_right_and_two_cards_score_wrong(self):
+        def run(cards):
+            db = FakeDb()
+            deps = FakeDeps(db)
+            orig = deps.demo
+
+            def demo(scenario, action):
+                orig(scenario, action)
+                if action == "start":
+                    for inc_id, root, after in cards.get(scenario, []):
+                        card(db, inc_id, root, deps.t + after)
+            deps.demo = demo
+            return comp.run_composite_trial(comp.COMPOSITES["e4_ping_then_cut"], 1, deps=deps, run_id="t")
+        one = run({"icmp-drop": [(1, "workload-vm2", 72)]})      # the lost-observation card, relocated
+        two = run({"icmp-drop": [(1, "anomaly:workload-vm2", 72)], "vm2-net-cut": [(2, "workload-vm2", 70)]})
+        self.assertEqual((one["roots_ok"], two["roots_ok"]), (1, 0))
