@@ -61,9 +61,12 @@ class Composite:
     description: str
     precursor: tuple | None = None   # (root whose card must show it, "Alert@node")
     no_precursor_on: tuple = ()      # roots whose card must not show any precursor
+    expect: tuple | None = None      # final roots when they are not the steps' roots (L50)
 
     @property
     def expected_roots(self) -> tuple:
+        if self.expect is not None:
+            return tuple(sorted(self.expect))
         return tuple(sorted({s.root for s in self.steps}))
 
 
@@ -104,6 +107,14 @@ COMPOSITES = {c.name: c for c in (
         Step("vm2-net-cut", "HostDown", "workload-vm2"),
         Step("caddy-down", "ServiceHttpDown", "cloud-ingress", at_s=10)),
         "VM2 mất mạng (chỉ tín hiệu mất dấu) + Caddy chết: 2 gốc"),
+    # L50: the case E4 is for. Ping blocked first: a lost-observation card on VM2. Then VM2
+    # really cut off: that same card must become the outage (one card, one more ring when it
+    # escalates), not a second card beside a lost-observation card that still says "alive".
+    Composite("e4_ping_then_cut", "E4", (
+        Step("icmp-drop", "HostDown", "anomaly:workload-vm2"),
+        Step("vm2-net-cut", "ExporterDown", "workload-vm2", at_s=30, after="HostDown")),
+        "Chặn ping VM2 rồi cắt mạng thật: thẻ mất quan sát thành thẻ sự cố, không ra thẻ thứ hai",
+        expect=("workload-vm2",)),
     # L49: the five single faults of the 13/12 run, as a control with the same hold and scoring.
     Composite("single_db", "single", (Step("db-down", "WorkloadDatabaseDown", "workload-db"),),
               "Đối chứng: chỉ db chết"),

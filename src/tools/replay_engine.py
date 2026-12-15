@@ -181,7 +181,7 @@ def score(dump: list, db_path: Path, variant: str) -> list[dict]:
     conn = sqlite3.connect(str(db_path))
     try:
         incidents = conn.execute("SELECT id, root_cause, t0 FROM incidents ORDER BY id").fetchall()
-        ledger = conn.execute("SELECT incident_id, kind, ring, root_cause, sent_at FROM notification_log"
+        ledger = conn.execute("SELECT incident_id, kind, ring, root_cause, sent_at, body FROM notification_log"
                               " WHERE ok ORDER BY id").fetchall()
     finally:
         conn.close()
@@ -198,8 +198,13 @@ def score(dump: list, db_path: Path, variant: str) -> list[dict]:
         if not any(lo <= parse_time(ev["received_at"]) <= hi for ev in _of(dump, "event")):
             continue  # outside the exported range: not measured, not a 0
         mine = {int(i): root for i, root, t0 in incidents if lo <= parse_time(t0) <= hi}
-        rings = [(int(iid), root, parse_time(at)) for iid, kind, ring, root, at in ledger
+        rings = [(int(iid), root, parse_time(at)) for iid, kind, ring, root, at, _ in ledger
                  if int(iid) in mine and ring]
+        last_body = {}
+        for iid, _, _, _, _, body in ledger:   # ordered by id: the last write wins
+            if int(iid) in mine and body:
+                last_body[mine[int(iid)]] = body
+        precursor_ok = _precursor_ok(win.get("scenario", ""), last_body)
         firsts = {}
         for iid, root, t in sorted(rings, key=lambda r: r[2]):
             firsts.setdefault(iid, (root, t))
@@ -214,18 +219,31 @@ def score(dump: list, db_path: Path, variant: str) -> list[dict]:
             "first_root_ok": (1 if first_ok and all(first_ok) else 0) if expected else bench.NA,
             "first_card_s": round(min(t for _, t in firsts.values()) - parse_time(win["started_at"]), 1)
             if firsts else bench.NA,
+            "precursor_ok": precursor_ok,
         })
     return rows
 
 
 FIELDS = ("window_id", "scenario", "trial", "variant", "expected_roots", "observed_roots", "roots_ok",
-          "rings", "first_root_ok", "first_card_s")
+          "rings", "first_root_ok", "first_card_s", "precursor_ok")
+
+
+def _precursor_ok(scenario: str, last_body: dict):
+    """L51: the composite's precursor rule, checked on each root's last card text."""
+    spec = comp.COMPOSITES.get(scenario)
+    if spec is None or not (spec.precursor or spec.no_precursor_on):
+        return bench.NA
+    if spec.precursor:
+        root, signal = spec.precursor
+        body = last_body.get(root, "")
+        return 1 if comp.PRECURSOR_PREFIX in body and signal in body else 0
+    return 0 if any(comp.PRECURSOR_PREFIX in last_body.get(r, "") for r in spec.no_precursor_on) else 1
 
 
 def table(rows: list[dict]) -> str:
     """Fixed-width text table (column(1) merges empty CSV cells)."""
     cols = ("window_id", "scenario", "variant", "expected_roots", "observed_roots", "roots_ok", "rings",
-            "first_root_ok", "first_card_s")
+            "first_root_ok", "first_card_s", "precursor_ok")
     cells = [[str(r.get(c, "")) if r.get(c, "") != "" else "-" for c in cols] for r in rows]
     widths = [max(len(c), *(len(row[i]) for row in cells)) if cells else len(c) for i, c in enumerate(cols)]
     fmt = "  ".join("{:<%d}" % w for w in widths)
