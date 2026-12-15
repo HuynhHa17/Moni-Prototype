@@ -104,6 +104,17 @@ COMPOSITES = {c.name: c for c in (
         Step("vm2-net-cut", "HostDown", "workload-vm2"),
         Step("caddy-down", "ServiceHttpDown", "cloud-ingress", at_s=10)),
         "VM2 mất mạng (chỉ tín hiệu mất dấu) + Caddy chết: 2 gốc"),
+    # L49: the five single faults of the 13/12 run, as a control with the same hold and scoring.
+    Composite("single_db", "single", (Step("db-down", "WorkloadDatabaseDown", "workload-db"),),
+              "Đối chứng: chỉ db chết"),
+    Composite("single_caddy", "single", (Step("caddy-down", "ServiceHttpDown", "cloud-ingress"),),
+              "Đối chứng: chỉ Caddy chết"),
+    Composite("single_gpu_lost", "single", (Step("gpu-lost", "GpuLost", "gpu-0"),),
+              "Đối chứng: chỉ mất GPU"),
+    Composite("single_disk", "single", (Step("disk-full", "FilesystemAlmostFull", "anomaly:workload-vm2"),),
+              "Đối chứng: chỉ đĩa đầy"),
+    Composite("single_vpn", "single", (Step("vpn-cut", "VpnTunnelDown", "vpn-tunnel"),),
+              "Đối chứng: chỉ cắt VPN"),
     Composite("storm_four_faults", "storm", (
         Step("gpu-lost", "GpuLost", "gpu-0"),
         Step("db-down", "WorkloadDatabaseDown", "workload-db", at_s=20),
