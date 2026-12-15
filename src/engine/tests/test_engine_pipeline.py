@@ -2734,3 +2734,32 @@ class SignalWithoutOwnSeriesTests(unittest.TestCase):
         rig.send(alert("ExporterDown", "fp-node", at(0), host="workload-vm2", node="node-exporter", job="node",
                        severity="warning", moni_state="unknown"))
         self.assertNotIn("workload-vm2", [i["root_cause"] for i in rig.incidents()])
+
+
+class LockedLostObservationTests(unittest.TestCase):
+    """Lab 15/12 17:58 and 18:13 (e4_ping_then_cut): ping to VM2 blocked, the lost-observation
+    card locked within a minute; 30 s after HostDown VM2 was really cut off. L35 only moved an
+    UNLOCKED card, so the outage opened a second card next to one that still said 'VM2 alive'.
+    The root lock is about which node is the root; here the node stays the same (VM2), only
+    the lost observation turns into an outage: the same card must take it, locked or not."""
+
+    def test_a_locked_lost_observation_card_still_becomes_the_outage(self):
+        rig = Rig(self, dag=_lab_dag_with_exporter(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_PING_BLOCKED)
+        rig.send(alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        self.assertIsNotNone(rig.incidents()[0]["root_locked_at"])
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(alert("ExporterDown", "fp-node", at(120), host="workload-vm2", node="node-exporter", job="node",
+                       severity="warning", moni_state="unknown"))
+        for _ in range(4):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"], ["workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(len([r for r in rig.tg.of("reply") if "thành sự cố" in r[2]]), 1)
+        self.assertFalse([c for c in rig.tg.calls if "[RESOLVED]" in str(c[2])])
