@@ -242,6 +242,7 @@ class Engine:
         self._evidence_notes: dict[str, str] = {}
         self._seen_alive: set = set()
         self._seen_dead: set = set()
+        self._judged_blind: set = set()
 
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
@@ -672,10 +673,12 @@ class Engine:
             states.append(UNKNOWN if raw == "unknown" else DOWN)
         return DOWN if DOWN in states else UNKNOWN
 
-    def _evidence_snapshot(self, conn, now: float):
-        """Latest stored snapshot; take a new one when it is older than 20 s (L32)."""
+    def _evidence_snapshot(self, conn, now: float, fresh: bool = False):
+        """Latest stored snapshot; take a new one when it is older than 20 s (L32), or
+        when a blind signal arrived that no snapshot has judged yet (L52: VM2 cut off 30 s
+        after ping was blocked, a 15 s old snapshot still showed it alive)."""
         latest = store.latest_evidence_snapshot(conn, now)
-        if self.evidence_probe is not None and (latest is None or now - latest.taken_at > 20.0):
+        if self.evidence_probe is not None and (latest is None or fresh or now - latest.taken_at > 20.0):
             try:
                 snap = self.evidence_probe.take(now)
             except Exception as exc:  # Prometheus down or slow: decide as before L32
@@ -696,7 +699,9 @@ class Engine:
                        if eps and all(evidence.is_blind(ep["labels"]) for ep in eps))
         if not blind:
             return
-        snap = self._evidence_snapshot(conn, now)
+        blind_ids = {ep["id"] for n in blind for ep in by_node[n]}
+        snap = self._evidence_snapshot(conn, now, fresh=bool(blind_ids - self._judged_blind))
+        self._judged_blind = blind_ids
         if not evidence.fresh(snap, now):
             return
         for node in blind:
@@ -1096,11 +1101,15 @@ class Engine:
                                    and cand["root_cause"] == ANOMALY_PREFIX + root
                                    and all(ep["alertname"] in evidence.BLIND_ALERTS
                                            for ep in store.linked_episodes(conn, cand["id"])))
+                    # L52: the lock fixes WHICH node is the root; the own lost-observation
+                    # card keeps the same node (VM2) and only turns into its outage, so it
+                    # moves even when locked (the lab cut came 30-90 s after the lock).
                     if (cand["id"] in claimed or cand["root_cause"] in root_set
                             or (cand["root_cause"] not in below and not own_anomaly)
-                            or cand["root_locked_at"] is not None):
+                            or (cand["root_locked_at"] is not None and not own_anomaly)):
                         continue
-                    if store.relocate_root(conn, cand["id"], root, t0, stamp):
+                    if store.relocate_root(conn, cand["id"], root, t0, stamp,
+                                           allow_locked=own_anomaly):
                         log.info("sự cố #%s: dời gốc %s -> %s (chưa chốt root_locked_at)",
                                  cand["id"], cand["root_cause"], root)
                         relocated_from = cand["root_cause"]

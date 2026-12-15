@@ -763,17 +763,21 @@ def open_incidents(conn) -> list[dict]:
     return [get_incident(conn, int(r[0])) for r in rows]
 
 
-def relocate_root(conn, incident_id, new_root, t0, updated_at=None) -> bool:
+def relocate_root(conn, incident_id, new_root, t0, updated_at=None, allow_locked=False) -> bool:
     """Move an incident to an earlier root cause, keeping its id (and its card).
 
     Only allowed while the root is not locked by the watermark
     (``root_locked_at IS NULL``). Former root links become symptoms. Returns
-    False when the incident is already locked or closed.
+    False when the incident is already locked or closed. ``allow_locked`` (L52, a
+    lost-observation card turning into its own node's outage) moves a locked one
+    too and clears the lock, so that the watermark locks the new root afresh.
     """
     when = updated_at or utc_now()
     sql = _sql(conn,
                "UPDATE incidents SET root_cause = ?, t0 = ?, updated_at = ?"
-               " WHERE id = ? AND status = 'open' AND root_locked_at IS NULL")
+               + (", root_locked_at = NULL" if allow_locked else "")
+               + " WHERE id = ? AND status = 'open'"
+               + ("" if allow_locked else " AND root_locked_at IS NULL"))
     params = (new_root, t0, when, incident_id)
     if _is_pg_conn(conn):
         try:
