@@ -148,3 +148,39 @@ class ReplayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DAG_VM2 = {"nodes": [
+    {"id": "workload-vm2", "kind": "vm"},
+    {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+]}
+
+
+def mem_then_db_dump():
+    mem = dict(host="workload-vm2", job="node", severity="warning", moni_state="anomaly")
+    db = dict(host="workload-vm2", service="postgres-exporter", severity="critical", moni_state="down")
+    return [
+        {"type": "dag", "dag": DAG_VM2},
+        {"type": "window", "id": 9, "scenario": "w3_mem_then_db", "trial": 1,
+         "started_at": iso(-5), "ended_at": iso(900)},
+        event(200, "firing", "fp-mem", "HostHighMemory", 195, **mem),
+        event(300, "firing", "fp-db", "WorkloadDatabaseDown", 295, **db),
+        event(420, "resolved", "fp-db", "WorkloadDatabaseDown", 295, ends=415, **db),
+        event(480, "resolved", "fp-mem", "HostHighMemory", 195, ends=475, **mem),
+    ]
+
+
+class PrecursorScoringTests(unittest.TestCase):
+    """L51: E3's contribution is the 'Dấu hiệu từ trước' line; replay scores it, so that
+    switching E3 off shows in the ablation table."""
+
+    def test_v2_shows_the_precursor_and_no_e3_does_not(self):
+        dump = mem_then_db_dump()
+        v2 = replay.score(dump, replay.run(dump, "v2"), "v2")[0]
+        off = replay.score(dump, replay.run(dump, "no-e3"), "no-e3")[0]
+        self.assertEqual((v2["precursor_ok"], off["precursor_ok"]), (1, 0))
+        self.assertIn("precursor_ok", replay.FIELDS)
+
+    def test_a_scenario_without_a_precursor_rule_is_not_scored(self):
+        row = replay.score(vpn_cut_dump(), replay.run(vpn_cut_dump(), "v2"), "v2")[0]
+        self.assertEqual(row["precursor_ok"], replay.bench.NA)
