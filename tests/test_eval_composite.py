@@ -86,7 +86,7 @@ def card(db, inc_id, root, t, first_root=None, body=""):
 class CompositeCatalogTests(unittest.TestCase):
     def test_catalog_covers_every_weakness_and_scenario_of_the_plan(self):
         groups = {s.group for s in comp.COMPOSITES.values()}
-        self.assertEqual(groups, {"W1", "W2", "W3", "E4", "storm"})
+        self.assertEqual(groups, {"W1", "W2", "W3", "E4", "storm", "single"})
         self.assertIn("w3_trap_loss_db", comp.COMPOSITES)
         storm = comp.COMPOSITES["storm_four_faults"]
         self.assertEqual(len(storm.expected_roots), 4)
@@ -328,3 +328,21 @@ class DetectTimeTests(unittest.TestCase):
         db = FakeDb()
         rec = comp.run_composite_trial(comp.COMPOSITES["w1_db_then_gpu"], 1, deps=FakeDeps(db), run_id="t")
         self.assertEqual([f["detect_s"] for f in rec["faults"]], [70.0, 140.0])
+
+
+class SingleFaultTests(unittest.TestCase):
+    """L49: the five single-fault scenarios of 13/12 as one-step composites, so the control
+    run uses the same hold, real start times and per-fault Engine/B1/B2 scoring."""
+
+    def test_the_five_single_faults_of_13_12_are_there(self):
+        singles = {c.name: c for c in comp.COMPOSITES.values() if c.group == "single"}
+        self.assertEqual({c.steps[0].scenario for c in singles.values()},
+                         {"db-down", "caddy-down", "gpu-lost", "disk-full", "vpn-cut"})
+        self.assertTrue(all(len(c.steps) == 1 for c in singles.values()))
+
+    def test_a_single_fault_runs_holds_and_stops(self):
+        db = FakeDb()
+        deps = FakeDeps(db)
+        rec = comp.run_composite_trial(comp.COMPOSITES["single_db"], 1, deps=deps, run_id="t")
+        self.assertEqual([(t, s, a) for t, s, a in deps.calls], [(0, "db-down", "start"), (130, "db-down", "stop")])
+        self.assertEqual(rec["expected_roots"], "workload-db")
