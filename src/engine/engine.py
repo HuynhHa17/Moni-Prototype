@@ -234,11 +234,8 @@ class Engine:
         self.recovery_hold = float(recovery_hold)
         self._residual_seen: set[int] = set()   # residual episodes already counted
         self.reconciler = None
-        # L32 · E1: raw-metric evidence for blind alerts (docs/rq2-protocol.md §5).
+        # L32 · E1: raw-metric evidence for blind alerts.
         self.evidence_probe = None        # object with take(now) -> evidence.Snapshot
-        self.evidence_enabled = True      # ablation switch (MONI_E1=0)
-        self.precursors_enabled = True    # L40 ablation: E3 precursor line (MONI_E3=0)
-        self.promote_lost_observation = True  # L40 ablation: E4 lost-observation card -> outage (MONI_E4=0)
         self._evidence_notes: dict[str, str] = {}
         self._seen_alive: set = set()
         self._seen_dead: set = set()
@@ -297,11 +294,6 @@ class Engine:
             recovery_hold = RECOVERY_HOLD
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
                      metrics=metrics, recovery_hold=recovery_hold)
-        def _on(name):
-            return os.environ.get(name, "1").strip().lower() not in ("0", "false", "off")
-        engine.evidence_enabled = _on("MONI_E1")
-        engine.precursors_enabled = _on("MONI_E3")
-        engine.promote_lost_observation = _on("MONI_E4")
         if prometheus:
             from storage.prom_evidence import PromEvidence
             engine.evidence_probe = PromEvidence(prometheus)
@@ -642,7 +634,7 @@ class Engine:
 
     def _precursors(self, conn, root: str, t0_text) -> list:
         """L34 · E3: anomalies on ``root`` or its ancestors that began before the outage."""
-        if not self.precursors_enabled or not t0_text or root not in self.dag.nodes:
+        if not t0_text or root not in self.dag.nodes:
             return []
         t0 = parse_time(t0_text)
         branch = {root} | set(self.dag.ancestors(root))
@@ -693,8 +685,6 @@ class Engine:
         self._evidence_notes = {}
         self._seen_alive = set()   # L39: nodes E1 found alive this round (lost observation)
         self._seen_dead = set()    # L47: nodes E1 found dead on every path this round
-        if not self.evidence_enabled:
-            return
         blind = sorted(n for n, eps in by_node.items()
                        if eps and all(evidence.is_blind(ep["labels"]) for ep in eps))
         if not blind:
@@ -1097,8 +1087,7 @@ class Engine:
                     # RESOLVED on the anomaly card).
                     # Only a lost-observation card (every signal a blind one, E1): a real
                     # anomaly on that node keeps its own card (E3 shows it as a precursor).
-                    own_anomaly = (self.promote_lost_observation
-                                   and cand["root_cause"] == ANOMALY_PREFIX + root
+                    own_anomaly = (cand["root_cause"] == ANOMALY_PREFIX + root
                                    and all(ep["alertname"] in evidence.BLIND_ALERTS
                                            for ep in store.linked_episodes(conn, cand["id"])))
                     # L52: the lock fixes WHICH node is the root; the own lost-observation
