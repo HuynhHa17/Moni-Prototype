@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cut what VM1 (the monitoring core) sees of VM2, for the composite benchmark (L36).
+# Cut what VM1 (the monitoring core) sees of VM2, for demos of lost observation vs a real outage (L36).
 #
 #   sudo netcut.sh icmp  start <hold_s> <vm1_ip>...   drop only ICMP echo from VM1: "ping blocked",
 #                                                      every exporter still scrapes (W2 / E1 case)
