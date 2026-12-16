@@ -2161,7 +2161,7 @@ class FakeProbe:
 
 
 class EvidencePipelineTests(unittest.TestCase):
-    """L32 · E1 wired into the Engine (docs/rq2-protocol.md §5, scenarios §6)."""
+    """L32 · E1 wired into the Engine."""
 
     def rig(self, series):
         rig = Rig(self, dag=_lab_dag())
@@ -2276,7 +2276,7 @@ def _lab_dag_gpu():
 
 
 class IndependentRootsTests(unittest.TestCase):
-    """L33 · E2 (docs/rq2-protocol.md §5): two failures on the same host that do not
+    """L33 · E2: two failures on the same host that do not
     explain each other get one card each, the second sent the moment it arrives, and each
     one recovers on its own. Alertmanager's group_by [host] puts both in one group, so the
     second fault waits for group_interval (W1); the Engine must not."""
@@ -2451,7 +2451,7 @@ VM2_FLAPPING = [dict(x, min=0.0, max=1.0) for x in VM2_PING_BLOCKED]
 
 
 class MinimalRootSetTests(unittest.TestCase):
-    """L35 · E4 (docs/rq2-protocol.md §5): the smallest set of roots that explains every
+    """L35 · E4: the smallest set of roots that explains every
     'seen broken' signal and every node E1 lifted to DOWN, moved only while unlocked.
     Lab scenario: VM2 cut off from VM1 (vm2-net-cut.sh) while Caddy on EC2 is down."""
 

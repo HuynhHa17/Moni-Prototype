@@ -1,4 +1,4 @@
-"""L32 · E1: evidence from raw metrics for "blind" alerts (docs/rq2-protocol.md §5).
+"""L32 · E1: evidence from raw metrics for "blind" alerts.
 
 Pure standard library, no I/O: the Engine takes a snapshot of raw series (taken by
 ``storage.prom_evidence``), stores it in the database, and this module decides from the

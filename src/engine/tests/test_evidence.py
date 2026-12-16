@@ -1,4 +1,4 @@
-"""L32 · E1 (docs/rq2-protocol.md §5): blind signals vs evidence from raw metrics.
+"""L32 · E1: blind signals vs evidence from raw metrics.
 
 A "blind" alert (HostDown over ICMP, ExporterDown, TargetMissing, ProbeScrapeFailed) only
 says "VM1 cannot see it". Raw `up`/`probe_success` series, taken as min/max over the last

@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS notification_log (
     error       TEXT,
     sent_at     TEXT    NOT NULL,
     text_hash   TEXT,
-    -- L31 · E0: what the message claimed and whether the phone rang (docs/rq2-protocol.md §7).
+    -- L31 · E0: what the message claimed and whether the phone rang.
     kind        TEXT,               -- card (new card), reply (ringing reply), edit
     ring        INTEGER,            -- 1: Telegram rings (card, reply); 0: edit
     root_cause  TEXT,               -- root shown on the card at that moment

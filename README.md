@@ -78,8 +78,7 @@ Moni-Prototype/
 │   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, gpu_sim.py (giả lập dcgm-exporter) & tests/
 │   └── tools/                   # Công cụ CLI: render_targets.py
 ├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, hygiene)
-├── docs/                        # Runbook cảnh báo (alerts.md), kế hoạch benchmark (benchmark.md), ảnh (assets/)
-├── evidence/                    # Thư mục lưu CSV thực nghiệm (baseline.md, eval_live.csv) & ảnh thẻ Telegram
+├── docs/                        # Runbook cảnh báo (alerts.md), ảnh (assets/)
 ├── bootstrap.sh                 # Công cụ kiểm tra preflight (CHANGE_ME, bind IP, secret) & dựng idempotent theo máy
 ├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 17 kịch bản lỗi
 └── README.md

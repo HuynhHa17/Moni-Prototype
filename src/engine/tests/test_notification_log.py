@@ -91,7 +91,7 @@ class NotificationLogTests(unittest.TestCase):
 
 
 class LedgerTests(NotificationLogTests):
-    """L31 · E0 (docs/rq2-protocol.md §5, §7): each row also says what the card claimed when
+    """L31 · E0: each row also says what the card claimed when
     it was sent (root, whether the root was locked, severity), what kind of message it was,
     and whether the phone rang. "First message right root" and ring counts come from here."""
 
