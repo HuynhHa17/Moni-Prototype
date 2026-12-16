@@ -210,7 +210,7 @@ class VpnStopRetriesTests(unittest.TestCase):
 
 
 class L30ScenarioTimingTests(unittest.TestCase):
-    """L30 (docs/rq2-protocol.md): 25% loss needs ~2-3 min of flips plus for: 2m, and the
+    """L30: 25% loss needs ~2-3 min of flips plus for: 2m, and the
     "mem-high then db down" pair waits for HostHighMemory (for: 3m) before db goes down."""
 
     def test_net_loss_lasts_seven_minutes_by_default(self):

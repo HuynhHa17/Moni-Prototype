@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unified fault-injection, preflight, status, and reset CLI for Moni-Prototype (OPS-01, SEC-08).
-# Used both interactively during demos/smoke-tests and programmatically by src/tools/eval_benchmark.py.
+# Used interactively during demos and smoke tests, and by scripts that drive several scenarios.
 
 set -euo pipefail
 
@@ -45,6 +45,8 @@ Lab scenarios (aliases in parentheses):
   mem-high            (host_high_memory)         Hold VM2 RAM until ~94% used for 5 minutes (1 anomaly card HostHighMemory)
   container-oom       (container_oom)            Hold ~82% of postgres mem_limit, then overflow it (ContainerHighMemory, then HostOomKill)
   net-loss            (network_loss)             25% packet loss on VM2 for 5 minutes, undoes itself (1 anomaly card HostNetworkDegraded)
+  icmp-drop           (icmp_drop)                VM2 drops only ping from VM1 (exporters still scraped): 1 'mất quan sát' card, not an outage
+  vm2-net-cut         (vm2_net_cut)              VM2 dark to VM1 except SSH (ICMP + every TCP port, Docker ports too): root workload-vm2
 EOF
 }
 
@@ -272,7 +274,7 @@ case "$CMD" in
 esac
 
 # E1: record the trial window so incidents_labeled can tell test incidents from real ones.
-# eval_benchmark.py writes its own windows and sets MONI_SKIP_TEST_WINDOW=1.
+# A caller that writes its own windows sets MONI_SKIP_TEST_WINDOW=1.
 record_test_window() {
   local action="$1"
   [[ "${MONI_SKIP_TEST_WINDOW:-0}" == "1" ]] && return 0
@@ -331,7 +333,7 @@ case "$CMD" in
 
   cpu-high|host_high_cpu)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -d 360 >/dev/null 2>&1 &"
+      run_vm2 "cd ~/Moni-Prototype && { nohup bash deploy/vm2-workload/chaos/cpu-load.sh -d 360 >/dev/null 2>&1 </dev/null & }"
       print_eta "HostHighCpu dự kiến bật sau khoảng 4.5–5 phút (cửa sổ rate[2m] vượt 85% + for: 3m; tải CPU 100% duy trì 6 phút)."
     else
       run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
@@ -340,7 +342,7 @@ case "$CMD" in
 
   cpu-anomaly|cpu_usage_anomaly)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && nohup bash deploy/vm2-workload/chaos/cpu-load.sh -p 50 -d 1200 >/dev/null 2>&1 &"
+      run_vm2 "cd ~/Moni-Prototype && { nohup bash deploy/vm2-workload/chaos/cpu-load.sh -p 50 -d 1200 >/dev/null 2>&1 </dev/null & }"
       print_eta "CpuUsageAnomaly dự kiến bật sau khoảng 14–15 phút (tải vừa ~55–60% giữ HostHighCpu >85% im lặng trong khi z-score báo; duy trì 20 phút; cần >= 3 giờ dữ liệu nền)."
     else
       run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
@@ -423,7 +425,7 @@ case "$CMD" in
 
   mem-high|host_high_memory)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -d 480 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 &"
+      run_vm2 "cd ~/Moni-Prototype && { nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -d 480 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
       print_eta "HostHighMemory (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–3,5 phút (RAM dùng ~94% > 90%, for: 3m); tự trả RAM sau 8 phút."
     else
       run_vm2 "pkill -f '[m]em-hog.py' 2>/dev/null || true"
@@ -432,7 +434,7 @@ case "$CMD" in
 
   container-oom|container_oom)
     if [[ "$ACTION" == "start" ]]; then
-      run_vm2 "cd ~/Moni-Prototype && nohup sh -c 'sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -s < deploy/vm2-workload/chaos/container-oom.sh 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 &"
+      run_vm2 "cd ~/Moni-Prototype && { nohup sh -c 'sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -s < deploy/vm2-workload/chaos/container-oom.sh 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
       print_eta "ContainerHighMemory@workload-vm2/postgres dự kiến bật sau khoảng 2–2,5 phút (giữ ~82% mem_limit, for: 2m); khoảng 3,5 phút thì kernel giết tiến trình chiếm RAM và HostOomKill bật ngay. PostgreSQL vẫn chạy."
     else
       run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -c \"pkill -f '[s]h -s'; pkill -x sleep; pkill -x dd\" 2>/dev/null || true"
@@ -445,10 +447,35 @@ case "$CMD" in
     # runs stop (25% loss still lets SSH through, but nobody should have to rely on that).
     if [[ "$ACTION" == "start" ]]; then
       hold_s="${NET_LOSS_SECONDS:-420}"
-      run_vm2 "IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc replace dev \$IF root netem loss 25% && echo \"net-loss: 25% loss on \$IF for ${hold_s}s\" 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos && nohup bash -c \"exec -a moni_net_loss_guard bash -c 'sleep ${hold_s}; sudo tc qdisc del dev \$IF root netem && echo net-loss: removed 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos'\" >/dev/null 2>&1 </dev/null &"
+      run_vm2 "IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc replace dev \$IF root netem loss 25% && echo \"net-loss: 25% loss on \$IF for ${hold_s}s\" 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos && { nohup bash -c \"exec -a moni_net_loss_guard bash -c 'sleep ${hold_s}; sudo tc qdisc del dev \$IF root netem && echo net-loss: removed 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos'\" >/dev/null 2>&1 </dev/null & }"
       print_eta "HostNetworkDegraded (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–5 phút (ICMP thành công ~75% < 90% và trạng thái ping lật ít nhất 3 lần trong 5 phút, rồi for: 2m); tự gỡ mất gói sau ${hold_s}s."
     else
       run_vm2 "pkill -f '[m]oni_net_loss_guard' 2>/dev/null || true; IF=\$(ip route show default | awk '{print \$5; exit}'); sudo tc qdisc del dev \$IF root netem 2>/dev/null || true"
+    fi
+    ;;
+
+  icmp-drop|icmp_drop|vm2-net-cut|vm2_net_cut)
+    # L36: chaos/netcut.sh keeps its rules in its own iptables chains, always lets tcp/22
+    # through and removes itself after hold_s. VM2's narrow sudoers rule names it by path.
+    if [[ "$CMD" == icmp-drop || "$CMD" == icmp_drop ]]; then
+      mode=icmp; hold_s="${ICMP_DROP_SECONDS:-300}"
+    else
+      mode=full; hold_s="${VM2_NET_CUT_SECONDS:-240}"
+    fi
+    if [[ "$ACTION" == "start" ]]; then
+      vm1_ips="${MONI_VM1_IPS:-$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9.]+$' | grep -Ev '^(127\.|172\.(1[6-9]|2[0-9]|3[01])\.)' | tr '\n' ' ')}"
+      if [[ -z "${vm1_ips// /}" ]]; then
+        echo "[ERROR] Không tìm được IP của VM1 (đặt MONI_VM1_IPS=\"<ip LAN> <ip Tailscale>\")." >&2
+        exit 1
+      fi
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/netcut.sh ${mode} start ${hold_s} ${vm1_ips}"
+      if [[ "$mode" == icmp ]]; then
+        print_eta "HostDown (ICMP) dự kiến bật sau khoảng 60–75 giây; node-exporter, cAdvisor, postgres-exporter vẫn sống nên Engine ra thẻ 'mất quan sát' tại workload-vm2, không phải sự cố; tự gỡ sau ${hold_s}s."
+      else
+        print_eta "HostDown và ExporterDown các job VM2 dự kiến bật sau khoảng 60–75 giây; Engine nâng workload-vm2 lên DOWN (mọi đường chết); tự gỡ sau ${hold_s}s, SSH vẫn vào được."
+      fi
+    else
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/netcut.sh stop"
     fi
     ;;
 

@@ -99,7 +99,14 @@ CREATE TABLE IF NOT EXISTS notification_log (
     ok          INTEGER NOT NULL CHECK (ok IN (0, 1)),
     error       TEXT,
     sent_at     TEXT    NOT NULL,
-    text_hash   TEXT
+    text_hash   TEXT,
+    -- L31 · E0: what the message claimed and whether the phone rang.
+    kind        TEXT,               -- card (new card), reply (ringing reply), edit
+    ring        INTEGER,            -- 1: Telegram rings (card, reply); 0: edit
+    root_cause  TEXT,               -- root shown on the card at that moment
+    root_locked INTEGER,            -- 1: watermark had locked the root
+    severity    TEXT,
+    body        TEXT                -- the exact text sent
 );
 CREATE INDEX IF NOT EXISTS idx_notification_log_inc ON notification_log (incident_id, sent_at);
 
@@ -126,3 +133,11 @@ SELECT i.*,
            AND ROUND((julianday(i.t0) - julianday(COALESCE(tw.ended_at, datetime(tw.started_at, '+2 hours')))) * 86400, 3) <= 900
          ORDER BY tw.started_at DESC LIMIT 1) AS test_run_id
 FROM incidents i;
+
+-- L32 · E1: raw up/probe_success snapshots (min/max over 30 s) the correlator decided from.
+CREATE TABLE IF NOT EXISTS evidence_snapshots (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    taken_at      REAL    NOT NULL,
+    snapshot_json TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_snapshots_at ON evidence_snapshots (taken_at);

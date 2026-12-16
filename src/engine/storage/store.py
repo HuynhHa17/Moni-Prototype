@@ -74,6 +74,11 @@ def init_db(target: str) -> None:
         inc_columns = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
         if "recovering_since" not in inc_columns:  # ENG-07
             conn.execute("ALTER TABLE incidents ADD COLUMN recovering_since TEXT")
+        log_columns = {row[1] for row in conn.execute("PRAGMA table_info(notification_log)")}
+        for col_name, col_ddl in (("kind", "TEXT"), ("ring", "INTEGER"), ("root_cause", "TEXT"),
+                                  ("root_locked", "INTEGER"), ("severity", "TEXT"), ("body", "TEXT")):
+            if col_name not in log_columns:  # L31 · E0
+                conn.execute(f"ALTER TABLE notification_log ADD COLUMN {col_name} {col_ddl}")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(notifications)")}
         for col_name, col_ddl in (
             ("severity", "TEXT"),
@@ -362,6 +367,23 @@ def save_dag_snapshot(conn, dag_json: dict, created_at=None) -> str:
     return version
 
 
+def insert_evidence_snapshot(conn, snapshot) -> None:
+    """L32 · E1: keep the raw series the correlator decided from (offline replay reads them)."""
+    _run(conn, "INSERT INTO evidence_snapshots (taken_at, snapshot_json) VALUES (?, ?j)",
+         (float(snapshot.taken_at), snapshot.dumps()))
+
+
+def latest_evidence_snapshot(conn, at_or_before: float):
+    """The newest snapshot taken at or before ``at_or_before`` (epoch seconds), or None."""
+    from core.evidence import Snapshot
+    row = _run(conn, "SELECT snapshot_json FROM evidence_snapshots WHERE taken_at <= ?"
+                     " ORDER BY taken_at DESC, id DESC LIMIT 1", (float(at_or_before),), fetch="one")
+    if not row:
+        return None
+    raw = row[0]
+    return Snapshot.from_json(raw if isinstance(raw, dict) else json.loads(raw))
+
+
 def open_incident(conn, root_cause, dag_version, t0, created_at=None, severity=None) -> int:
     """The open incident of a root, created if there is none yet."""
     row = _run(conn,
@@ -530,13 +552,21 @@ def upsert_notification(conn, incident_id, channel, message_id, sent_hash, updat
 
 
 def insert_notification_log(conn, rows) -> None:
-    """C1: rows of (incident_id, channel, action, ok, error, sent_at, text_hash)."""
+    """C1: rows of (incident_id, channel, action, ok, error, sent_at, text_hash), optionally
+    followed by the L31 · E0 ledger (kind, ring, root_cause, root_locked, severity, body)."""
     pg = _is_pg_conn(conn)
-    for incident_id, channel, action, ok, error, sent_at, digest in rows:
+
+    def flag(v):
+        return None if v is None else (bool(v) if pg else int(bool(v)))
+    for row in rows:
+        incident_id, channel, action, ok, error, sent_at, digest = row[:7]
+        kind, ring, root, locked, severity, body = (tuple(row[7:13]) + (None,) * 6)[:6]
         _run(conn,
-             "INSERT INTO notification_log (incident_id, channel, action, ok, error, sent_at, text_hash)"
-             " VALUES (?, ?, ?, ?, ?, ?, ?)",
-             (incident_id, channel, action, bool(ok) if pg else int(bool(ok)), error, sent_at, digest))
+             "INSERT INTO notification_log (incident_id, channel, action, ok, error, sent_at, text_hash,"
+             " kind, ring, root_cause, root_locked, severity, body)"
+             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (incident_id, channel, action, flag(ok), error, sent_at, digest,
+              kind, flag(ring), root, flag(locked), severity, body))
 
 
 def set_pending_notification(conn, incident_id, channel, severity, pending_text, pending_first,
@@ -635,6 +665,17 @@ def firing_episodes(conn) -> list[dict]:
     return out
 
 
+def episodes_started_between(conn, lo, hi) -> list[dict]:
+    """L34 · E3: every episode (firing or resolved) that started in [lo, hi), oldest first."""
+    rows = _run(conn,
+                "SELECT id, alertname, starts_at, ends_at, status, labels_json FROM episodes"
+                f" WHERE starts_at >= ? AND starts_at < ? AND {NOT_SEED_EPISODE}"
+                " ORDER BY starts_at, id",
+                (lo, hi), fetch="all")
+    return [{"id": int(r[0]), "alertname": r[1], "starts_at": _as_text_time(r[2]),
+             "ends_at": _as_text_time(r[3]), "status": r[4], "labels": _as_json(r[5])} for r in rows]
+
+
 def set_forced_unknown(conn, fingerprints) -> None:
     fps = sorted({str(fp) for fp in fingerprints if fp})
     for fp in fps:
@@ -722,17 +763,21 @@ def open_incidents(conn) -> list[dict]:
     return [get_incident(conn, int(r[0])) for r in rows]
 
 
-def relocate_root(conn, incident_id, new_root, t0, updated_at=None) -> bool:
+def relocate_root(conn, incident_id, new_root, t0, updated_at=None, allow_locked=False) -> bool:
     """Move an incident to an earlier root cause, keeping its id (and its card).
 
     Only allowed while the root is not locked by the watermark
     (``root_locked_at IS NULL``). Former root links become symptoms. Returns
-    False when the incident is already locked or closed.
+    False when the incident is already locked or closed. ``allow_locked`` (L52, a
+    lost-observation card turning into its own node's outage) moves a locked one
+    too and clears the lock, so that the watermark locks the new root afresh.
     """
     when = updated_at or utc_now()
     sql = _sql(conn,
                "UPDATE incidents SET root_cause = ?, t0 = ?, updated_at = ?"
-               " WHERE id = ? AND status = 'open' AND root_locked_at IS NULL")
+               + (", root_locked_at = NULL" if allow_locked else "")
+               + " WHERE id = ? AND status = 'open'"
+               + ("" if allow_locked else " AND root_locked_at IS NULL"))
     params = (new_root, t0, when, incident_id)
     if _is_pg_conn(conn):
         try:

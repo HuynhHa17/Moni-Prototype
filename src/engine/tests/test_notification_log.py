@@ -90,5 +90,73 @@ class NotificationLogTests(unittest.TestCase):
         self.assertEqual([(r[2], r[3]) for r in self.rows()], [("send", 1)])
 
 
+class LedgerTests(NotificationLogTests):
+    """L31 · E0: each row also says what the card claimed when
+    it was sent (root, whether the root was locked, severity), what kind of message it was,
+    and whether the phone rang. "First message right root" and ring counts come from here."""
+
+    def ledger(self):
+        return self.conn.execute(
+            "SELECT action, kind, ring, root_cause, root_locked, severity, body"
+            " FROM notification_log ORDER BY id").fetchall()
+
+    def test_first_card_records_the_root_it_showed(self):
+        self.notifier.publish(self.conn, self.incident, "card v1", "warning",
+                              root="cloud-workload", root_locked=False)
+        self.assertEqual(self.ledger(), [("send", "card", 1, "cloud-workload", 0, "warning", "card v1")])
+
+    def test_edit_after_relocation_records_the_new_root_and_does_not_ring(self):
+        self.notifier.publish(self.conn, self.incident, "v1", root="cloud-workload", root_locked=False)
+        self.clock.advance(5)
+        self.notifier.publish(self.conn, self.incident, "v2", root="vpn-tunnel", root_locked=True)
+        self.notifier.flush(lambda: store.connect(self.db), force=True)
+        rows = self.ledger()
+        self.assertEqual([(r[0], r[1], r[2], r[3], r[4]) for r in rows],
+                         [("send", "card", 1, "cloud-workload", 0), ("edit", "edit", 0, "vpn-tunnel", 1)])
+
+    def test_severity_rise_reply_rings(self):
+        self.notifier.publish(self.conn, self.incident, "v1", "warning", root="workload-db", root_locked=True)
+        self.notifier.publish(self.conn, self.incident, "v2", "critical", root="workload-db", root_locked=True)
+        kinds = [(r[1], r[2], r[5]) for r in self.ledger()]
+        self.assertEqual(kinds[:2], [("card", 1, "warning"), ("reply", 1, "critical")])
+
+    def test_reopen_announcement_rings(self):
+        self.notifier.publish(self.conn, self.incident, "v1", root="workload-db", root_locked=True)
+        self.notifier.announce(self.conn, self.incident, "mở lại", root="workload-db", root_locked=True)
+        self.assertEqual([(r[1], r[2]) for r in self.ledger()], [("card", 1), ("reply", 1)])
+
+    def test_deferred_new_card_is_recorded_with_its_root(self):
+        sends = []
+        self.notifier.publish(self.conn, self.incident, "v1", root="gpu-0", root_locked=False, deferred_sends=sends)
+        self.notifier.deliver_deferred(sends, lambda: store.connect(self.db))
+        self.assertEqual([(r[1], r[2], r[3]) for r in self.ledger()], [("card", 1, "gpu-0")])
+
+    def test_old_callers_without_root_still_work(self):
+        self.notifier.publish(self.conn, self.incident, "v1")
+        self.assertEqual([(r[1], r[2], r[3]) for r in self.ledger()], [("card", 1, None)])
+
+
+class LedgerMigrationTests(unittest.TestCase):
+    def test_an_old_sqlite_database_gets_the_new_columns(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(pathlib.Path(tmp) / "old.db")
+            raw = sqlite3.connect(db)
+            raw.execute("CREATE TABLE notification_log (id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id INTEGER,"
+                        " channel TEXT NOT NULL, action TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT,"
+                        " sent_at TEXT NOT NULL, text_hash TEXT)")
+            raw.commit()
+            raw.close()
+            conn = store.connect(db)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(notification_log)")}
+            conn.close()
+            self.assertTrue({"kind", "ring", "root_cause", "root_locked", "severity", "body"} <= cols)
+
+    def test_postgres_schema_adds_the_same_columns(self):
+        sql = (pathlib.Path(__file__).resolve().parents[1] / "sql/schema_pg.sql").read_text(encoding="utf-8")
+        for col in ("kind", "ring", "root_cause", "root_locked", "severity", "body"):
+            self.assertIn(f"ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS {col} ", sql)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -114,8 +114,15 @@ CREATE TABLE IF NOT EXISTS notification_log (
     text_hash   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_notification_log_inc ON notification_log (incident_id, sent_at);
+-- L31 · E0: what the message claimed and whether the phone rang.
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS ring BOOLEAN;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS root_cause TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS root_locked BOOLEAN;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS severity TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS body TEXT;
 
--- E1: benchmark/demo trial windows. Written by eval_benchmark.py and demo.sh;
+-- E1: demo/test trial windows. Written by demo.sh;
 -- the Engine never reads or writes this table.
 CREATE TABLE IF NOT EXISTS test_windows (
     id         BIGSERIAL   PRIMARY KEY,
@@ -147,3 +154,11 @@ LEFT JOIN LATERAL (
     ORDER BY r.lo DESC
     LIMIT 1
 ) w ON TRUE;
+
+-- L32 · E1: raw up/probe_success snapshots (min/max over 30 s) the correlator decided from.
+CREATE TABLE IF NOT EXISTS evidence_snapshots (
+    id            BIGSERIAL        PRIMARY KEY,
+    taken_at      DOUBLE PRECISION NOT NULL,
+    snapshot_json JSONB            NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_snapshots_at ON evidence_snapshots (taken_at);

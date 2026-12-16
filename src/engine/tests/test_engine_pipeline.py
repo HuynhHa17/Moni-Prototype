@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app  # noqa: E402
 from core import dag as dagmod  # noqa: E402
+from core import correlator  # noqa: E402
 from core.clock import SimulatedClock, format_time, parse_time  # noqa: E402
 from delivery.notifier import (  # noqa: E402
     LogOnlyTelegram, Notifier, RateLimitedTelegram, TelegramError, TelegramRetryAfter, TokenBucket,
@@ -2099,3 +2100,619 @@ class IngressTopologyTests(unittest.TestCase):
         incidents = rig.incidents()
         self.assertEqual([i["root_cause"] for i in incidents], ["cloud-ingress"])
         self.assertEqual(incidents[0]["blast_radius"]["impacted"], [])
+
+
+class LedgerFromEngineTests(unittest.TestCase):
+    """L31 · E0: the Engine hands the card's root and lock state to the notifier."""
+
+    def test_first_card_row_carries_the_incident_root_and_an_unlocked_root(self):
+        rig = Rig(self)
+        rig.send(alert("HostDown", "fp-srv", at(30), severity="critical", host="srv-01"))
+        conn = store.connect(rig.db)
+        try:
+            row = conn.execute("SELECT kind, ring, root_cause, root_locked, severity FROM notification_log"
+                               " WHERE action = 'send' ORDER BY id LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(tuple(row), ("card", 1, "srv-01", 0, "critical"))
+
+
+def _lab_dag():
+    return dagmod.load_topology({"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+    ]})
+
+
+def _series(metric, value, **labels):
+    return {"metric": metric, "labels": labels, "min": float(value), "max": float(value)}
+
+
+EC2_CUT = [
+    _series("probe_success", 0, job="vpn-tunnel", host="cloud-workload", node="vpn-tunnel", path="tailscale"),
+    _series("up", 0, job="node", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 0, job="icmp", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 1, job="http", host="cloud-workload", service="cloud-ingress", path="public"),
+]
+VM2_PING_BLOCKED = [
+    _series("probe_success", 0, job="icmp", host="workload-vm2"),
+    _series("up", 1, job="node", host="workload-vm2"),
+    _series("up", 1, job="cadvisor", host="workload-vm2", service="cadvisor"),
+    _series("up", 1, job="postgres", host="workload-vm2", service="postgres-exporter"),
+]
+VM2_ISOLATED = [dict(x, min=0.0, max=0.0) for x in VM2_PING_BLOCKED]
+
+
+class FakeProbe:
+    """Stands in for storage.prom_evidence: returns a fixed snapshot of raw series."""
+
+    def __init__(self, series):
+        self.series = series
+        self.calls = 0
+
+    def take(self, now):
+        from core.evidence import Snapshot
+        self.calls += 1
+        return Snapshot(taken_at=now, series=self.series)
+
+
+class EvidencePipelineTests(unittest.TestCase):
+    """L32 · E1 wired into the Engine."""
+
+    def rig(self, series):
+        rig = Rig(self, dag=_lab_dag())
+        rig.engine.evidence_probe = FakeProbe(series)
+        return rig
+
+    def test_vpn_cut_first_card_names_the_tunnel_before_vpntunneldown_fires(self):
+        rig = self.rig(EC2_CUT)
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        first = rig.tg.of("send")[0][2]
+        self.assertIn("gốc: vpn-tunnel", first)
+        self.assertIn("UNKNOWN: cloud-workload", first)
+        self.assertIn("Bằng chứng", first)
+        rig.clock.advance(15)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(45), node="vpn-tunnel", moni_state="down"))
+        incidents = rig.incidents()
+        self.assertEqual([i["root_cause"] for i in incidents], ["vpn-tunnel"])  # never relocated
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_ping_blocked_does_not_hide_a_dead_database(self):
+        rig = self.rig(VM2_PING_BLOCKED)
+        rig.send(alert("HostDown", "fp-vm2", at(30), host="workload-vm2", severity="critical", moni_state="down"),
+                 alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        roots = sorted(i["root_cause"] for i in rig.incidents())
+        self.assertEqual(roots, ["anomaly:workload-vm2", "workload-db"])
+        db = next(i for i in rig.incidents() if i["root_cause"] == "workload-db")
+        self.assertNotIn("workload-db", (db["blast_radius"] or {}).get("impacted", []))
+
+    def test_vm2_cut_off_roots_at_the_host_even_when_an_exporter_alert_comes_first(self):
+        rig = self.rig(VM2_ISOLATED)
+        rig.send(alert("ExporterDown", "fp-cadv", at(30), host="workload-vm2", service="cadvisor", job="cadvisor",
+                       severity="warning", moni_state="unknown"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["workload-vm2"])
+        self.assertIn("gốc: workload-vm2", rig.tg.of("send")[0][2])
+
+    def test_the_snapshot_is_stored_for_replay(self):
+        rig = self.rig(EC2_CUT)
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        conn = store.connect(rig.db)
+        try:
+            snap = store.latest_evidence_snapshot(conn, parse_time(at(30)))
+        finally:
+            conn.close()
+        self.assertEqual(snap.series, EC2_CUT)
+
+    def test_without_a_probe_or_snapshot_behaves_like_v1(self):
+        rig = Rig(self, dag=_lab_dag())
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        self.assertIn("gốc: cloud-workload", rig.tg.of("send")[0][2])
+
+    def test_service_failures_never_trigger_a_probe(self):
+        rig = self.rig(EC2_CUT)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(rig.engine.evidence_probe.calls, 0)
+
+
+class EvidenceRecoveryTailTests(unittest.TestCase):
+    """L32b, lab 14/12 09:27-09:31 (#189/#190). E1 put the first card on vpn-tunnel at once
+    (no relocation), but two flaws showed:
+    1. the card rang twice: HostDown (critical) of EC2, an UNKNOWN node, raised the
+       channel's card to CRITICAL 4 s after it was sent, because the channel had no alert
+       of its own yet (L17 counts UNKNOWN signals when nothing else is there);
+    2. when the tunnel came back, VpnTunnelDown was still firing for ~50 s while the raw
+       metrics already showed EC2 alive; E1 moved EC2's blind alerts out of #189 into a new
+       "lost observation" card #190 (one more ring)."""
+
+    def cut(self):
+        rig = Rig(self, dag=_lab_dag())
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT)
+        rig.send(alert("ExporterDown", "fp-exp", at(30), host="cloud-workload", path="tailscale", job="node",
+                       severity="warning", moni_state="unknown"))
+        rig.clock.advance(3)
+        rig.send(alert("HostDown", "fp-cld", at(33), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        return rig
+
+    def test_an_unknown_node_does_not_raise_the_channel_card_found_from_evidence(self):
+        rig = self.cut()
+        self.assertEqual(rig.tg.of("reply"), [])
+        self.assertIn("[WARNING]", rig.tg.of("send")[0][2])
+
+    def test_blind_alerts_of_an_open_incident_stay_there_when_the_host_is_seen_again(self):
+        rig = self.cut()
+        rig.clock.advance(4)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(37), node="vpn-tunnel", moni_state="down"))
+        rig.clock.advance(150)
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in EC2_CUT]  # tunnel back
+        rig.clock.advance(25)
+        rig.engine.tick()
+        rig.send(alert("HostDown", "fp-cld", at(33), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["vpn-tunnel"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+
+def _lab_dag_gpu():
+    spec = {"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "gpu-0", "kind": "gpu", "depends_on": ["workload-vm2"]},
+    ]}
+    return dagmod.load_topology(spec)
+
+
+class IndependentRootsTests(unittest.TestCase):
+    """L33 · E2: two failures on the same host that do not
+    explain each other get one card each, the second sent the moment it arrives, and each
+    one recovers on its own. Alertmanager's group_by [host] puts both in one group, so the
+    second fault waits for group_interval (W1); the Engine must not."""
+
+    def two_faults(self):
+        rig = Rig(self, dag=_lab_dag_gpu())
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(40)
+        rig.send(alert("GpuLost", "fp-gpu", at(70), host="workload-vm2", service="gpu-0", gpu="0",
+                       severity="critical", moni_state="down"))
+        return rig
+
+    def test_each_root_gets_its_own_card(self):
+        rig = self.two_faults()
+        self.assertEqual(sorted(i["root_cause"] for i in rig.incidents()), ["gpu-0", "workload-db"])
+        sends = rig.tg.of("send")
+        self.assertEqual(len(sends), 2)
+        self.assertIn("gốc: workload-db", sends[0][2])
+        self.assertIn("gốc: gpu-0", sends[1][2])
+
+    def test_the_second_card_goes_out_when_the_second_fault_arrives(self):
+        rig = self.two_faults()
+        self.assertEqual(rig.tg.of("send")[1][3], parse_time(at(70)))
+
+    def test_the_first_card_is_not_edited_or_rung_again_by_the_second_fault(self):
+        rig = self.two_faults()
+        first_msg = rig.tg.of("send")[0][1]
+        self.assertEqual([e for e in rig.tg.of("edit") if e[1] == first_msg], [])
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_each_root_recovers_on_its_own(self):
+        rig = self.two_faults()
+        rig.clock.advance(30)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), status="resolved", ends=at(100),
+                       host="workload-vm2", service="postgres-exporter", severity="critical", moni_state="down"))
+        rig.clock.advance(1000)
+        rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        state = {i["root_cause"]: i["status"] for i in rig.incidents()}
+        self.assertEqual(state["workload-db"], "resolved")
+        self.assertNotEqual(state["gpu-0"], "resolved")
+
+    def test_a_host_failure_folds_the_unlocked_root_and_leaves_the_locked_one(self):
+        """VM2 dies 20 s after the GPU and 60 s after the database. The database root is
+        already locked (watermark past its t0): it stays its own card. The GPU root is not
+        locked yet: it is the host's symptom and its card moves to the host."""
+        rig = self.two_faults()
+        rig.clock.advance(20)
+        rig.send(alert("HostDown", "fp-vm2", at(90), host="workload-vm2", severity="critical", moni_state="down"))
+        open_roots = sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "resolved")
+        self.assertEqual(open_roots, ["workload-db", "workload-vm2"])
+
+    def test_a_host_failure_folds_every_unlocked_root_into_one_card(self):
+        """Both roots still unlocked when VM2 dies: one host card, not a host card plus a
+        leftover child card (relocation used to take only the first candidate)."""
+        rig = Rig(self, dag=_lab_dag_gpu())
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(30), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("GpuLost", "fp-gpu", at(35), host="workload-vm2", service="gpu-0", gpu="0",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("HostDown", "fp-vm2", at(40), host="workload-vm2", severity="critical", moni_state="down"))
+        open_roots = [i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"]
+        self.assertEqual(open_roots, ["workload-vm2"])
+
+
+class TimeOrderTests(unittest.TestCase):
+    """L34 · E3 (W3): what an anomaly means depends on when it started relative to an
+    outage on the same branch of the DAG. Alertmanager inhibit rules have no time order.
+    * aftershock: starts after a root recovered, on that root's scope -> the old card;
+    * precursor: on P, started before an outage rooted at P or below P -> a line
+      "Dấu hiệu từ trước" on the outage card (no claim of cause), no extra ring;
+    * trap: starts after the outage, on a node above it -> its own card."""
+
+    def anomaly(self, name, fp, start, **labels):
+        return alert(name, fp, start, severity="warning", moni_state="anomaly", **labels)
+
+    def test_aftershock_after_vpn_recovery_joins_the_vpn_incident(self):
+        """Lab 13/12 #156: HostNetworkDegraded on EC2 fired ~3 min after the tunnel came back."""
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT)
+        vpn = alert("VpnTunnelDown", "fp-vpn", at(0), node="vpn-tunnel", severity="critical", moni_state="down")
+        host = alert("HostDown", "fp-cld", at(0), host="cloud-workload", path="tailscale",
+                     severity="critical", moni_state="down")
+        rig.send(vpn, host)
+        for _ in range(12):  # the Engine ticks through the 3-minute cut, as on the lab
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in EC2_CUT]
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(0), status="resolved", ends=at(180), node="vpn-tunnel",
+                       severity="critical", moni_state="down"),
+                 alert("HostDown", "fp-cld", at(0), status="resolved", ends=at(180), host="cloud-workload",
+                       path="tailscale", severity="critical", moni_state="down"))
+        for _ in range(10):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.send(self.anomaly("HostNetworkDegraded", "fp-net", at(330), host="cloud-workload", job="icmp",
+                              path="tailscale"))
+        rig.clock.advance(30)
+        rig.engine.tick()
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["vpn-tunnel"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+
+    def test_precursor_on_the_same_node_is_shown_on_the_outage_card(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("GpuOverheat", "fp-hot", at(0), host="workload-vm2", service="gpu-0", gpu="0"))
+        rig.clock.advance(250)
+        rig.send(alert("GpuLost", "fp-gpu", at(250), host="workload-vm2", service="gpu-0", gpu="0",
+                       severity="critical", moni_state="down"))
+        outage = [s for s in rig.tg.of("send") if "gốc: gpu-0" in s[2]]
+        self.assertEqual(len(outage), 1)
+        self.assertIn("Dấu hiệu từ trước: GpuOverheat@gpu-0", outage[0][2])
+        self.assertNotIn("nguyên nhân", outage[0][2])
+
+    def test_precursor_on_an_ancestor_is_shown_without_claiming_cause(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("HostHighMemory", "fp-mem", at(0), host="workload-vm2", job="node"))
+        rig.clock.advance(210)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(210), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        db = [s for s in rig.tg.of("send") if "gốc: workload-db" in s[2]]
+        self.assertEqual(len(db), 1)
+        self.assertIn("Dấu hiệu từ trước: HostHighMemory@workload-vm2", db[0][2])
+        self.assertNotIn("nguyên nhân", db[0][2])
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_precursor_line_survives_later_edits(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("HostHighMemory", "fp-mem", at(0), host="workload-vm2", job="node"))
+        rig.clock.advance(210)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(210), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(120)
+        rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        db_msg = next(s[1] for s in rig.tg.of("send") if "gốc: workload-db" in s[2])
+        edits = [e[2] for e in rig.tg.of("edit") if e[1] == db_msg]
+        self.assertTrue(edits)
+        self.assertIn("Dấu hiệu từ trước: HostHighMemory@workload-vm2", edits[-1])
+
+    def test_trap_an_anomaly_that_starts_after_the_outage_is_not_a_precursor(self):
+        """25% packet loss on VM2 and the database dies at the same moment; the loss alert
+        (for: 2m) fires after the outage: two separate cards, no precursor line."""
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(0), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(150)
+        rig.send(self.anomaly("HostNetworkDegraded", "fp-net", at(150), host="workload-vm2", job="icmp"))
+        self.assertEqual(sorted(i["root_cause"] for i in rig.incidents()),
+                         ["anomaly:workload-vm2", "workload-db"])
+        self.assertFalse([c for c in rig.tg.calls if len(c) > 2 and "Dấu hiệu từ trước" in str(c[2])])
+
+    def test_an_anomaly_on_an_unrelated_branch_is_not_a_precursor(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.send(self.anomaly("GpuOverheat", "fp-hot", at(0), host="workload-vm2", service="gpu-0", gpu="0"))
+        rig.clock.advance(200)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(200), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        db = next(s[2] for s in rig.tg.of("send") if "gốc: workload-db" in s[2])
+        self.assertNotIn("Dấu hiệu từ trước", db)
+
+
+EC2_CADDY_DOWN = [
+    _series("probe_success", 1, job="vpn-tunnel", host="cloud-workload", node="vpn-tunnel", path="tailscale"),
+    _series("up", 1, job="node", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 1, job="icmp", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 0, job="http", host="cloud-workload", service="cloud-ingress", path="public"),
+]
+VM2_FLAPPING = [dict(x, min=0.0, max=1.0) for x in VM2_PING_BLOCKED]
+
+
+class MinimalRootSetTests(unittest.TestCase):
+    """L35 · E4: the smallest set of roots that explains every
+    'seen broken' signal and every node E1 lifted to DOWN, moved only while unlocked.
+    Lab scenario: VM2 cut off from VM1 (vm2-net-cut.sh) while Caddy on EC2 is down."""
+
+    def rig(self, series):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(series)
+        return rig
+
+    def exporter_down(self, service, job, start):
+        return alert("ExporterDown", f"fp-{job}", start, host="workload-vm2", service=service, job=job,
+                     severity="warning", moni_state="unknown")
+
+    def caddy_down(self, start):
+        return alert("ServiceHttpDown", "fp-caddy", start, host="cloud-workload", service="cloud-ingress",
+                     path="public", severity="critical", moni_state="down")
+
+    def open_roots(self, rig):
+        return sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "resolved")
+
+    def test_vm2_cut_and_caddy_down_give_exactly_two_roots(self):
+        rig = self.rig(VM2_ISOLATED + EC2_CADDY_DOWN)
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)),
+                 self.exporter_down("postgres-exporter", "postgres", at(0)),
+                 self.caddy_down(at(0)))
+        rig.clock.advance(15)
+        rig.send(alert("HostDown", "fp-vm2", at(15), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(self.open_roots(rig), ["cloud-ingress", "workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_children_of_the_lifted_host_are_its_symptoms_not_roots(self):
+        rig = self.rig(VM2_ISOLATED)
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)),
+                 self.exporter_down("postgres-exporter", "postgres", at(0)))
+        self.assertEqual(self.open_roots(rig), ["workload-vm2"])
+        card = rig.tg.of("send")[0][2]
+        self.assertIn("gốc: workload-vm2", card)
+
+    def test_undecided_evidence_first_then_dead_moves_the_unlocked_card_to_the_host(self):
+        """The first ExporterDown arrives while the 30 s window still holds live samples;
+        20 s later every path is dead. One card, moved to the host. L47: the host dead on
+        every path is CRITICAL, so the warning card rings once more as it escalates (it
+        used to stay a WARNING card for a dead host)."""
+        rig = self.rig(VM2_FLAPPING)
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(0)))
+        rig.clock.advance(25)
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(self.exporter_down("postgres-exporter", "postgres", at(25)))
+        self.assertEqual(self.open_roots(rig), ["workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual([r[2] for r in rig.tg.of("reply")], ["‼️ Sự cố #1 tăng lên CRITICAL"])
+
+    def test_a_locked_root_is_never_moved(self):
+        """Same as above, but the first root was locked before the host went dark."""
+        rig = self.rig(VM2_FLAPPING)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(0), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        self.assertIsNotNone(rig.incidents()[0]["root_locked_at"])
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(alert("HostDown", "fp-vm2", at(120), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(self.open_roots(rig), ["workload-db", "workload-vm2"])
+
+    def test_a_lost_observation_card_becomes_the_host_card_when_the_host_really_dies(self):
+        """Ping blocked first (E1: 'mất quan sát' card on VM2), then VM2 goes dark on every
+        path: one card for VM2, not a lost-observation card plus an outage card."""
+        rig = self.rig(VM2_PING_BLOCKED)
+        rig.send(alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(self.open_roots(rig), ["anomaly:workload-vm2"])
+        rig.clock.advance(20)
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(self.exporter_down("cadvisor", "cadvisor", at(20)),
+                 self.exporter_down("postgres-exporter", "postgres", at(20)))
+        rig.clock.advance(5)
+        rig.engine.tick()
+        self.assertEqual(self.open_roots(rig), ["workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        texts = [c[2] for c in rig.tg.calls]
+        self.assertFalse([t for t in texts if "[RESOLVED]" in t], "VM2 chết thật thì không được báo đã ổn")
+        replies = rig.tg.of("reply")
+        self.assertEqual(len(replies), 1, "bất thường thành sự cố thật phải rung")
+        self.assertIn("thành sự cố", replies[0][2])
+
+
+class LostObservationStaysTests(unittest.TestCase):
+    """Lab 14/12 10:23 (#193): ping to VM2 blocked (icmp-drop), every exporter alive. Round 1
+    opened the 'mất quan sát' card; one second later the next round saw HostDown already
+    linked to an open incident (that very card), skipped E1 as a recovery tail (L32b) and
+    treated VM2 as down: the card turned into a CRITICAL outage of workload-vm2."""
+
+    def test_ping_blocked_stays_a_lost_observation_across_rounds(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_PING_BLOCKED)
+        host = alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                     severity="critical", moni_state="down")
+        rig.send(host)
+        rig.clock.advance(1)
+        rig.send(host)  # Alertmanager re-sends; the timer ticks too
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:workload-vm2"])
+        self.assertFalse([c for c in rig.tg.calls if "[CRITICAL]" in str(c[2])])
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_a_lost_observation_does_not_reopen_a_recent_host_outage(self):
+        """Lab 14/12 10:3x: #193 (wrongly CRITICAL) was in its recovery hold when ping was
+        blocked again. HostDown is the same signal on the same root, so ENG-10 took it as a
+        flap and reopened #193 in red, although E1 had just seen VM2 alive."""
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_ISOLATED)   # a real VM2 outage first
+        host = alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                     severity="critical", moni_state="down")
+        rig.send(host)
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in VM2_ISOLATED]
+        rig.send(alert("HostDown", "fp-vm2", at(0), status="resolved", ends=at(120), host="workload-vm2",
+                       job="icmp", severity="critical", moni_state="down"))
+        for _ in range(20):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        self.assertEqual(rig.incidents()[0]["status"], "resolved")
+        rig.engine.evidence_probe.series = VM2_PING_BLOCKED                  # 5 min later: ping only
+        rig.send(alert("HostDown", "fp-vm2", at(420), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        for _ in range(8):   # many rounds: the 10:33:21 step ("lỗi lại trong lúc hồi phục") too
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        state = {i["root_cause"]: i["status"] for i in rig.incidents()}
+        self.assertEqual(state.get("workload-vm2"), "resolved", "không mở lại sự cố VM2 chết")
+        self.assertEqual(state.get("anomaly:workload-vm2"), "open")
+        self.assertFalse([c for c in rig.tg.of("reply") if "mở lại" in c[2]])
+        vm2_msg = rig.tg.of("send")[0][1]
+        self.assertFalse([e for e in rig.tg.of("edit") if e[1] == vm2_msg and "[CRITICAL]" in e[2]
+                          and e[3] > parse_time(at(420))])
+
+
+EC2_CUT_CADDY_DOWN = [dict(x, min=0.0, max=0.0) if x["labels"].get("path") == "public" else x for x in EC2_CUT]
+
+
+class SeenDownUnderAnUnknownParentTests(unittest.TestCase):
+    """Lab 14/12 17:51–18:37 (w2_vpn_and_caddy, 3/3): Caddy died, 10 s later the tunnel was
+    cut. cloud-workload became UNKNOWN, so cloud-ingress (seen down over the public path,
+    which does not ride the tunnel) was no longer a root: its card moved into the VPN
+    incident and Caddy only came back as its own card ~270 s later, after the tunnel. An
+    UNKNOWN parent explains nothing; a node seen down under it stays a root."""
+
+    def test_the_rule_lives_in_the_engine_not_in_the_correlator(self):
+        """The correlator alone cannot tell 'blind because the channel died' from 'UNKNOWN by
+        its own signal' (a switch that stopped answering, which must keep absorbing the
+        server that lost its link: SwitchAndPowerGroupTests). The Engine knows the channel."""
+        dag = _lab_dag_gpu()
+        obs = {"vpn-tunnel": correlator.DOWN, "cloud-workload": correlator.UNKNOWN,
+               "cloud-ingress": correlator.DOWN}
+        self.assertNotIn("cloud-ingress", correlator.find_roots(dag, obs))
+
+    def test_a_child_of_a_confirmed_down_parent_is_still_its_symptom(self):
+        dag = _lab_dag_gpu()
+        obs = {"workload-vm2": correlator.DOWN, "workload-db": correlator.DOWN}
+        self.assertEqual(correlator.find_roots(dag, obs), ["workload-vm2"])
+
+    def test_caddy_down_then_vpn_cut_keeps_two_cards(self):
+        rig = Rig(self, dag=_lab_dag_gpu(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT_CADDY_DOWN)
+        caddy = alert("ServiceHttpDown", "fp-caddy", at(0), host="cloud-workload", service="cloud-ingress",
+                      path="public", severity="critical", moni_state="down")
+        rig.send(caddy)
+        rig.clock.advance(15)
+        rig.send(alert("HostDown", "fp-cld", at(15), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"),
+                 alert("VpnTunnelDown", "fp-vpn", at(15), node="vpn-tunnel", severity="warning", moni_state="down"))
+        for _ in range(6):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual(sorted(i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"),
+                         ["cloud-ingress", "vpn-tunnel"])
+        caddy_msg = rig.tg.of("send")[0][1]
+        self.assertFalse([e for e in rig.tg.of("edit") if e[1] == caddy_msg and "gốc: vpn-tunnel" in e[2]])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+
+def _lab_dag_with_exporter():
+    spec = {"nodes": [
+        {"id": "vpn-tunnel", "kind": "tunnel"},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "node-exporter", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+        {"id": "cadvisor", "kind": "exporter", "depends_on": ["workload-vm2"]},
+        {"id": "gpu-0", "kind": "gpu", "depends_on": ["workload-vm2"]},
+    ]}
+    return dagmod.load_topology(spec)
+
+
+class SignalWithoutOwnSeriesTests(unittest.TestCase):
+    """Lab 14/12 08:57:57 (e4_vm2_cut_and_caddy #2): VM2 cut off, the first alert was
+    ExporterDown{job=node}, which the rule labels node="node-exporter". up{job="node"}
+    carries only host=workload-vm2, so node-exporter had no series of its own: E1 said
+    'undecided', the first card was node-exporter UNKNOWN, and 4 s later it became the
+    VM2 outage with one more ring. The snapshot already showed every path to VM2 dead."""
+
+    def test_an_undecided_node_under_a_host_dead_on_every_path_lifts_to_the_host(self):
+        rig = Rig(self, dag=_lab_dag_with_exporter(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_ISOLATED)
+        rig.send(alert("ExporterDown", "fp-node", at(0), host="workload-vm2", node="node-exporter", job="node",
+                       severity="warning", moni_state="unknown"))
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["workload-vm2"])
+        self.assertIn("gốc: workload-vm2", rig.tg.of("send")[0][2])
+        rig.clock.advance(3)
+        rig.send(alert("HostDown", "fp-vm2", at(3), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_an_exporter_down_on_a_live_host_stays_the_exporters_own_card(self):
+        """Only the exporter process died: VM2 still answers ping and its other jobs."""
+        rig = Rig(self, dag=_lab_dag_with_exporter(), clock=SimulatedClock(at(0)))
+        alive_but_node = [dict(x, min=0.0, max=0.0) if x["labels"].get("job") == "node" else x
+                          for x in VM2_PING_BLOCKED if x["labels"].get("job") != "icmp"]
+        alive_but_node.append(_series("probe_success", 1, job="icmp", host="workload-vm2"))
+        rig.engine.evidence_probe = FakeProbe(alive_but_node)
+        rig.send(alert("ExporterDown", "fp-node", at(0), host="workload-vm2", node="node-exporter", job="node",
+                       severity="warning", moni_state="unknown"))
+        self.assertNotIn("workload-vm2", [i["root_cause"] for i in rig.incidents()])
+
+
+class LockedLostObservationTests(unittest.TestCase):
+    """Lab 15/12 17:58 and 18:13 (e4_ping_then_cut): ping to VM2 blocked, the lost-observation
+    card locked within a minute; 30 s after HostDown VM2 was really cut off. L35 only moved an
+    UNLOCKED card, so the outage opened a second card next to one that still said 'VM2 alive'.
+    The root lock is about which node is the root; here the node stays the same (VM2), only
+    the lost observation turns into an outage: the same card must take it, locked or not."""
+
+    def test_a_locked_lost_observation_card_still_becomes_the_outage(self):
+        rig = Rig(self, dag=_lab_dag_with_exporter(), clock=SimulatedClock(at(0)))
+        rig.engine.evidence_probe = FakeProbe(VM2_PING_BLOCKED)
+        rig.send(alert("HostDown", "fp-vm2", at(0), host="workload-vm2", job="icmp",
+                       severity="critical", moni_state="down"))
+        for _ in range(8):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        self.assertIsNotNone(rig.incidents()[0]["root_locked_at"])
+        rig.engine.evidence_probe.series = VM2_ISOLATED
+        rig.send(alert("ExporterDown", "fp-node", at(120), host="workload-vm2", node="node-exporter", job="node",
+                       severity="warning", moni_state="unknown"))
+        for _ in range(4):
+            rig.clock.advance(15)
+            rig.engine.tick()
+        rig.engine.notifier.flush(rig.engine.connect, force=True)
+        self.assertEqual([i["root_cause"] for i in rig.incidents() if i["status"] != "resolved"], ["workload-vm2"])
+        self.assertEqual(len(rig.tg.of("send")), 1)
+        self.assertEqual(len([r for r in rig.tg.of("reply") if "thành sự cố" in r[2]]), 1)
+        self.assertFalse([c for c in rig.tg.calls if "[RESOLVED]" in str(c[2])])

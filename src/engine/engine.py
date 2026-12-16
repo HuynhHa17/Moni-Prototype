@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from core.clock import RealClock, format_time, parse_time
+from core import evidence
 from core.correlator import DOWN, UNKNOWN, UP, attribute
 from core.dag import Dag, load_json as load_dag_json
 from core.watermark import (
@@ -68,6 +69,15 @@ SEVERITY_ORDER = ("info", "warning", "critical")
 # L12: AlertmanagerNotificationFailed is about the path to the Engine: telegram-direct only.
 BYPASS_ALERTS = frozenset({"EngineDown", "EngineLagging", "EngineFailOpenRelay", "EngineTelegramSendFailing",
                            "AlertmanagerNotificationFailed"})
+# L34 · E3 precursor: an anomaly on the root node or one of its operational ancestors
+# that started at least PRECURSOR_MIN_LEAD before the outage's t0 (and no more than
+# PRECURSOR_WINDOW before it), still firing at t0 or cleared at most PRECURSOR_MAX_GAP
+# before it, is shown on the outage card as an earlier sign. It is a time-and-DAG
+# heuristic: the card never calls it the cause. An anomaly that starts after the
+# outage (e.g. packet loss whose for: 2m makes it fire later) is never a precursor.
+PRECURSOR_WINDOW = 1800.0
+PRECURSOR_MIN_LEAD = 15.0
+PRECURSOR_MAX_GAP = 300.0
 # Recovery stagger: when a root recovers, its former symptoms may still fire
 # until Prometheus' next scrape/evaluation. They get this long before they may
 # open an incident of their own (no 4-second ghost cards).
@@ -118,6 +128,8 @@ class IncidentView:
     residual: list = field(default_factory=list)       # ENG-07: still firing when the hold ran out
     closed_at: str | None = None
     close_note: str | None = None
+    evidence_note: str = ""   # L32 · E1: what the raw-metric snapshot showed
+    precursors: list = field(default_factory=list)   # L34 · E3: "alert@node HH:MM:SS"
 
     @property
     def kind(self) -> str:
@@ -138,6 +150,8 @@ class IncidentView:
             "residual": list(self.residual),
             "closed_at": self.closed_at,
             "close_note": self.close_note,
+            "evidence_note": self.evidence_note,
+            "precursors": list(self.precursors),
         }
 
     def text(self) -> str:
@@ -220,6 +234,12 @@ class Engine:
         self.recovery_hold = float(recovery_hold)
         self._residual_seen: set[int] = set()   # residual episodes already counted
         self.reconciler = None
+        # L32 · E1: raw-metric evidence for blind alerts.
+        self.evidence_probe = None        # object with take(now) -> evidence.Snapshot
+        self._evidence_notes: dict[str, str] = {}
+        self._seen_alive: set = set()
+        self._seen_dead: set = set()
+        self._judged_blind: set = set()
 
         self._lock = threading.RLock()
         self._unknown: set[str] = set()              # fingerprints forced to UNKNOWN
@@ -274,6 +294,9 @@ class Engine:
             recovery_hold = RECOVERY_HOLD
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
                      metrics=metrics, recovery_hold=recovery_hold)
+        if prometheus:
+            from storage.prom_evidence import PromEvidence
+            engine.evidence_probe = PromEvidence(prometheus)
         engine.reconciler = Reconciler(engine, normalize_alert,
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
                                        prometheus_url=prometheus)
@@ -609,6 +632,24 @@ class Engine:
         """Nodes whose anomalies belong with the incident of ``root``."""
         return {root} | affected | descendants(self.dag, root)
 
+    def _precursors(self, conn, root: str, t0_text) -> list:
+        """L34 · E3: anomalies on ``root`` or its ancestors that began before the outage."""
+        if not t0_text or root not in self.dag.nodes:
+            return []
+        t0 = parse_time(t0_text)
+        branch = {root} | set(self.dag.ancestors(root))
+        found = []
+        for ep in store.episodes_started_between(conn, format_time(t0 - PRECURSOR_WINDOW),
+                                                 format_time(t0 - PRECURSOR_MIN_LEAD)):
+            if not self._is_anomaly(ep) or self.node_of(ep["labels"]) not in branch:
+                continue
+            if ep["ends_at"] and ep["status"] == "resolved" and parse_time(ep["ends_at"]) < t0 - PRECURSOR_MAX_GAP:
+                continue
+            name = f"{ep['alertname']}@{self.node_of(ep['labels'])}"
+            if all(not p.startswith(name + " ") for p in found):
+                found.append(f"{name} {ep['starts_at']}")
+        return found
+
     def _observe(self, episodes: list, *, channel_down: bool = False):
         states = []
         for ep in episodes:
@@ -623,6 +664,83 @@ class Engine:
             raw = str(ep["labels"].get(STATE_LABEL, "down")).lower()
             states.append(UNKNOWN if raw == "unknown" else DOWN)
         return DOWN if DOWN in states else UNKNOWN
+
+    def _evidence_snapshot(self, conn, now: float, fresh: bool = False):
+        """Latest stored snapshot; take a new one when it is older than 20 s (L32), or
+        when a blind signal arrived that no snapshot has judged yet (L52: VM2 cut off 30 s
+        after ping was blocked, a 15 s old snapshot still showed it alive)."""
+        latest = store.latest_evidence_snapshot(conn, now)
+        if self.evidence_probe is not None and (latest is None or fresh or now - latest.taken_at > 20.0):
+            try:
+                snap = self.evidence_probe.take(now)
+            except Exception as exc:  # Prometheus down or slow: decide as before L32
+                log.warning("không lấy được ảnh bằng chứng từ Prometheus: %s", type(exc).__name__)
+                return latest
+            store.insert_evidence_snapshot(conn, snap)
+            return snap
+        return latest
+
+    def _apply_evidence(self, conn, now: float, obs: dict, by_node: dict, anomalies: dict) -> None:
+        """L32 · E1: re-judge nodes whose firing alerts are all blind (evidence.BLIND_ALERTS)."""
+        self._evidence_notes = {}
+        self._seen_alive = set()   # L39: nodes E1 found alive this round (lost observation)
+        self._seen_dead = set()    # L47: nodes E1 found dead on every path this round
+        blind = sorted(n for n, eps in by_node.items()
+                       if eps and all(evidence.is_blind(ep["labels"]) for ep in eps))
+        if not blind:
+            return
+        blind_ids = {ep["id"] for n in blind for ep in by_node[n]}
+        snap = self._evidence_snapshot(conn, now, fresh=bool(blind_ids - self._judged_blind))
+        self._judged_blind = blind_ids
+        if not evidence.fresh(snap, now):
+            return
+        for node in blind:
+            verdict = evidence.decide(self.dag, self.node_of, node, snap)
+            if verdict.kind == evidence.UNDECIDED:
+                # L47: a node with no series of its own (ExporterDown labels node-exporter,
+                # but up{job="node"} carries only the host) cannot be decided by itself; when
+                # an ancestor is dead on every path, it is that ancestor's outage.
+                for anc in self.dag.order:
+                    if anc in self.dag.ancestors(node):
+                        up_there = evidence.decide(self.dag, self.node_of, anc, snap)
+                        if up_there.kind == evidence.ALL_DEAD:
+                            verdict = up_there
+                            break
+            if verdict.kind == evidence.CHANNEL_DOWN:
+                if obs.get(verdict.observer) in (None, UP):
+                    obs[verdict.observer] = DOWN
+                self._evidence_notes.setdefault(verdict.observer, verdict.note)
+            elif verdict.kind == evidence.ALIVE:
+                # Not down: a lost observation, shown as an anomaly card of its own. It
+                # must not hide a child that is really down (W2 in the protocol).
+                # L32b: blind alerts that already belong to an open incident (e.g. EC2
+                # behind a tunnel that just came back) are its recovery tail: leave them.
+                # L38: the node's own lost-observation card is not a recovery tail.
+                own_card = {
+                    inc["id"] for inc in store.open_incidents(conn)
+                    if inc["root_cause"] == ANOMALY_PREFIX + node}
+                if any(set(store.open_incidents_of_episode(conn, ep["id"])) - own_card
+                       for ep in by_node[node]):
+                    continue
+                anomalies.setdefault(node, []).extend(by_node.pop(node))
+                obs.pop(node, None)
+                self._seen_alive.add(node)
+                self._evidence_notes.setdefault(ANOMALY_PREFIX + node, verdict.note)
+            elif verdict.kind == evidence.ALL_DEAD:
+                # Lift to the highest ancestor that is dead on every path too (VM2 cut off:
+                # cAdvisor's ExporterDown arrives before the host's HostDown).
+                target = node
+                for anc in self.dag.order:
+                    if anc in self.dag.ancestors(node) and obs.get(anc) in (None, UP) and \
+                            evidence.decide(self.dag, self.node_of, anc, snap).kind == evidence.ALL_DEAD:
+                        target = anc
+                        break
+                obs[target] = DOWN
+                self._seen_dead.add(target)
+                if target != node:
+                    obs[node] = DOWN
+                self._evidence_notes.setdefault(target, verdict.note if target == node else
+                                                evidence.decide(self.dag, self.node_of, target, snap).note)
 
     @property
     def _observers(self) -> set:
@@ -656,6 +774,7 @@ class Engine:
                 (by_node.setdefault(node, []) if node else standalone).append(ep)
 
         obs = {node: self._observe(eps) for node, eps in by_node.items()}
+        self._apply_evidence(conn, now, obs, by_node, anomalies)
         # CLN-03: while an observation channel (e.g. vpn-tunnel) is DOWN, only
         # episodes traversing that channel (or lacking a path label) become
         # UNKNOWN; independent out-of-band paths (public, public_api) keep their state.
@@ -682,6 +801,19 @@ class Engine:
                 blinded_into.setdefault(child, src)
         roots = [r for r in raw_roots if r not in observer_folded_into and r not in blinded_into]
         root_set = set(roots)
+        # L44: a node blinded only because its observation channel is dead explains nothing.
+        # A descendant still seen DOWN over an independent path (Caddy over the public
+        # /healthz while the tunnel to EC2 is cut) is a root of its own, unless a confirmed
+        # DOWN ancestor explains it. A node UNKNOWN by its own signal (switch unreachable)
+        # is not blinded and keeps absorbing its children, as before.
+        for src, child in self.dag.observations:
+            if obs.get(src) != DOWN or obs.get(child) == DOWN:
+                continue
+            for node in sorted(descendants(self.dag, child)):
+                if (node not in root_set and obs.get(node) == DOWN
+                        and not any(obs.get(a) == DOWN for a in self.dag.ancestors(node))):
+                    roots.append(node)
+                    root_set.add(node)
 
         by_root = {inc["root_cause"]: inc for inc in open_incs.values()}
         views: dict[int, IncidentView] = {}
@@ -731,6 +863,8 @@ class Engine:
         def takes(inc, node, ep) -> bool:
             if node != inc["root_cause"]:
                 return node in scope_of(inc)
+            if node in self._seen_alive:
+                return False  # L39: E1 sees the node alive: not the old outage flapping
             if inc["id"] not in names_cache:
                 names_cache[inc["id"]] = {e["alertname"] for e in store.linked_episodes(conn, inc["id"])}
             return ep["alertname"] in names_cache[inc["id"]]
@@ -756,7 +890,7 @@ class Engine:
             live_scope = set()
             for root in roots:
                 if root not in waiting:
-                    live_scope |= self._anomaly_scope(root, {n for n, _ in attribution.impact[root]})
+                    live_scope |= self._anomaly_scope(root, {n for n, _ in attribution.impact.get(root, set())})
             homes = list(recovering.values()) + list(reopenable.values())
             for node in list(anomalies):
                 keep = []
@@ -815,7 +949,7 @@ class Engine:
             for root in roots:
                 if root in waiting:
                     continue  # skipped this round: the anomaly must not vanish with it
-                affected = {n for n, _ in attribution.impact[root]}
+                affected = {n for n, _ in attribution.impact.get(root, set())}
                 if node in self._anomaly_scope(root, affected):
                     home = root
                     break
@@ -882,8 +1016,17 @@ class Engine:
             # L17: a node we cannot see (UNKNOWN, e.g. EC2 behind a cut tunnel) does not
             # set the card's severity; only when every signal is UNKNOWN do they count.
             unknown_nodes = set((radius or {}).get("unknown", []))
-            counted = [ep for ep in linked if self.node_of(ep["labels"]) not in unknown_nodes] or linked
-            severity = _max_severity([ep.get("severity") for ep in counted])
+            counted = [ep for ep in linked if self.node_of(ep["labels"]) not in unknown_nodes]
+            if not counted and not eps_root and root in self._evidence_notes:
+                # L32b: a channel found dead from raw metrics, before its own alert arrives:
+                # what we cannot see (UNKNOWN) does not set the card's severity either.
+                severity = "warning"
+            else:
+                severity = _max_severity([ep.get("severity") for ep in counted or linked])
+            if root in self._seen_dead:
+                # L47: dead on every path is an outage, even when the first signal to
+                # arrive is a warning-level ExporterDown: no second ring when HostDown lands.
+                severity = "critical"
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:
@@ -903,6 +1046,9 @@ class Engine:
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
                 dag_version=inc["dag_version"],
             )
+            view.evidence_note = self._evidence_notes.get(root, "")
+            if root == node:
+                view.precursors = self._precursors(conn, root, inc["t0"])
             views[inc_id] = view
             claimed.add(inc_id)
             return view
@@ -919,7 +1065,7 @@ class Engine:
             blinded = {child for child, src in blinded_into.items() if src == root}
             if blinded:
                 radius["unknown"] = sorted(set(radius.get("unknown", [])) | blinded)
-            affected = {n for n, _ in attribution.impact[root]}
+            affected = {n for n, _ in attribution.impact.get(root, set())}
             watched = {child for src, child in self.dag.observations if src == root}
             watched_symptoms = watched - root_set
             folded_observers = {obs_node for obs_node, target in observer_folded_into.items() if target == root}
@@ -928,16 +1074,31 @@ class Engine:
                         for ep in by_node.get(n, [])]
             symptoms += [ep for n in sorted(home_eps) if anomaly_home[n] == root
                          for ep in home_eps[n]]
-            t0 = format_time(min(parse_time(ep["starts_at"]) for ep in eps_root))
+            # L32: a channel found dead from raw metrics has no alert of its own yet.
+            t0 = format_time(min((parse_time(ep["starts_at"]) for ep in eps_root or symptoms),
+                                 default=now))
             relocated_from = None
             inc = by_root.get(root)
             if inc is None:
                 below = affected | descendants(self.dag, root) | watched | folded_observers
                 for cand in sorted(open_incs.values(), key=lambda i: i["id"]):
+                    # L35 · E4: a lost-observation/anomaly card on the root node itself turns
+                    # into the outage card when the node really dies (same thread, no false
+                    # RESOLVED on the anomaly card).
+                    # Only a lost-observation card (every signal a blind one, E1): a real
+                    # anomaly on that node keeps its own card (E3 shows it as a precursor).
+                    own_anomaly = (cand["root_cause"] == ANOMALY_PREFIX + root
+                                   and all(ep["alertname"] in evidence.BLIND_ALERTS
+                                           for ep in store.linked_episodes(conn, cand["id"])))
+                    # L52: the lock fixes WHICH node is the root; the own lost-observation
+                    # card keeps the same node (VM2) and only turns into its outage, so it
+                    # moves even when locked (the lab cut came 30-90 s after the lock).
                     if (cand["id"] in claimed or cand["root_cause"] in root_set
-                            or cand["root_cause"] not in below or cand["root_locked_at"] is not None):
+                            or (cand["root_cause"] not in below and not own_anomaly)
+                            or (cand["root_locked_at"] is not None and not own_anomaly)):
                         continue
-                    if store.relocate_root(conn, cand["id"], root, t0, stamp):
+                    if store.relocate_root(conn, cand["id"], root, t0, stamp,
+                                           allow_locked=own_anomaly):
                         log.info("sự cố #%s: dời gốc %s -> %s (chưa chốt root_locked_at)",
                                  cand["id"], cand["root_cause"], root)
                         relocated_from = cand["root_cause"]
@@ -1061,6 +1222,7 @@ class Engine:
                         stabilized_by_timeout=inc["stabilized_by_timeout"],
                         dag_version=inc["dag_version"],
                         recovering_since=since, consequences=consequences,
+                        precursors=self._precursors(conn, root, inc["t0"]),
                     )
                     claimed.add(inc["id"])
                     continue
@@ -1093,6 +1255,7 @@ class Engine:
                 superseded_root=successor.root_cause if successor else "",
                 recovering_since=since, residual=residual_names, closed_at=stamp,
                 close_note=close_note,
+                precursors=[] if still_abnormal else self._precursors(conn, root, inc["t0"]),
             )
             views[inc["id"]] = view
         simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))
@@ -1112,13 +1275,24 @@ class Engine:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
-                                      deferred_sends=deferred_sends)
+                                      deferred_sends=deferred_sends,
+                                      root=view.root_cause, root_locked=bool(view.root_locked))
+                if (view.relocated_from and view.relocated_from.startswith(ANOMALY_PREFIX)
+                        and view.kind != "anomaly" and view.status != "resolved"):
+                    # L35 · E4: Telegram does not ring on an edit; an anomaly card that turns
+                    # into an outage card is a new alert.
+                    self.notifier.announce(conn, view.incident_id,
+                                           f"‼️ Bất thường #{view.incident_id} thành sự cố "
+                                           f"[{view.severity.upper()}]: gốc {view.root_cause}",
+                                           view.severity, deferred_sends=deferred_sends,
+                                           root=view.root_cause, root_locked=bool(view.root_locked))
                 signals = self._reopened.pop(view.incident_id, None)
                 if signals:
                     # ENG-10: Telegram does not ring on an edit; a reopen is a new alert.
                     self.notifier.announce(conn, view.incident_id,
                                            f"🔁 Sự cố #{view.incident_id} mở lại: {', '.join(signals)}",
-                                           view.severity, deferred_sends=deferred_sends)
+                                           view.severity, deferred_sends=deferred_sends,
+                                           root=view.root_cause, root_locked=bool(view.root_locked))
             except TelegramError as exc:
                 self.metrics.inc_telegram_error(exc.reason)
                 log_telegram_error(view.incident_id, exc)
@@ -1176,7 +1350,8 @@ class Engine:
             for view in changed:
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
-                                      deferred_sends=deferred_sends)
+                                      deferred_sends=deferred_sends,
+                                      root=view.root_cause, root_locked=bool(view.root_locked))
         except Exception as exc:
             # Alerts are already out: a watermark failure is retried on the next tick.
             log.warning("watermark chưa cập nhật được: %s: %s", type(exc).__name__, exc)

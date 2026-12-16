@@ -1,205 +1,154 @@
-<div align="center">
-  <img src="docs/assets/hero.svg" alt="Moni-Prototype — Multi-Layer Infrastructure Observability" width="100%" />
+# Moni
 
-  <br/><br/>
+[![CI](https://github.com/HuynhHa17/Moni-Prototype/actions/workflows/ci.yml/badge.svg)](https://github.com/HuynhHa17/Moni-Prototype/actions/workflows/ci.yml)
+![Prometheus](https://img.shields.io/badge/Prometheus-3.5.0-e6522c)
+![Alertmanager](https://img.shields.io/badge/Alertmanager-0.28.1-e6522c)
+![Grafana](https://img.shields.io/badge/Grafana-12.3.0-f46800)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791)
+![Python](https://img.shields.io/badge/Python-3.12-3776ab)
 
-  <a href="https://github.com/HuynhHa17/Moni-Prototype/actions/workflows/ci.yml">
-    <img src="https://github.com/HuynhHa17/Moni-Prototype/actions/workflows/ci.yml/badge.svg" alt="CI Verification" />
-  </a>
-  <img src="https://img.shields.io/badge/Prometheus-v3.5.0-0f172a?style=flat&labelColor=1e293b&color=e6522c" alt="Prometheus" />
-  <img src="https://img.shields.io/badge/Grafana-12.3.0-0f172a?style=flat&labelColor=1e293b&color=f46800" alt="Grafana" />
-  <img src="https://img.shields.io/badge/Alertmanager-v0.28.1-0f172a?style=flat&labelColor=1e293b&color=9333ea" alt="Alertmanager" />
-  <img src="https://img.shields.io/badge/PostgreSQL-16--alpine-0f172a?style=flat&labelColor=1e293b&color=0284c7" alt="PostgreSQL" />
-  <img src="https://img.shields.io/badge/Python-3.12-0f172a?style=flat&labelColor=1e293b&color=10b981" alt="Python" />
+Hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu, có bộ tương quan sự cố riêng (Correlation Engine). Mỗi sự cố được gửi thành **một thẻ Telegram** nêu gốc và vùng ảnh hưởng, thay vì một loạt cảnh báo rời rạc.
 
-  <p>
-    <a href="#live-demo">Live Demo</a> &nbsp;·&nbsp;
-    <a href="#chiến-lược-cảnh-báo-nhiều-tầng">Cảnh báo nhiều tầng</a> &nbsp;·&nbsp;
-    <a href="#triển-khai-nhanh">Triển khai nhanh</a> &nbsp;·&nbsp;
-    <a href="#kịch-bản-kiểm-thử-sự-cố">Kịch bản lỗi</a>
-  </p>
-</div>
+Đề tài N4.7 *Xây dựng hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu* (UTH × VNPT).
 
----
+## Điểm chính
 
-**Moni-Prototype** là nền tảng giám sát hạ tầng đa lớp (máy chủ Linux, container, Cloud AWS EC2 và trung tâm dữ liệu mô phỏng) kết hợp tương quan sự cố chuẩn SRE, xây dựng theo đề tài **`N4.7 – Xây dựng hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu`**.  
-Hệ thống tách bạch hoàn toàn mặt phẳng giám sát (`VM1`) khỏi đối tượng được theo dõi (`VM2` On-Prem, `AWS EC2` Cloud, `DC mô phỏng`), áp dụng nghiêm nguyên tắc **`no-data ≠ healthy`** trên mọi biểu thức PromQL và bộ **7 Dashboard Grafana (`01` → `07`)**, lưu vòng đời sự cố nguyên tử vào **PostgreSQL 16**, và tự động kiểm chứng qua GitHub Actions CI (`unittest`, `promtool`, `amtool`, `docker compose config`, kiểm tra đường dẫn & rò rỉ dữ liệu).
+- **Giám sát ba miền** trên lab thật: máy chủ on-prem (VM2, PostgreSQL, container, GPU giả lập), cloud (AWS EC2 qua Tailscale) và chính lõi giám sát (VM1).
+- **Một thẻ cho mỗi gốc sự cố.** Engine suy ra gốc trên DAG phụ thuộc của hạ tầng. Thẻ được sửa tại chỗ khi sự cố thay đổi hoặc hồi phục, nên không làm rung điện thoại thêm.
+- **Phân biệt "không thấy" với "đã chết".** Khi chỉ mất một đường quan sát (ví dụ bị chặn ping), Engine đọc số liệu thô của các đường còn lại và báo *mất quan sát* thay vì *máy chết*.
+- **Dấu hiệu từ trước.** Bất thường xảy ra trước sự cố trên cùng nhánh (GPU nóng, RAM cao) được ghi kèm vào thẻ sự cố.
+- **Không im lặng khi chính hệ thống hỏng.** Watchdog tới công tắc người chết trên EC2, nhịp tim ra healthchecks.io, và đường Telegram trực tiếp khi Engine ngừng.
+- **Kiểm chứng tự động.** CI chạy unit test, `promtool test rules`, `amtool`, `docker compose config` và quét rò rỉ IP, token.
 
-> **Runbook xử lý cảnh báo:** Danh mục đầy đủ toàn bộ cảnh báo và quy trình kiểm tra/xử lý từng loại nằm tại **[docs/alerts.md](docs/alerts.md)**.
->
-> **Phạm vi, credential và rủi ro:** hệ thống chạm vào gì, cố ý không kết nối gì, và từng credential nằm ở đâu với quyền gì: **[docs/scope-and-security.md](docs/scope-and-security.md)**.
+## Kiến trúc
 
----
-
-## Live Demo
-
-<div align="center">
-  <img src="docs/assets/live-preview.svg" alt="Grafana Host Overview v6 và luồng lịch sử sự cố PostgreSQL 16" width="100%" />
-</div>
-
-### Điểm truy cập dịch vụ (Lab Runtime)
-
-| Thành phần | Địa chỉ mặc định | Phạm vi truy cập | Vai trò |
-| :--- | :--- | :--- | :--- |
-| **Grafana** | `http://<VM1_IP>:3000` | Mạng lab *(HTTPS tại SEC-01)* | Dashboards Tổng quan/Host/Container/Service & **Sự cố gốc và vùng ảnh hưởng** (xuất CSV `Inspect → Data`) |
-| **Prometheus** | `http://<VM1_IP>:9090` | Mạng lab / `127.0.0.1` | Scrape 15s, `file_sd` targets, recording/alert rules (`keep_firing_for`, `ttl_seconds`, `EngineFailOpenRelay`), TSDB `60d / 5GB` |
-| **Alertmanager** | `http://127.0.0.1:9093` | Chỉ nội bộ `VM1` | Pure-Transport (`group_wait: 0s`), silence, định tuyến `Watchdog → deadman` và bypass `telegram-direct` |
-| **Correlation Engine** | `http://webhook:8080` | Nội bộ Docker `VM1` | `POST /alerts`, `GET /health`, `GET /metrics`; suy luận DAG, watermark & thẻ Telegram `editMessageText` |
-| **PostgreSQL 16** | `postgres:5432` | Nội bộ Docker `VM1` | Lưu nguyên tử `incidents`, `incident_episodes`, `dag_snapshots`, `notifications`, `episodes`, `events` |
-| **Workload Probe** | `http://<VM2_IP>:8080/health` | Mạng lab | Endpoint kiểm tra tính sẵn sàng từ Blackbox Exporter |
-
----
-
-## Chiến lược cảnh báo nhiều tầng
-
-Toàn bộ rule đều đi kèm kiểm thử `promtool test rules` và hướng dẫn xử lý tương ứng tại [docs/alerts.md](docs/alerts.md):
-
-| Tầng | Phạm vi | Danh sách Rule (Đã chạy & Kế hoạch) |
-| :--- | :--- | :--- |
-| **1. Lỗi cứng & Ngưỡng tĩnh** | Sự cố tức thời / bão hòa tài nguyên | `ServiceHttpDown` (`critical`), `HostDown`, `HostHighCpu`, `HostHighMemory`, `FilesystemAlmostFull`, `FilesystemInodesAlmostFull` |
-| **2. Mất dữ liệu & Self-Health** | Ngăn lỗi chết trong im lặng | `ExporterDown`, `ProbeScrapeFailed`, `TargetMissing` *(khớp theo `job, host, target_id`)*, `PrometheusConfigReloadFailed`, `PrometheusRuleEvaluationFailures`, `AlertmanagerNotificationFailed`, `PrometheusTSDBNearCap` |
-| **3. Container** | Container chết hoặc ăn quá RAM | `ContainerDown`, `ContainerHighMemory` |
-| **4. Bất thường thống kê (ANM-01)** | Lệch khỏi mức nền của chính tín hiệu, trước khi chạm ngưỡng | `CpuUsageAnomaly` (z-score 5m so với nền 6h) |
-| **5. Cloud & công tắc người chết (CLN-03)** | Đứt hầm VPN làm node Cloud thành `UNKNOWN`; báo khi chính `VM1` im lặng | `VpnTunnelDown` + `Watchdog` → `src/agents/deadman.py` trên EC2 |
-
----
-
-## Cấu trúc thư mục
-
-```text
-Moni-Prototype/
-├── deploy/                      # Cấu hình hạ tầng & script vận hành, chia theo từng máy
-│   ├── vm1-monitoring/          # [Miền 1 — VM1] compose.yaml, prometheus/, alertmanager/, grafana/, blackbox/, loki/
-│   ├── vm2-workload/            # [Miền 2 — VM2] compose.yaml, postgres/, chaos/ (cpu-load, disktest, mem-load), gpu-sim
-│   ├── ec2-cloud/               # [Miền 3 — EC2] compose.yaml, Caddyfile, cloudwatch-exporter.yml, deadman.service
-│   └── inventories/             # deploy/inventories/inventory.example.yml
-├── src/                         # Toàn bộ mã nguồn Python, tách biệt theo từng thành phần
-│   ├── engine/                  # Correlation & Blast Radius Engine (app.py, engine.py, core/, storage/, delivery/, sql/, tests/)
-│   ├── agents/                  # Các agent độc lập (stdlib): deadman.py, gpu_sim.py (giả lập dcgm-exporter) & tests/
-│   └── tools/                   # Công cụ CLI: render_targets.py, extract_baseline.py, eval_benchmark.py
-├── tests/                       # Kiểm thử cấp repo (alert rules, dashboards, render_targets, eval_benchmark, hygiene)
-├── docs/                        # Runbook cảnh báo (alerts.md), kế hoạch benchmark (benchmark.md), ảnh (assets/)
-├── evidence/                    # Thư mục lưu CSV thực nghiệm (baseline.md, eval_live.csv) & ảnh thẻ Telegram
-├── bootstrap.sh                 # Công cụ kiểm tra preflight (CHANGE_ME, bind IP, secret) & dựng idempotent theo máy
-├── demo.sh                      # Mặt phẳng điều khiển thống nhất: preflight, status, reset, --dry-run & 17 kịch bản lỗi
-└── README.md
+```mermaid
+flowchart LR
+  subgraph VM2["VM2 · máy chủ on-prem"]
+    PG[(PostgreSQL)]
+    EXP[node-exporter · cAdvisor<br/>postgres-exporter · gpu-sim]
+  end
+  subgraph EC2["EC2 · cloud"]
+    CADDY[Caddy /healthz]
+    NE[node-exporter]
+    DM[deadman]
+  end
+  subgraph VM1["VM1 · lõi giám sát"]
+    PROM[Prometheus<br/>35 luật cảnh báo]
+    AM[Alertmanager<br/>chỉ chuyển tiếp]
+    ENG[Correlation Engine<br/>DAG · E0–E4]
+    DB[(PostgreSQL<br/>lịch sử sự cố)]
+    GRAF[Grafana · Loki]
+  end
+  EXP -- Tailscale --> PROM
+  NE -- Tailscale --> PROM
+  CADDY -- HTTPS công khai --> PROM
+  PROM --> AM --> ENG --> TG[Telegram]
+  ENG --> DB --> GRAF
+  AM -- Watchdog --> DM
 ```
 
----
+| Máy | Vai trò | Thành phần |
+|---|---|---|
+| VM1 `monitoring-vm1` | Lõi giám sát | Prometheus, Alertmanager, Correlation Engine, PostgreSQL, Grafana, Loki, blackbox-exporter, cloudwatch-exporter |
+| VM2 `workload-vm2` | Máy chủ được giám sát | PostgreSQL 16, postgres-exporter, node-exporter, cAdvisor, `gpu-sim` |
+| EC2 `cloud-workload` | Máy cloud, trạm canh ngược | Caddy (HTTPS), node-exporter, `deadman` |
 
-## Triển khai nhanh
+## Correlation Engine
 
-### 1. Cấu hình trên `VM1` (Monitoring)
+Alertmanager chính chỉ chuyển tiếp mọi cảnh báo (`group_wait: 0s`, không gộp, không chặn). Engine (`src/engine/`) làm toàn bộ việc gộp và suy ra gốc:
+
+| Khối | Việc làm |
+|---|---|
+| E0 | Sổ `notification_log`: mỗi tin gửi đi ghi gốc, mức, nội dung và có làm rung điện thoại hay không |
+| E1 | Với tín hiệu "mất dấu" (ping, exporter không trả lời), chụp ảnh số liệu thô của mọi đường quan sát. Còn đường thấy sống thì node chỉ *mất quan sát*; mọi đường đều chết thì node chết |
+| E2 | Mỗi gốc một thẻ, gửi ngay, hồi phục bằng cách sửa thẻ |
+| E3 | Gắn "Dấu hiệu từ trước" khi bất thường trên gốc hoặc tổ tiên bắt đầu trước sự cố |
+| E4 | Giữ tập gốc nhỏ nhất; nâng thẻ *mất quan sát* thành sự cố khi node chết thật |
+
+Topology được khai báo một lần trong `inventory.yml` (`depends_on`, `observed_via`). `src/tools/render_targets.py` sinh từ đó cả target của Prometheus lẫn DAG của Engine.
+
+**Kết quả đo** (72 lần thử trên lab, 14–16/12/2026, so với hai cấu hình Alertmanager đối chứng): Engine báo đủ mọi lỗi với ít tin nhất. Alertmanager gộp theo máy kèm 9 luật chặn thì bỏ 28 lần; Alertmanager không che thì báo đủ nhưng gần gấp đôi số tin. Công cụ đo, cấu hình đối chứng và dữ liệu được giữ ở tag [`rq2-v2-ketqua`](https://github.com/HuynhHa17/Moni-Prototype/tree/rq2-v2-ketqua).
+
+## Bắt đầu
+
+Hướng dẫn dựng đầy đủ trên ba máy trắng: **[docs/INSTALL.md](docs/INSTALL.md)**. Tóm tắt:
 
 ```bash
-git clone https://github.com/HuynhHa17/Moni-Prototype.git
-cd Moni-Prototype
+git clone https://github.com/HuynhHa17/Moni-Prototype.git && cd Moni-Prototype
+cp .env.example .env && chmod 600 .env          # điền IP Tailscale và mật khẩu cho máy này
 
-cp .env.example .env
-cp deploy/inventories/inventory.example.yml inventory.yml
-```
+./bootstrap.sh --role vm2                       # trên VM2
+./bootstrap.sh --role ec2                       # trên EC2
 
-Điền IP máy `VM2` và mật khẩu Grafana/PostgreSQL vào `.env` và `inventory.yml`, sau đó sinh danh sách target:
-
-```bash
+cp deploy/inventories/inventory.example.yml inventory.yml   # trên VM1
 python3 src/tools/render_targets.py --inventory-file inventory.yml
+./bootstrap.sh --role vm1
 ```
 
+`bootstrap.sh` kiểm tra trước khi chạy (không còn `CHANGE_ME`, không bind `0.0.0.0`, đủ mật khẩu và file bí mật), chạy lại bao nhiêu lần cũng được và không bao giờ xoá volume.
 
-### 2. Khởi chạy stack `VM2` (Workload) và `VM1` (Monitoring)
+## Kịch bản lỗi
+
+`demo.sh` gây lỗi thật trên lab, ghi cửa sổ thử nghiệm để sự cố được gắn nhãn `is_test`, và tự gỡ lỗi.
 
 ```bash
-# Trên VM2 (Workload)
-docker compose --env-file .env -f deploy/vm2-workload/compose.yaml up -d
-
-# Trên VM1 (Monitoring)
-docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml up -d
+bash demo.sh --vm2-ssh vm2 --ec2-ssh ec2 --prom-url http://<VM1>:9090 preflight
+bash demo.sh --vm2-ssh vm2 --ec2-ssh ec2 --prom-url http://<VM1>:9090 db-down start
+bash demo.sh --vm2-ssh vm2 --ec2-ssh ec2 --prom-url http://<VM1>:9090 db-down stop
 ```
 
-Mỗi container giữ tối đa 3 file log × 10MB (khối `x-logging` trong từng file compose). Máy đã chạy bản cũ phải thêm `--force-recreate` vào lệnh `up -d` một lần, vì giới hạn log chỉ áp dụng cho container tạo mới.
+| Nhóm | Kịch bản |
+|---|---|
+| Dịch vụ, máy | `db-down`, `caddy-down`, `exporter-down`, `vm2-net-cut` |
+| Mạng, quan sát | `vpn-cut`, `icmp-drop`, `net-loss` |
+| Tài nguyên | `cpu-high`, `cpu-anomaly`, `mem-high`, `disk-full`, `container-oom` |
+| GPU | `gpu-overheat`, `gpu-ecc`, `gpu-lost` |
+| Tự giám sát | `engine-down`, `engine-db-down` |
 
-### Cập nhật sau `git pull`
+`bash demo.sh --help` liệt kê đủ kịch bản và kết quả mong đợi của từng cái.
 
-`up -d` chỉ tạo lại container khi `compose.yaml` đổi. File cấu hình mount vào container (`config.alloy`, `prometheus.yml`, `rules/*.yml`, `alertmanager.yml`) thì phải **restart** dịch vụ đọc nó; `git pull` thay file mới, container đang chạy vẫn giữ file cũ (L22):
-
-```bash
-# VM2 / EC2 sau khi config.alloy đổi
-docker compose --env-file .env -f deploy/vm2-workload/compose.yaml restart alloy
-# VM1 sau khi rule hoặc dashboard đổi; code Engine đổi thì thêm: up -d --build webhook
-docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml restart prometheus grafana
-```
-
-### 3. Kiểm tra sức khỏe & truy vấn lịch sử sự cố
+## Kiểm thử
 
 ```bash
-# Kiểm tra sẵn sàng Webhook & kết nối PostgreSQL 16
-docker compose --env-file .env -f deploy/vm1-monitoring/compose.yaml exec webhook \
-  python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/health').read().decode())"
-```
-
-Tra cứu danh sách sự cố, vùng ảnh hưởng và cảnh báo thành phần bằng cách mở dashboard **Sự cố gốc và vùng ảnh hưởng** trên Grafana (`http://<VM1_IP>:3000/d/moni-incidents/`), xuất CSV bằng **Inspect → Data** (lịch sử từng alert lẻ cũng có trong chuỗi `ALERTS` của Prometheus).
-
----
-
-## Kịch bản kiểm thử sự cố
-
-<details>
-<summary><strong>Sự cố dịch vụ HTTP — <code>ServiceHttpDown</code> (Critical · for: 1m)</strong></summary>
-
-```bash
-# Gây lỗi trên EC2 (Caddy phục vụ /healthz)
-sudo systemctl stop caddy
-
-# Khôi phục trên EC2
-sudo systemctl start caddy
-```
-Xác minh `probe_success == 0` với `up{job="http"} == 1` → mở `episode` mới trong PostgreSQL và tự chuyển `resolved` kèm thời lượng khi bật lại.
-
-</details>
-
-<details>
-<summary><strong>Tải CPU cao kéo dài — <code>HostHighCpu</code> (Warning · for: 3m)</strong></summary>
-
-```bash
-# Gây tải trên VM2 (worker = nproc, tự dừng sau 240 giây, ghi log ~/cpu-load.log)
-bash deploy/vm2-workload/chaos/cpu-load.sh -d 240
-```
-Xác minh trung bình 2 phút vượt 85% liên tục 3 phút bắn `HostHighCpu`, đồng thời các gai tải ngắn 30 giây không gây báo giả.
-
-</details>
-
-<details>
-<summary><strong>Đầy phân vùng cô lập — <code>FilesystemAlmostFull</code> (Warning · for: 2m)</strong></summary>
-
-```bash
-# Chạy trên phân vùng loopback 256 MiB riêng biệt tại VM2 (không chạm đĩa gốc /)
-sudo bash deploy/vm2-workload/chaos/disktest.sh setup
-sudo bash deploy/vm2-workload/chaos/disktest.sh fill 95
-
-# Dọn sạch và xác minh tự động resolved
-sudo bash deploy/vm2-workload/chaos/disktest.sh clean
-```
-
-</details>
-
-<details>
-<summary><strong>Bộ kiểm chứng tự động (Unit Tests · promtool · amtool)</strong></summary>
-
-```bash
-# Python unit tests (cấp repo + từng thành phần trong src/)
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s src/engine/tests -v
 python3 -m unittest discover -s src/agents/tests -v
 
-# Kiểm thử cú pháp và kịch bản PromQL bằng promtool
-docker run --rm --entrypoint sh \
-  -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/prometheus:ro" \
+docker run --rm --entrypoint sh -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/prometheus:ro" \
   prom/prometheus:v3.5.0 -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
-
-# Kiểm tra cú pháp cấu hình Alertmanager
-docker run --rm --entrypoint amtool \
-  -v "$PWD/deploy/vm1-monitoring/alertmanager:/etc/alertmanager:ro" \
-  prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
 ```
 
-</details>
+## Cấu trúc repo
+
+```text
+deploy/
+  vm1-monitoring/   compose, Prometheus (luật + test), Alertmanager, Grafana (7 dashboard), Loki, nhịp tim hb-a
+  vm2-workload/     compose, PostgreSQL, kịch bản lỗi (chaos/)
+  ec2-cloud/        compose, Caddyfile, deadman, cloudwatch-exporter
+  inventories/      inventory.example.yml: máy và topology
+  systemd/          Docker chờ Tailscale
+src/
+  engine/           Correlation Engine: core/ (DAG, tương quan, bằng chứng), storage/, delivery/, sql/, tests/
+  agents/           deadman.py, gpu_sim.py
+  tools/            render_targets.py
+tests/              test cấp repo: luật cảnh báo, dashboard, demo.sh, vệ sinh repo
+docs/               tài liệu vận hành
+bootstrap.sh        kiểm tra và dựng theo vai trò máy
+demo.sh             preflight, status, reset và các kịch bản lỗi
+```
+
+## Tài liệu
+
+| Tài liệu | Nội dung |
+|---|---|
+| [docs/INSTALL.md](docs/INSTALL.md) | Dựng lại toàn bộ hệ thống, kiểm tra sau khi dựng, cập nhật và bảo trì |
+| [docs/alerts.md](docs/alerts.md) | Runbook cho từng cảnh báo, và cách phân biệt cảnh báo giả |
+| [docs/COMPONENTS.md](docs/COMPONENTS.md) | Danh sách mọi thành phần đang chạy, vì sao tồn tại và ai giám sát nó |
+| [docs/scope-and-security.md](docs/scope-and-security.md) | Phạm vi lab, từng credential nằm ở đâu với quyền gì, rủi ro và cách giới hạn |
+| [deploy/ec2-cloud/README.md](deploy/ec2-cloud/README.md) | Máy EC2: dự toán RAM, rào chắn chi phí và bảo mật AWS |
+| [deploy/ec2-cloud/deadman.md](deploy/ec2-cloud/deadman.md) | Công tắc người chết trên EC2 |
+
+## Bảo mật
+
+Hệ thống chỉ chạy trong lab của nhóm, không dùng credential sản xuất và không kết nối hạ tầng quản trị trung tâm dữ liệu thật. Mọi bí mật nằm trong file bị `.gitignore` trên từng máy; CI quét repo tìm token, khoá AWS, IP và tên miền thật. Chi tiết ở [docs/scope-and-security.md](docs/scope-and-security.md).
