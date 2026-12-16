@@ -55,8 +55,6 @@ jobs:
           python-version: "3.12"
       - name: Ensure psql client
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
-      - name: Install PyYAML (eval_rq2 reads the baseline Alertmanager config)
-        run: python -m pip install --disable-pip-version-check "pyyaml==6.0.2"
       - name: Run root tests
         run: python -m unittest discover -s tests -v
       - name: Run engine tests
@@ -74,14 +72,6 @@ jobs:
           python3 src/tools/render_targets.py \
             --inventory-file <(sed 's/CHANGE_ME/192.0.2.21/g' deploy/inventories/inventory.example.yml) \
             --output-dir .runtime/prometheus/targets
-      - name: Tools run by hand still start
-        run: |
-          python3 src/tools/extract_baseline.py --help > /dev/null
-          python3 src/tools/eval_benchmark.py --help > /dev/null
-          python3 -m pip install --disable-pip-version-check "pyyaml==6.0.2" > /dev/null
-          python3 src/tools/eval_rq2.py --help > /dev/null
-          python3 src/tools/eval_composite.py --help > /dev/null
-          python3 src/tools/replay_engine.py --help > /dev/null
       - name: Create placeholder secret files for Alertmanager, Engine & CloudWatch
         run: |
           # Real tokens live only on VM1/EC2 (gitignored); CI needs the mounted files to exist.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unified fault-injection, preflight, status, and reset CLI for Moni-Prototype (OPS-01, SEC-08).
-# Used both interactively during demos/smoke-tests and programmatically by src/tools/eval_benchmark.py.
+# Used interactively during demos and smoke tests, and by scripts that drive several scenarios.
 
 set -euo pipefail
 
@@ -274,7 +274,7 @@ case "$CMD" in
 esac
 
 # E1: record the trial window so incidents_labeled can tell test incidents from real ones.
-# eval_benchmark.py writes its own windows and sets MONI_SKIP_TEST_WINDOW=1.
+# A caller that writes its own windows sets MONI_SKIP_TEST_WINDOW=1.
 record_test_window() {
   local action="$1"
   [[ "${MONI_SKIP_TEST_WINDOW:-0}" == "1" ]] && return 0

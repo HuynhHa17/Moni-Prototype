@@ -44,6 +44,6 @@ Mọi credential đều **riêng cho lab**, không có credential sản xuất. 
 | EC2 mở ra Internet | Caddy chỉ phục vụ trang tĩnh, `/healthz` (do Caddy tự trả lời) và `POST /ping` có token, giới hạn 16 KB; không proxy node-exporter hay dịch vụ nào khác. VM1 đọc số liệu của EC2 qua Tailscale, không qua Internet |
 | Kịch bản lỗi làm hỏng máy thật | Mọi lỗi chỉ chạm lab: đĩa đầy dùng loopback 256 MiB riêng, mất gói (`net-loss`) và cắt VPN tự gỡ sau thời hạn, `mem-high` chừa lại 6% RAM, `container-oom` chỉ làm trong `mem_limit` của container Postgres lab |
 | Thành viên nhóm có quyền quá rộng | Tài khoản thành viên không có `sudo` hay nhóm `docker`; chỉ chạy được `sudo moni-demo` (danh sách kịch bản cố định) và `sudo moni-ps`; không đọc được `.env` hay token |
-| Sự cố thử nghiệm lẫn vào số liệu thật | `test_windows` và view `incidents_labeled`; kịch bản chạy qua `demo.sh` hoặc `eval_benchmark.py` luôn được gắn nhãn |
+| Sự cố thử nghiệm lẫn vào số liệu thật | `test_windows` và view `incidents_labeled`; kịch bản chạy qua `demo.sh` luôn được gắn nhãn |
 | Hệ thống giám sát hỏng mà không ai biết | Watchdog → deadman qua 2 đường; healthchecks.io (`hb-a`, `hb-b`) báo qua kênh riêng khi cả Telegram cũng hỏng |
 | Tốn chi phí AWS ngoài ý muốn | Chỉ một EC2 t4g.micro; CloudWatch exporter lấy ít metric, chu kỳ 120 giây |

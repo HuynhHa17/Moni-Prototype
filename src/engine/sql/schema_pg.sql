@@ -122,7 +122,7 @@ ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS root_locked BOOLEAN;
 ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS severity TEXT;
 ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS body TEXT;
 
--- E1: benchmark/demo trial windows. Written by eval_benchmark.py and demo.sh;
+-- E1: demo/test trial windows. Written by demo.sh;
 -- the Engine never reads or writes this table.
 CREATE TABLE IF NOT EXISTS test_windows (
     id         BIGSERIAL   PRIMARY KEY,
