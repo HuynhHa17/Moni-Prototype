@@ -25,34 +25,48 @@ Hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu, có bộ t
 ```mermaid
 flowchart LR
   subgraph VM2["VM2 · máy chủ on-prem"]
-    PG[(PostgreSQL)]
-    EXP[node-exporter · cAdvisor<br/>postgres-exporter · gpu-sim]
+    PG[("PostgreSQL")]
+    EXP["node-exporter · cAdvisor<br/>postgres-exporter · gpu-sim"]
+    ALLOY2["Alloy"]
   end
   subgraph EC2["EC2 · cloud"]
-    CADDY[Caddy /healthz]
-    NE[node-exporter]
-    DM[deadman]
+    CADDY["Caddy /healthz"]
+    NE["node-exporter"]
+    ALLOY3["Alloy"]
+    DM["deadman"]
   end
   subgraph VM1["VM1 · lõi giám sát"]
-    PROM[Prometheus<br/>35 luật cảnh báo]
-    AM[Alertmanager<br/>chỉ chuyển tiếp]
-    ENG[Correlation Engine<br/>DAG · E0–E4]
-    DB[(PostgreSQL<br/>lịch sử sự cố)]
-    GRAF[Grafana · Loki]
+    COL["blackbox · cloudwatch<br/>node-exporter · Alloy"]
+    PROM["Prometheus<br/>35 luật cảnh báo"]
+    AM["Alertmanager<br/>chỉ chuyển tiếp"]
+    ENG["Correlation Engine<br/>DAG · E0–E4"]
+    DB[("PostgreSQL<br/>lịch sử sự cố")]
+    LOKI["Loki"]
+    GRAF["Grafana"]
+    HBA["moni-hb-a"]
   end
+  AWS["AWS CloudWatch"] -.-> COL
   EXP -- Tailscale --> PROM
   NE -- Tailscale --> PROM
-  CADDY -- HTTPS công khai --> PROM
-  PROM --> AM --> ENG --> TG[Telegram]
+  CADDY -- HTTPS công khai --> COL --> PROM
+  ALLOY2 -- log --> LOKI
+  ALLOY3 -- log --> LOKI
+  COL -- log --> LOKI
+  PROM --> AM --> ENG --> TG["Telegram"]
+  AM -. fail-open .-> TG
+  DM -. VM1 im lặng .-> TG
   ENG --> DB --> GRAF
+  LOKI --> GRAF
   AM -- Watchdog --> DM
+  HBA -- hb-a --> HC["healthchecks.io"]
+  DM -- hb-b --> HC
 ```
 
 | Máy | Vai trò | Thành phần |
 |---|---|---|
-| VM1 `monitoring-vm1` | Lõi giám sát | Prometheus, Alertmanager, Correlation Engine, PostgreSQL, Grafana, Loki, blackbox-exporter, cloudwatch-exporter |
-| VM2 `workload-vm2` | Máy chủ được giám sát | PostgreSQL 16, postgres-exporter, node-exporter, cAdvisor, `gpu-sim` |
-| EC2 `cloud-workload` | Máy cloud, trạm canh ngược | Caddy (HTTPS), node-exporter, `deadman` |
+| VM1 `monitoring-vm1` | Lõi giám sát | Prometheus, Alertmanager, Correlation Engine, PostgreSQL, Grafana, Loki, Alloy, blackbox-exporter, cloudwatch-exporter, node-exporter, `moni-hb-a` |
+| VM2 `workload-vm2` | Máy chủ được giám sát | PostgreSQL 16, postgres-exporter, node-exporter, cAdvisor, `gpu-sim`, Alloy |
+| EC2 `cloud-workload` | Máy cloud, trạm canh ngược | Caddy (HTTPS), node-exporter, Alloy, `deadman` |
 
 ## Correlation Engine
 
@@ -123,9 +137,10 @@ docker run --rm --entrypoint sh -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/p
 
 ```text
 deploy/
+  common/           cấu hình Alloy dùng chung cho 3 máy
   vm1-monitoring/   compose, Prometheus (luật + test), Alertmanager, Grafana (7 dashboard), Loki, nhịp tim hb-a
   vm2-workload/     compose, PostgreSQL, kịch bản lỗi (chaos/)
-  ec2-cloud/        compose, Caddyfile, deadman, cloudwatch-exporter
+  ec2-cloud/        compose, Caddyfile, deadman, cấu hình cloudwatch-exporter
   inventories/      inventory.example.yml: máy và topology
   systemd/          Docker chờ Tailscale
 src/
