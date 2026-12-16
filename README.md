@@ -9,7 +9,7 @@
 
 Hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu, có bộ tương quan sự cố riêng (Correlation Engine). Mỗi sự cố được gửi thành **một thẻ Telegram** nêu gốc và vùng ảnh hưởng, thay vì một loạt cảnh báo rời rạc.
 
-Đề tài N4.7 *Xây dựng hệ thống giám sát máy chủ, Cloud và trung tâm dữ liệu* (UTH × VNPT).
+
 
 ## Điểm chính
 
