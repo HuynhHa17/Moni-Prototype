@@ -17,7 +17,7 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 | `node-exporter` | compose (cả 3 máy), nút DAG | Số liệu máy | `ExporterDown`, `HostDown` |
 | `node` | job | Scrape `node-exporter` của 3 máy | `ExporterDown` |
 | `loki` | compose, job, nhãn rule | Lưu log 14 ngày | `LogIngestionStopped` |
-| `alloy` | compose (cả 3 máy), job | Đẩy log container và journald vào Loki | `LogIngestionStopped` (tổng) |
+| `alloy` | compose (cả 3 máy), job | Đẩy log container và journald (`deadman`, `caddy` gồm access log, `ssh`, `moni-chaos`; nhãn `service` theo tên unit) vào Loki | `LogIngestionStopped` (tổng) |
 | `cloudwatch-exporter` | compose | Số liệu EC2 từ AWS: status check, credit CPU (IAM user chỉ đọc, key trong file secret) | `ExporterDown` |
 | `cloud-api` | job | Scrape `cloudwatch-exporter` | `ExporterDown` |
 | `moni-hb-a` | systemd timer | Báo healthchecks.io VM1 còn sống | healthchecks.io |

@@ -202,7 +202,7 @@
     {
       "id": 3,
       "type": "logs",
-      "title": "Journald trên EC2 (deadman, caddy)",
+      "title": "Journald (deadman, caddy, ssh, moni-chaos)",
       "datasource": {
         "type": "loki",
         "uid": "moni-loki"

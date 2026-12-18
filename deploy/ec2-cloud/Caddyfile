@@ -15,6 +15,20 @@
 }
 
 cloud.example.com {
+	# L56: access log to stderr -> journald (caddy.service) -> Alloy -> Loki. EC2:443 is
+	# the only port open to the Internet. The deadman Bearer token and cookies never
+	# reach the log. "fields {}" keeps the syntax valid on Caddy 2.6 (Ubuntu apt) to 2.10.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+
 	@deadman_post {
 		method POST
 		path /ping

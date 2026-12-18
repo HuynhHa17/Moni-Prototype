@@ -61,12 +61,12 @@ class ChaosLogTests(unittest.TestCase):
         # Dashboard 07 filters on service=~"$service"; without the label caddy/deadman/ssh
         # lines only showed in the catch-all journald panel.
         block = self.CONFIG[self.CONFIG.index('loki.source.journal "units"'):]
-        block = block[:block.index("}\n") + 2]
-        self.assertIn("relabel_rules = loki.relabel.journal_units.rules", block)
+        block = block[:block.index("\n}\n") + 3]
+        self.assertRegex(block, r"relabel_rules\s*=\s*loki\.relabel\.journal_units\.rules")
         relabel = self.CONFIG[self.CONFIG.index('loki.relabel "journal_units"'):]
         relabel = relabel[:relabel.index("\n}\n") + 3]
-        self.assertIn('source_labels = ["__journal__systemd_unit"]', relabel)
-        self.assertIn('target_label  = "service"', relabel)
+        self.assertRegex(relabel, r'source_labels\s*=\s*\["__journal__systemd_unit"\]')
+        self.assertRegex(relabel, r'target_label\s*=\s*"service"')
 
     def test_cpu_load_also_logs_to_journald(self):
         script = (ROOT / "deploy/vm2-workload/chaos/cpu-load.sh").read_text(encoding="utf-8")
