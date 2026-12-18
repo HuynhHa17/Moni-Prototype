@@ -328,6 +328,13 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in nodes["gpu-0"]["depends_on"]], ["workload-vm2"])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
 
+    def test_l62_example_topology_sees_the_tunnel_and_the_public_path_through_vm1_uplink(self):
+        dag, _ = self.compile("inventory.example.yml")
+        nodes = nodes_by_id(dag)
+        self.assertEqual(nodes["vm1-uplink"]["kind"], "uplink")
+        self.assertEqual(nodes["vpn-tunnel"]["observed_via"], ["vm1-uplink"])
+        self.assertEqual(nodes["cloud-ingress"]["observed_via"], ["vm1-uplink"])
+
     def test_exporter_targets_name_a_dag_node(self):
         """L56: ExporterDown on the postgres or gpu job must land on the service, not the host.
 
@@ -360,7 +367,7 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual(targets, ["alloy.json", "cadvisor.json", "expected.rules.yml", "gpu.json", "http.json",
                                    "icmp.json", "node.json", "postgres.json", "vpn-tunnel.json"])
         nodes = nodes_by_id(dag)
-        self.assertEqual(set(nodes), {"vpn-tunnel", "cloud-workload", "cloud-ingress", "workload-vm2",
+        self.assertEqual(set(nodes), {"vm1-uplink", "vpn-tunnel", "cloud-workload", "cloud-ingress", "workload-vm2",
                                       "workload-db", "node-exporter", "cadvisor", "gpu-0"})
         self.assertEqual(nodes["cloud-workload"]["depends_on"], [])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])

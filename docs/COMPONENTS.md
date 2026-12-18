@@ -45,6 +45,7 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 | `moni-deadman` | systemd | Báo Telegram khi VM1 im lặng | healthchecks.io qua hb-b |
 | `tailscale` | systemd (cả 3 máy) | Đường hầm VPN | `VpnTunnelDown` |
 | `vpn-tunnel` | job, nút DAG | Đường Tailscale VM1 ↔ EC2 | `VpnTunnelDown` |
+| `uplink`, `vm1-uplink` | job, nút DAG | Đường ra Internet của VM1: Blackbox ping hai resolver công khai; đường hầm và HTTPS công khai quan sát qua nó (L62) | `MonitoringUplinkDown` |
 
 ## Bên ngoài
 

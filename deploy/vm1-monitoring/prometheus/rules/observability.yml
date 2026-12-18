@@ -19,7 +19,7 @@ groups:
           runbook: "docs/alerts.md#exporterdown"
 
       - alert: ProbeScrapeFailed
-        expr: up{job=~"http|icmp|vpn-tunnel"} == 0
+        expr: up{job=~"http|icmp|vpn-tunnel|uplink"} == 0
         for: 1m
         keep_firing_for: 1m
         labels:

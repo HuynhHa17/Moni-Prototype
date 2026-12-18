@@ -141,6 +141,34 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
+  # L62: VM1's own way out to the Internet (DAG node vm1-uplink). ICMP from VM1's Blackbox
+  # to two public resolvers on different networks; MonitoringUplinkDown needs both dead.
+  # The tunnel to EC2, the public HTTPS probe and Telegram all go out this way.
+  - job_name: uplink
+    metrics_path: /probe
+    params:
+      module:
+        - icmp_host
+    static_configs:
+      - targets:
+          - 1.1.1.1
+          - 8.8.8.8
+        labels:
+          host: monitoring-vm1
+          node: vm1-uplink
+          environment: lab
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [__param_target]
+        regex: (.+)
+        target_label: target_id
+        replacement: uplink-$1
+      - target_label: __address__
+        replacement: blackbox:9115
+
   # MON-01: direct Blackbox TCP probe across Tailscale tunnel to EC2 (node vpn-tunnel)
   - job_name: vpn-tunnel
     metrics_path: /probe

@@ -350,6 +350,8 @@ LOG_HOST_NODES = {"workload-vm2": "workload-vm2", "cloud-workload": "cloud-workl
 # L10: Caddy is a systemd unit (journald on cloud-workload, no container), so a card
 # rooted at cloud-ingress links to the EC2 host logs.
 LOG_HOST_NODES["cloud-ingress"] = "cloud-workload"
+# L62: VM1 losing its way out is read in VM1's own logs.
+LOG_HOST_NODES["vm1-uplink"] = "monitoring-vm1"
 LOG_SERVICE_OF = {"workload-db": "postgres", "gpu-0": "gpu-sim"}
 
 
@@ -746,7 +748,8 @@ class Notifier:
                 resolved: bool = False,
                 kind: str = "incident",
                 deferred_sends: list | None = None,
-                root: str | None = None, root_locked: bool | None = None) -> str:
+                root: str | None = None, root_locked: bool | None = None,
+                ring_on_critical: bool = True) -> str:
         """Bring the incident's card in line with ``text``.
 
         * no card yet: send a new one at once (or append to ``deferred_sends``);
@@ -798,7 +801,8 @@ class Notifier:
         severity_changed = False
         if SEVERITY_RANK.get(severity, 1) > SEVERITY_RANK.get(card.severity, 1):
             # A closed incident never rings: its card is only being edited to RESOLVED.
-            if severity == "critical" and not resolved:
+            # L61: the caller rings once itself (an anomaly card that turns into an outage).
+            if severity == "critical" and not resolved and ring_on_critical:
                 noun = "Bất thường" if kind == "anomaly" else "Sự cố"
                 reply_text = f"‼️ {noun} #{incident_id} tăng lên CRITICAL"
                 if deferred_sends is not None:

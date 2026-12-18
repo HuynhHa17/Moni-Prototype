@@ -46,6 +46,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | GpuLost | `service` | critical | `moni:gpu_expected` (inventory, `gpu_count`) không có `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` tương ứng, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
 | GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
 | GpuOverheat | `service` | warning | `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` | 2m | host, gpu, service=`gpu-<n>` |
+| MonitoringUplinkDown | `service` | critical | `max(probe_success{job="uplink"}) == 0` và cả hai probe được scrape | 30s | node=`vm1-uplink`, host |
 | VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
 | CloudCpuStealHigh | `noise` | warning | `CPU steal` trên Cloud (`path="tailscale"`) > 10% | 3m | host, environment |
 | CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
@@ -81,6 +82,7 @@ sự cố mở và sửa **cùng một thẻ** qua 3 trạng thái:
 - ENG-10: trên **chính nút gốc**, chỉ cảnh báo có `alertname` đã nằm trong sự cố (cùng tín hiệu bật lại) mới vào sự cố này. Tín hiệu mới trên nút gốc (ví dụ `GpuEccDoubleBit` sau `GpuLost` ở `gpu-0`) là sự cố mới, thẻ mới.
 - Sự cố đóng khi mọi cảnh báo trong nó đã hết, hoặc sau `RECOVERY_HOLD` kể từ `recovering_since`. Nếu đã đóng vì hết cảnh báo mà trong thời gian giữ có hệ quả mới, sự cố được mở lại, vẫn cùng số và cùng thẻ. Chỉ khi tín hiệu mở lại nằm **trên chính nút gốc** (lỗi gốc quay lại) mới có thêm tin trả lời vào thẻ `🔁 Sự cố #N mở lại: <alertname>@<nút>` (có chuông); mở lại vì hệ quả ở nút khác (ví dụ đuôi cảnh báo bất thường của một nút thuộc vùng ảnh hưởng) chỉ sửa thẻ, không reo (L4). **Cơ sở S:** lỗi gốc quay lại là cảnh báo mới với người trực, mà Telegram không reo khi sửa tin; đuôi hệ quả của một sự cố đã báo thì không cần gọi người dậy lần nữa (lab 11/12, #51 và #56 reo 2 lần vì đuôi hệ quả).
 - L60: **thẻ bất thường** (`anomaly:<nút>`) đã đóng mà cùng tín hiệu (`alertname` đã có trong thẻ) quay lại trên cùng nút trong `ANOMALY_REOPEN_WINDOW` = 30 phút thì mở lại thẻ cũ: sửa thẻ, ghi `Chập chờn: mở lại N lần`, đầu thẻ thêm `[FLAPPING]`, **không reo**. Tín hiệu khác hoặc quay lại sau 30 phút là thẻ mới; lên CRITICAL vẫn reo. **Cơ sở S:** baseline 48 giờ (17/12 14:31–15:23) một đường mạng chập chờn sinh 4 thẻ `HostNetworkDegraded` (#359–362), 4 lần reo cho cùng một hiện tượng.
+- L61: cảnh báo mất dấu (`HostDown`, `ExporterDown`…) của một nút vừa thuộc một sự cố đã đóng chưa quá `RECOVERY_HOLD` mà số liệu thô thấy nút vẫn sống là **đuôi** của sự cố đó (VPN chập ngắn đóng sự cố trước khi `keep_firing_for` thả cảnh báo của EC2): không mở thẻ "mất quan sát"; còn mất dấu sau thời gian giữ thì mới có thẻ. Thẻ "mất quan sát" của nút thấy còn sống luôn ở mức WARNING; khi nó thành sự cố thật thì chỉ reo một lần (`thành sự cố`). **Cơ sở S:** baseline 17/12 02:22, VPN đứt khoảng 25 s sinh thêm thẻ #358 CRITICAL và một lần reo cho một máy đang sống.
 - Hết thời gian giữ mà còn cảnh báo `anomaly` firing thì các cảnh báo đó là **residual**: không mở hay tham gia thẻ mới cho tới khi tự resolved. Lần firing mới (`starts_at` mới) xử lý bình thường.
 - Gốc lỗi lại trong lúc hồi phục: thẻ quay về 🔴, không mở sự cố mới.
 - "↪ được thay thế" chỉ còn dùng khi đổi phiên bản DAG (ENG-04).
@@ -458,6 +460,19 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
   `HostDown` / `ExporterDown` đã nói điều đó.
 - **Hết cảnh báo:** khi scrape Alloy thành công trở lại.
 - **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm: dài hơn một lần Alloy khởi động lại.
+
+## MonitoringUplinkDown
+
+- **Quan sát:** Blackbox trên VM1 không ping được cả hai resolver công khai
+  (`job="uplink"`) liên tục 30 giây: VM1 không còn đường ra Internet (L62).
+- **Kiểm tra đầu tiên:** trên VM1 `ip route`, ping tới resolver công khai, DNS; card
+  mạng NAT/bridge của máy ảo và router phía nhà.
+- **Không kết luận:** EC2, Caddy hay đường hầm hỏng. Chúng được quan sát qua đường này
+  nên Engine đánh dấu UNKNOWN trong cùng thẻ gốc `vm1-uplink`. VM2 đi mạng nội bộ nên
+  vẫn được giám sát; lỗi của VM2 lúc này vẫn là thẻ riêng. Thẻ Telegram chỉ tới được khi
+  đường ra có lại (Engine gửi lại).
+- **Hết cảnh báo:** khi một trong hai resolver trả lời lại.
+- **Cơ sở tham số:** `for: 30s`, cần **cả hai** resolver chết — **S**: lab 16/12 14:04 VM1 mất Internet khoảng 8 phút sinh 6 sự cố gốc sai; một resolver chập chờn không phải mất đường ra.
 
 ## VpnTunnelDown
 

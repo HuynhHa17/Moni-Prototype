@@ -155,3 +155,50 @@ tests:
               dashboard: "/d/moni-cloud/"
               runbook: "docs/alerts.md#vpntunneldown"
 
+  - name: L62 VM1 with no way out fires MonitoringUplinkDown on vm1-uplink
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="uplink",instance="1.1.1.1",host="monitoring-vm1",node="vm1-uplink",target_id="uplink-1.1.1.1"}'
+        values: '0x12'
+      - series: 'probe_success{job="uplink",instance="8.8.8.8",host="monitoring-vm1",node="vm1-uplink",target_id="uplink-8.8.8.8"}'
+        values: '0x12'
+      - series: 'up{job="uplink",instance="1.1.1.1",host="monitoring-vm1",node="vm1-uplink",target_id="uplink-1.1.1.1"}'
+        values: '1x12'
+      - series: 'up{job="uplink",instance="8.8.8.8",host="monitoring-vm1",node="vm1-uplink",target_id="uplink-8.8.8.8"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: MonitoringUplinkDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: MonitoringUplinkDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              moni_state: down
+              type: service
+              node: vm1-uplink
+              host: monitoring-vm1
+            exp_annotations:
+              summary: "VM1 mất đường ra Internet: không ping được resolver công khai nào"
+              description: "Cả hai probe ICMP từ VM1 tới resolver công khai (job=uplink) thất bại liên tục 30 giây. Đường hầm Tailscale tới EC2, probe HTTPS công khai và Telegram đều đi qua đường này nên cũng mất; Engine đánh dấu chúng UNKNOWN thay vì báo hỏng."
+              action: "Trên VM1 kiểm tra ip route, ping tới resolver công khai và DNS; kiểm tra card mạng NAT/bridge của máy ảo và router phía nhà. VM2 vẫn được giám sát qua mạng nội bộ."
+              dashboard: "/d/moni-cloud/"
+              runbook: "docs/alerts.md#monitoringuplinkdown"
+
+  - name: L62 one resolver unreachable is not an uplink outage
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="uplink",instance="1.1.1.1",host="monitoring-vm1",node="vm1-uplink"}'
+        values: '0x12'
+      - series: 'probe_success{job="uplink",instance="8.8.8.8",host="monitoring-vm1",node="vm1-uplink"}'
+        values: '1x12'
+      - series: 'up{job="uplink",instance="1.1.1.1",host="monitoring-vm1",node="vm1-uplink"}'
+        values: '1x12'
+      - series: 'up{job="uplink",instance="8.8.8.8",host="monitoring-vm1",node="vm1-uplink"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MonitoringUplinkDown
+        exp_alerts: []
+

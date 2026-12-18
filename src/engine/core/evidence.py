@@ -37,6 +37,13 @@ from core.dag import Dag
 
 BLIND_ALERTS = frozenset({"HostDown", "ExporterDown", "TargetMissing", "ProbeScrapeFailed"})
 OUT_OF_BAND_PATHS = frozenset({"public", "public_api"})
+# L62: VM1's own way out to the Internet. Out-of-band paths bypass the tunnel, not this:
+# when it is dead, the public HTTPS probe and the tunnel are blind too.
+UPLINK_KIND = "uplink"
+
+
+def is_uplink(dag: Dag, node: str) -> bool:
+    return node in dag.nodes and dag.nodes[node].kind == UPLINK_KIND
 MAX_AGE_S = 45.0
 
 CHANNEL_DOWN = "channel_down"
@@ -116,12 +123,24 @@ def dead_channels(dag: Dag, node_of, snapshot: Snapshot) -> set:
     return {c for c, items in own.items() if items and all(_dead(i) for i in items)}
 
 
+def _watchers(dag: Dag, node: str) -> set:
+    """Every channel ``node`` is seen through: its own, its ancestors', and the channels
+    those channels are seen through (L62: EC2 -> vpn-tunnel -> vm1-uplink)."""
+    todo = [node] + sorted(dag.ancestors(node))
+    seen: set = set()
+    while todo:
+        cur = todo.pop()
+        for ch in dag.observed_via(cur):
+            if ch not in seen:
+                seen.add(ch)
+                todo.append(ch)
+    return seen
+
+
 def _blinded(dag: Dag, node: str, item: dict, dead: set) -> bool:
+    watchers = _watchers(dag, node)
     if str(item["labels"].get("path", "")).lower() in OUT_OF_BAND_PATHS:
-        return False
-    watchers = set(dag.observed_via(node))
-    for anc in dag.ancestors(node):
-        watchers |= set(dag.observed_via(anc))
+        watchers = {w for w in watchers if is_uplink(dag, w)}
     return bool(watchers & dead)
 
 
@@ -133,9 +152,17 @@ def decide(dag: Dag, node_of, node: str, snapshot: Snapshot | None) -> Verdict:
 
     gone = sorted(c for c in dag.observed_via(node) if c in dead)
     if gone:
-        proof = [_describe(i) for n, i in usable if n == gone[0]]
-        return Verdict(CHANNEL_DOWN, gone[0],
-                       f"kênh quan sát {gone[0]} chết trên số liệu thô ({', '.join(proof)} = 0 trong 30 s)")
+        channel = gone[0]
+        # L62: a dead channel that is itself seen through a dead channel is blind, not the
+        # cause (the tunnel is dark because VM1 has no way out at all).
+        while True:
+            above = sorted(c for c in dag.observed_via(channel) if c in dead)
+            if not above:
+                break
+            channel = above[0]
+        proof = [_describe(i) for n, i in usable if n == channel]
+        return Verdict(CHANNEL_DOWN, channel,
+                       f"kênh quan sát {channel} chết trên số liệu thô ({', '.join(proof)} = 0 trong 30 s)")
 
     below = {n for n in dag.nodes if node in dag.ancestors(n)}  # operational descendants
     own = [i for n, i in usable if n == node and not _blinded(dag, n, i, dead)]

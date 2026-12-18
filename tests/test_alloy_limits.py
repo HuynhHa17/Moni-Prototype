@@ -103,5 +103,22 @@ class AlloyScrapeTests(unittest.TestCase):
         inv = (ROOT / "deploy/inventories/inventory.example.yml").read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r"profiles: \[[^\]]*\balloy\b", inv)), 2)
 
+
+class UplinkProbeTests(unittest.TestCase):
+    """L62: Prometheus pings two public resolvers from VM1 (job uplink, node vm1-uplink)."""
+
+    def test_prometheus_has_an_uplink_icmp_job_on_vm1_uplink(self):
+        prom = (ROOT / "deploy/vm1-monitoring/prometheus/prometheus.yml").read_text(encoding="utf-8")
+        job = prom[prom.index("  - job_name: uplink"):]
+        job = job[:job.index("  - job_name:", 5)]
+        self.assertIn("icmp_host", job)
+        self.assertIn("node: vm1-uplink", job)
+        self.assertIn("host: monitoring-vm1", job)
+        self.assertGreaterEqual(len(re.findall(r"- \d+\.\d+\.\d+\.\d+\n", job)), 2)
+
+    def test_probe_scrape_failed_covers_the_uplink_job(self):
+        rules = (ROOT / "deploy/vm1-monitoring/prometheus/rules/observability.yml").read_text(encoding="utf-8")
+        self.assertIn('up{job=~"http|icmp|vpn-tunnel|uplink"} == 0', rules)
+
 if __name__ == "__main__":
     unittest.main()
