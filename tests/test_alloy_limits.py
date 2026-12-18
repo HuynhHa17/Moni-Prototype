@@ -90,7 +90,7 @@ class AlloyScrapeTests(unittest.TestCase):
             block = block[:nxt.start() + 1] if nxt else block
             with self.subTest(compose=path):
                 self.assertNotIn("127.0.0.1:12345", block)
-                self.assertIn("--server.http.listen-addr=0.0.0.0:12345", block)
+                self.assertIn("--server.http.listen-addr=:12345", block)
                 self.assertRegex(block, r'- "' + re.escape(bind) + r'[^"]*:\$\{[A-Z_]*ALLOY_PORT:-12345\}:12345"')
 
     def test_prometheus_alloy_job_reads_the_rendered_targets(self):

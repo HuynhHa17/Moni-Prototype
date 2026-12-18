@@ -51,6 +51,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
 | CloudCpuCreditsLow | `noise` | warning | `aws_ec2_cpucredit_balance_minimum{job="cloud-api"} < 20` (`path="public_api"`) | 5m | dimension_InstanceId, node=`cloud-workload` |
 | LogIngestionStopped | `collection` | warning | `(sum(rate(loki_distributor_lines_received_total[10m])) or vector(0)) == 0` | 10m | host, service |
+| LogShipperDown | `collection` | warning | `(up{job="alloy"} == 0) and on(host) (up{job="node"} == 1)` | 2m | host, service |
 | Watchdog | `noise` | none | `vector(1)`, luôn firing (nhịp tim) | – | – |
 | EngineDown | `collection` | critical | `up{job="webhook"} == 0 or absent(up{job="webhook"})` | 1m | job, instance |
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
@@ -442,6 +443,20 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
   báo khác vẫn chạy bình thường.
 - **Hết cảnh báo:** khi Loki nhận lại dòng log (Alloy đẩy tiếp sau khi Loki lên).
 - **Cơ sở tham số:** cửa sổ `[10m]`, `for: 10m` — **Đ** — đặt tạm, chờ baseline/EVAL (baseline: khoảng im lặng log tự nhiên dài nhất).
+
+
+## LogShipperDown
+
+- **Quan sát:** Prometheus không scrape được Alloy của một máy (`up{job="alloy"} == 0`)
+  liên tục 2 phút trong khi `node-exporter` của chính máy đó vẫn trả lời (L58).
+  `LogIngestionStopped` chỉ nhìn tổng cả 3 máy nên không thấy khi riêng một Alloy chết.
+- **Kiểm tra đầu tiên:** trên máy đó chạy `docker compose ps alloy` và
+  `docker compose logs --tail 50 alloy`; khởi động lại bằng `docker compose up -d alloy`.
+- **Không kết luận:** dịch vụ đang lỗi. Chỉ log container và journald của máy này
+  đang mất. Khi cả máy không với tới được (VPN đứt, máy tắt) cảnh báo này im, vì
+  `HostDown` / `ExporterDown` đã nói điều đó.
+- **Hết cảnh báo:** khi scrape Alloy thành công trở lại.
+- **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm: dài hơn một lần Alloy khởi động lại.
 
 ## VpnTunnelDown
 

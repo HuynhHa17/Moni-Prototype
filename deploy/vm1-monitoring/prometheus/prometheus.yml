@@ -69,6 +69,11 @@ scrape_configs:
           rack: rack-01
           team: infra
           target_id: alloy-monitoring-vm1
+    # L58: Alloy on VM2/EC2 (inventory profile "alloy"), over Tailscale.
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/targets/alloy.json
+        refresh_interval: 15s
 
   - job_name: node
     static_configs:

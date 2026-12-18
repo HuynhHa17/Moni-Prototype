@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 VALID_PROFILES = {
-    "node", "http", "cadvisor", "postgres", "icmp", "vpn-tcp", "gpu",
+    "node", "http", "cadvisor", "postgres", "icmp", "vpn-tcp", "gpu", "alloy",
 }
 DAG_MODULE = ROOT / "src/engine/core/dag.py"
 
@@ -204,7 +204,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
     if not isinstance(raw_hosts, list) or not raw_hosts:
         raise ValueError("inventory.hosts must be a non-empty list")
 
-    nodes, probes, containers, pgs, icmps, gpus = [], [], [], [], [], []
+    nodes, probes, containers, pgs, icmps, gpus, alloys = [], [], [], [], [], [], []
     vpn_tunnels = []
     expected_containers = []
     expected_gpus: list[dict] = []
@@ -361,6 +361,14 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
                 "labels": register("icmp", f"icmp-{host}"),
             })
 
+        if "alloy" in profiles:
+            # L58: Alloy's own /metrics, so LogShipperDown sees one host stop shipping logs.
+            alloy_port = validate_port(entry.get("alloy_port", "12345"), f"hosts[{idx}].alloy_port")
+            alloys.append({
+                "targets": [f"{authority}:{alloy_port}"],
+                "labels": register("alloy", f"alloy-{host}"),
+            })
+
         if "gpu" in profiles:
             gpu_port = validate_port(entry.get("gpu_port", "9400"), f"hosts[{idx}].gpu_port")
             gpus.append({
@@ -391,6 +399,7 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         ("postgres", pgs),
         ("icmp", icmps),
         ("gpu", gpus),
+        ("alloy", alloys),
     ]
     result: dict[str, list[dict] | dict] = {
         "node.json": nodes,
@@ -405,6 +414,8 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
         result["postgres.json"] = pgs
     if gpus:
         result["gpu.json"] = gpus
+    if alloys:
+        result["alloy.json"] = alloys
     return result
 
 
