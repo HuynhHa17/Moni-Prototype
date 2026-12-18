@@ -109,6 +109,23 @@ run_local() {
   bash -c "$*"
 }
 
+# L64 (lab 18/12 21:10): with no VM2_SSH / EC2_SSH a scenario runs on the local machine,
+# which is right on VM2 or EC2 themselves. On VM1 (its moni-monitoring stack is running)
+# that silently ran `sudo tailscale down` on VM1: refuse instead, and close the test window.
+on_vm1() {
+  [[ -n "$(docker ps -q --filter label=com.docker.compose.project=moni-monitoring 2>/dev/null)" ]]
+}
+
+refuse_local_on_vm1() {
+  local var="$1" target="$2"
+  if on_vm1; then
+    echo "[ERROR] Đang chạy trên VM1 mà chưa đặt ${var}: kịch bản ${CMD} sẽ chạy nhầm trên VM1 thay vì ${target}." >&2
+    echo "        Chạy lại với ${var}=<alias ssh> (vd. ${var}=${target} ./demo.sh ${CMD} ${ACTION}) hoặc --${target}-ssh <alias>." >&2
+    [[ "${ACTION:-}" == "start" ]] && record_test_window stop
+    exit 2
+  fi
+}
+
 run_vm2() {
   local script="$1"
   if [[ -n "$VM2_SSH" ]]; then
@@ -118,6 +135,7 @@ run_vm2() {
     fi
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM2_SSH" "$script"
   else
+    refuse_local_on_vm1 VM2_SSH vm2
     run_local "$script"
   fi
 }
@@ -131,6 +149,7 @@ run_ec2() {
     fi
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$EC2_SSH" "$script"
   else
+    refuse_local_on_vm1 EC2_SSH ec2
     run_local "$script"
   fi
 }
