@@ -489,6 +489,15 @@ def recently_recovered_incidents(conn, since) -> list[dict]:
     return [get_incident(conn, int(r[0])) for r in rows]
 
 
+def recently_resolved_incident(conn, root_cause, since) -> dict | None:
+    """L60: the newest incident on ``root_cause`` that closed at or after ``since``."""
+    row = _run(conn,
+               "SELECT id FROM incidents WHERE status = 'resolved' AND root_cause = ?"
+               f" AND resolved_at >= ? AND {NOT_SEED_INCIDENT} ORDER BY resolved_at DESC, id DESC LIMIT 1",
+               (root_cause, since), fetch="one")
+    return get_incident(conn, int(row[0])) if row else None
+
+
 def residual_episode_ids(conn) -> set:
     """ENG-07: firing episodes left as symptoms of an incident closed while recovering."""
     rows = _run(conn,

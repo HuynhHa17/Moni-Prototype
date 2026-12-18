@@ -88,6 +88,9 @@ RECOVERY_GRACE = 30.0
 # (MONI_RECOVERY_HOLD). Basis: Đ, set provisionally until the benchmark has
 # measured how long the tail lasts.
 RECOVERY_HOLD = 900.0
+# L60 (baseline 17/12): the same anomaly signal back on the same node within this many
+# seconds after its card closed reopens that card (an edit, no ring) instead of a new one.
+ANOMALY_REOPEN_WINDOW = 1800.0
 # ENG-01: maximum time gap (seconds) within which a child anomaly starting after
 # an ancestor's open anomaly on the DAG is folded as a symptom into the ancestor's card.
 ANOMALY_CHAIN_WINDOW = 180.0
@@ -130,6 +133,7 @@ class IncidentView:
     close_note: str | None = None
     evidence_note: str = ""   # L32 · E1: what the raw-metric snapshot showed
     precursors: list = field(default_factory=list)   # L34 · E3: "alert@node HH:MM:SS"
+    flaps: int = 0   # L60: times this anomaly card was reopened by the same signal
 
     @property
     def kind(self) -> str:
@@ -152,6 +156,8 @@ class IncidentView:
             "close_note": self.close_note,
             "evidence_note": self.evidence_note,
             "precursors": list(self.precursors),
+            "flapping": self.flaps > 0,
+            "flaps": self.flaps,
         }
 
     def text(self) -> str:
@@ -246,7 +252,8 @@ class Engine:
         self._unmapped_warned: set[str] = set()      # service labels already logged as not in the DAG
         self._clocks: dict[int, IncidentClock] = {}  # incident_id -> watermark clock
         self._grace: dict[int, float] = {}           # episode id -> no own incident before this time
-        self._reopened: dict[int, list] = {}         # ENG-10: incident id -> "alertname@node" that reopened it
+        self._reopened: dict[int, list] = {}
+        self._flaps: dict[int, int] = {}             # L60: anomaly incident id -> reopen count         # ENG-10: incident id -> "alertname@node" that reopened it
         self._dag_saved = False
         self._hydrated = False
         self._last_watchdog_at: float | None = None
@@ -1149,6 +1156,8 @@ class Engine:
                         inc = cand
                         break
             if inc is None:
+                inc = self._flapping_anomaly(conn, root, eps, now, stamp, claimed)
+            if inc is None:
                 inc_id = store.open_incident(conn, root, self.dag.version, t0, stamp)
                 created.add(inc_id)
             else:
@@ -1267,9 +1276,30 @@ class Engine:
 
     # -- 3. Notifier ----------------------------------------------------------------------------
 
+    def _flapping_anomaly(self, conn, root, eps, now, stamp, claimed) -> dict | None:
+        """L60: the anomaly card on ``root`` that closed within ANOMALY_REOPEN_WINDOW and
+        already holds one of these signals, reopened; None when there is none.
+
+        Telegram does not ring on an edit, so a path that comes and goes for an hour is
+        one card that says how often it came back, not one ring per return. A new signal
+        on the node, or a return after the window, still opens a new card; a rise to
+        CRITICAL still rings (Notifier)."""
+        cand = store.recently_resolved_incident(conn, root, format_time(now - ANOMALY_REOPEN_WINDOW))
+        if cand is None or cand["id"] in claimed or cand["dag_version"] != self.dag.version:
+            return None
+        held = {e["alertname"] for e in store.linked_episodes(conn, cand["id"])}
+        if not held & {ep["alertname"] for ep in eps}:
+            return None
+        store.reopen_incident(conn, cand["id"], stamp)
+        self._flaps[cand["id"]] = self._flaps.get(cand["id"], 0) + 1
+        log.info("bất thường #%s: %s quay lại sau khi đóng, mở lại thẻ cũ (lần %s), không reo",
+                 cand["id"], root, self._flaps[cand["id"]])
+        return store.get_incident(conn, cand["id"])
+
     def _notify(self, conn, views, deferred_sends: list | None = None) -> None:
         """Step 5. A Telegram error skips that card; a later round retries it."""
         for view in sorted(views, key=lambda v: v.incident_id):
+            view.flaps = self._flaps.get(view.incident_id, 0)
             try:
                 if view.status == "resolved" and self.notifier.card(conn, view.incident_id) is None:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
