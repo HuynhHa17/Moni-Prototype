@@ -8,6 +8,7 @@ Reconciler and Telegram rate limits (spec v12, section 3).
 import io
 import json
 import logging
+import os
 import pathlib
 import sys
 import tempfile
@@ -24,6 +25,25 @@ from delivery.notifier import (  # noqa: E402
 )
 from storage import store  # noqa: E402
 from storage.reconciler import Reconciler  # noqa: E402
+
+# L59: VM1 runs the Engine on PostgreSQL 16, these tests on SQLite by default. With
+# MONI_TEST_ENGINE_PG_DSN set (CI does), every Rig gets an empty PostgreSQL schema instead,
+# so FOR UPDATE, jsonb, boolean and timestamp differences are exercised too.
+PG_DSN = os.environ.get("MONI_TEST_ENGINE_PG_DSN")
+
+
+def fresh_pg(dsn: str) -> str:
+    """Empty the public schema of a *_test database and return its DSN."""
+    import psycopg
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        name = conn.execute("SELECT current_database()").fetchone()[0]
+        if not name.endswith("_test"):
+            raise RuntimeError(f"MONI_TEST_ENGINE_PG_DSN must name a *_test database, not {name!r}")
+        conn.execute("DROP SCHEMA public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+    store._INITIALIZED_TARGETS.discard(dsn)
+    return dsn
+
 
 T0 = "2026-12-10T09:00:00.000Z"
 CHAT = "-100123"
@@ -103,7 +123,7 @@ class Rig:
         tmp = tempfile.TemporaryDirectory()
         test.addCleanup(tmp.cleanup)
         self.dir = pathlib.Path(tmp.name)
-        self.db = db or str(self.dir / "history.db")
+        self.db = db or (fresh_pg(PG_DSN) if PG_DSN else str(self.dir / "history.db"))
         self.clock = clock or SimulatedClock(at(30))
         self.tg = telegram or FakeTelegram(self.clock)
         limited = RateLimitedTelegram(self.tg, self.clock)
