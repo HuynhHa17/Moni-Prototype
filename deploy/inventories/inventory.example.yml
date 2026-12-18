@@ -22,6 +22,8 @@ hosts:
     cadvisor_port: 8081
     postgres_exporter_port: 9187
     gpu_port: 9400
+    # L56: service label on the gpu target = DAG node/alias of the GPU exporter (default gpu-sim).
+    # gpu_service: gpu-sim
     # L3: GPUs the exporter must report (gpu="0".."n-1"); GpuLost fires while one is absent.
     gpu_count: 1
     expected_containers:

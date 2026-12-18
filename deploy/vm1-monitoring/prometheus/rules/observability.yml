@@ -3,7 +3,7 @@ groups:
     rules:
       - alert: ExporterDown
         expr: |
-          up{job=~"node|cadvisor|blackbox-exporter|cloud-api"} == 0
+          up{job=~"node|cadvisor|blackbox-exporter|cloud-api|postgres|gpu"} == 0
         for: 1m
         keep_firing_for: 1m
         labels:

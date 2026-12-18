@@ -365,7 +365,11 @@ def build_targets_from_inventory(inventory: dict) -> dict[str, list[dict] | dict
             gpu_port = validate_port(entry.get("gpu_port", "9400"), f"hosts[{idx}].gpu_port")
             gpus.append({
                 "targets": [f"{authority}:{gpu_port}"],
-                "labels": register("gpu", f"gpu-{host}"),
+                # L56: up{job="gpu"} carries only target labels. service names the GPU
+                # exporter's DAG node (alias gpu-sim -> gpu-0), so ExporterDown on a hung
+                # exporter marks the GPU unknown instead of the whole host.
+                "labels": register("gpu", f"gpu-{host}", {
+                    "service": label(str(entry.get("gpu_service", "gpu-sim")), f"hosts[{idx}].gpu_service")}),
             })
             # L3: one moni:gpu_expected per GPU, so GpuLost knows a GPU is missing for as
             # long as it is missing (a range window forgets it after the window).

@@ -252,6 +252,10 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
   1 phút. Số liệu của target ngừng cập nhật; trạng thái là chưa xác định.
   Job `webhook` không nằm ở đây: cảnh báo về nó gửi qua chính webhook sẽ không
   tới nơi, nên Engine có `EngineDown` đi vòng riêng.
+  Job `postgres` và `gpu` có mặt (L56): khi exporter treo mà container vẫn chạy,
+  `pg_up` mất theo lần scrape và `GpuLost` chỉ xét khi `up{job="gpu"} == 1`, nên
+  đây là tín hiệu duy nhất còn lại. Nhãn `service` của target (`postgres`,
+  `gpu-sim`) đưa cảnh báo về đúng node `workload-db` / `gpu-0` thay vì cả host.
 - **Kiểm tra đầu tiên:** container exporter còn chạy không, cổng trong nhãn
   `instance`, đường mạng từ VM1; panel "Thu thập" trên dashboard Host.
 - **Không kết luận:** host đã tắt (cần HostDown, HST-01) hoặc dịch vụ vẫn ổn.
