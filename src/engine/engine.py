@@ -729,6 +729,15 @@ class Engine:
                 if any(set(store.open_incidents_of_episode(conn, ep["id"])) - own_card
                        for ep in by_node[node]):
                     continue
+                # L61 (baseline 17/12 02:22, #358): the same tail after that incident has
+                # already closed (a short tunnel blip closes it before keep_firing_for
+                # lets EC2's alerts go). Within the recovery hold it ends by itself; a
+                # blind signal still there after the hold gets its card then.
+                if all(self._tail_of_closed(conn, ep, now) for ep in by_node[node]):
+                    by_node.pop(node)
+                    obs.pop(node, None)
+                    self._seen_alive.add(node)
+                    continue
                 anomalies.setdefault(node, []).extend(by_node.pop(node))
                 obs.pop(node, None)
                 self._seen_alive.add(node)
@@ -1034,6 +1043,10 @@ class Engine:
                 # L47: dead on every path is an outage, even when the first signal to
                 # arrive is a warning-level ExporterDown: no second ring when HostDown lands.
                 severity = "critical"
+            if root.startswith(ANOMALY_PREFIX) and root[len(ANOMALY_PREFIX):] in self._seen_alive:
+                # L61: raw metrics show the node alive, so its HostDown is a lost
+                # observation, not an outage: the card is never CRITICAL (#358 rang as one).
+                severity = "warning"
             store.update_incident(conn, inc_id, updated_at=stamp,
                                   blast_radius_json=radius, severity=severity)
             for ep, role in [(ep, "root") for ep in eps_root] + [(ep, "symptom") for ep in symptoms]:
@@ -1276,6 +1289,17 @@ class Engine:
 
     # -- 3. Notifier ----------------------------------------------------------------------------
 
+    def _tail_of_closed(self, conn, ep, now) -> bool:
+        """L61: ``ep`` belonged to an incident other than its node's own lost-observation
+        card that closed less than RECOVERY_HOLD ago."""
+        for inc_id in store.incidents_of_episode(conn, ep["id"]):
+            inc = store.get_incident(conn, inc_id)
+            if (inc and inc["status"] == "resolved" and inc["resolved_at"]
+                    and not inc["root_cause"].startswith(ANOMALY_PREFIX)
+                    and now - parse_time(inc["resolved_at"]) < self.recovery_hold):
+                return True
+        return False
+
     def _flapping_anomaly(self, conn, root, eps, now, stamp, claimed) -> dict | None:
         """L60: the anomaly card on ``root`` that closed within ANOMALY_REOPEN_WINDOW and
         already holds one of these signals, reopened; None when there is none.
@@ -1303,12 +1327,14 @@ class Engine:
             try:
                 if view.status == "resolved" and self.notifier.card(conn, view.incident_id) is None:
                     continue  # never carded (opened and closed between two rounds): nothing to edit
+                turns_outage = bool(view.relocated_from and view.relocated_from.startswith(ANOMALY_PREFIX)
+                                    and view.kind != "anomaly" and view.status != "resolved")
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
                                       deferred_sends=deferred_sends,
-                                      root=view.root_cause, root_locked=bool(view.root_locked))
-                if (view.relocated_from and view.relocated_from.startswith(ANOMALY_PREFIX)
-                        and view.kind != "anomaly" and view.status != "resolved"):
+                                      root=view.root_cause, root_locked=bool(view.root_locked),
+                                      ring_on_critical=not turns_outage)
+                if turns_outage:
                     # L35 · E4: Telegram does not ring on an edit; an anomaly card that turns
                     # into an outage card is a new alert.
                     self.notifier.announce(conn, view.incident_id,
