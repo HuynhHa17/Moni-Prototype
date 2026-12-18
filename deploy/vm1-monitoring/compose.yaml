@@ -11,7 +11,9 @@ services:
   prometheus:
     image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
     restart: unless-stopped
-    mem_limit: 1536m
+    # L63 (cơ sở S): đo 18/12 sau 2 ngày chạy, lab chỉ vài nghìn chuỗi; 1536m cũ làm tổng trần
+    # 3840 MiB trên VM1 3875 MiB. 1024m vẫn dư nhiều lần, PrometheusTSDBNearCap canh dung lượng.
+    mem_limit: 1024m
     logging: *default-logging
     cpus: "1.5"
     ports:
@@ -220,7 +222,8 @@ services:
   cloudwatch-exporter:
     image: prom/cloudwatch-exporter:v0.16.0@sha256:71c2e988af061257ecec8dadf7ff1c98831bc82842e97a893b3eb7ede383b59f
     restart: unless-stopped
-    mem_limit: 128m
+    # L63 (cơ sở S): đo 18/12 dùng 125.8/128 MiB (Java), chỉ một lần tăng là bị OOM kill.
+    mem_limit: 256m
     logging: *default-logging
     cpus: "0.25"
     environment:
