@@ -2798,3 +2798,43 @@ class AnomalyFlapTests(unittest.TestCase):
         self.run_for(rig, 30)
         self.assertEqual(len(rig.incidents()), 1)
         self.assertEqual(len(rig.tg.of("reply")) - replies, 1, "lên CRITICAL vẫn reo")
+
+
+class ShortTunnelBlipTests(unittest.TestCase):
+    """L61, baseline 17/12 02:22 (#357/#358). The tunnel to EC2 dropped for ~25 s: #357
+    (root vpn-tunnel) closed at once when the raw metrics showed EC2 back, but EC2's
+    HostDown/ExporterDown kept firing for another minute (keep_firing_for). E1 found EC2
+    alive and moved them into a new "lost observation" card #358, sent as CRITICAL
+    (HostDown's severity) and ringing, for a host it had just seen alive."""
+
+    run_for = RecoveryPhaseTests.run_for
+
+    def blip(self):
+        rig = Rig(self, dag=_lab_dag(), clock=SimulatedClock(at(30)))
+        rig.engine.evidence_probe = FakeProbe(EC2_CUT)
+        self.exp = alert("ExporterDown", "fp-exp", at(30), host="cloud-workload", path="tailscale", job="node",
+                         severity="warning", moni_state="unknown")
+        self.down = alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                          severity="critical", moni_state="down")
+        rig.send(self.exp, self.down)
+        self.assertIn("gốc: vpn-tunnel", rig.tg.of("send")[0][2])
+        rig.engine.evidence_probe.series = [dict(x, min=1.0, max=1.0) for x in EC2_CUT]  # tunnel back
+        return rig
+
+    def test_tail_of_a_closed_tunnel_incident_opens_no_new_card(self):
+        rig = self.blip()
+        self.run_for(rig, 90)
+        rig.send(resolved(self.exp, at(120)), resolved(self.down, at(120)))
+        self.run_for(rig, 30)
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["vpn-tunnel"])
+        self.assertEqual(len(rig.tg.of("send")), 1, "không mở thẻ mất quan sát cho đuôi cảnh báo")
+        self.assertEqual(rig.tg.of("reply"), [])
+
+    def test_a_lost_observation_card_of_a_host_seen_alive_is_never_critical(self):
+        rig = self.blip()
+        self.run_for(rig, 960)  # past the recovery hold: still blind, host alive
+        cards = [c for c in rig.tg.of("send") if "Bất thường" in c[2]]
+        self.assertEqual(len(cards), 1, "quá thời gian giữ mà vẫn mất quan sát thì có thẻ")
+        lost = next(i for i in rig.incidents() if i["root_cause"] == "anomaly:cloud-workload")
+        self.assertEqual(lost["severity"], "warning")
+        self.assertFalse([r for r in rig.tg.of("reply") if "CRITICAL" in r[2]])
