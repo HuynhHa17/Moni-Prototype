@@ -2838,3 +2838,76 @@ class ShortTunnelBlipTests(unittest.TestCase):
         lost = next(i for i in rig.incidents() if i["root_cause"] == "anomaly:cloud-workload")
         self.assertEqual(lost["severity"], "warning")
         self.assertFalse([r for r in rig.tg.of("reply") if "CRITICAL" in r[2]])
+
+
+def _lab_dag_uplink():
+    return dagmod.load_topology({"nodes": [
+        {"id": "vm1-uplink", "kind": "uplink"},
+        {"id": "vpn-tunnel", "kind": "tunnel", "observed_via": ["vm1-uplink"]},
+        {"id": "cloud-workload", "kind": "cloud-vm", "observed_via": ["vpn-tunnel"]},
+        {"id": "cloud-ingress", "kind": "service", "depends_on": ["cloud-workload"],
+         "observed_via": ["vm1-uplink"], "aliases": ["caddy"]},
+        {"id": "workload-vm2", "kind": "vm"},
+        {"id": "workload-db", "kind": "service", "depends_on": ["workload-vm2"], "aliases": ["postgres-exporter"]},
+    ]})
+
+
+UPLINK_LOST = [
+    _series("probe_success", 0, job="uplink", host="monitoring-vm1", node="vm1-uplink", instance="1.1.1.1"),
+    _series("probe_success", 0, job="uplink", host="monitoring-vm1", node="vm1-uplink", instance="8.8.8.8"),
+    _series("probe_success", 0, job="vpn-tunnel", host="cloud-workload", node="vpn-tunnel", path="tailscale"),
+    _series("up", 0, job="node", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 0, job="icmp", host="cloud-workload", path="tailscale"),
+    _series("probe_success", 0, job="http", host="cloud-workload", service="cloud-ingress", path="public"),
+    _series("up", 1, job="node", host="workload-vm2"),
+]
+
+
+class Vm1UplinkTests(unittest.TestCase):
+    """L62, lab 16/12 14:04: VM1 lost its Internet link for ~8 minutes. The Engine opened
+    6 incidents rooted at vpn-tunnel, cloud-ingress and cloud-workload: the DAG had no node
+    for VM1's own way out, so everything seen through it looked broken. With vm1-uplink
+    (probed from VM1 to two public resolvers) as the observation channel of the tunnel and
+    of the public HTTPS path, one card names VM1's uplink and the rest is UNKNOWN."""
+
+    def rig(self):
+        rig = Rig(self, dag=_lab_dag_uplink())
+        rig.engine.evidence_probe = FakeProbe(UPLINK_LOST)
+        return rig
+
+    def lose_uplink(self, rig):
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("ServiceHttpDown", "fp-caddy", at(35), host="cloud-workload", service="cloud-ingress",
+                       path="public", severity="critical", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("VpnTunnelDown", "fp-vpn", at(40), node="vpn-tunnel", moni_state="down"))
+        rig.clock.advance(5)
+        rig.send(alert("MonitoringUplinkDown", "fp-up", at(45), node="vm1-uplink", host="monitoring-vm1",
+                       severity="critical", moni_state="down"))
+        for _ in range(4):
+            rig.clock.advance(15)
+            rig.engine.tick()
+
+    def test_one_incident_rooted_at_the_uplink(self):
+        rig = self.rig()
+        self.lose_uplink(rig)
+        live = [i for i in rig.incidents() if i["status"] == "open"]
+        self.assertEqual([i["root_cause"] for i in live], ["vm1-uplink"])
+        unknown = set((live[0]["blast_radius"] or {}).get("unknown", []))
+        self.assertTrue({"vpn-tunnel", "cloud-workload", "cloud-ingress"} <= unknown, unknown)
+
+    def test_first_card_already_names_the_uplink_from_raw_metrics(self):
+        rig = self.rig()
+        rig.send(alert("HostDown", "fp-cld", at(30), host="cloud-workload", path="tailscale",
+                       severity="critical", moni_state="down"))
+        self.assertIn("gốc: vm1-uplink", rig.tg.of("send")[0][2])
+
+    def test_a_dead_vm2_is_still_its_own_root_while_the_uplink_is_down(self):
+        rig = self.rig()
+        self.lose_uplink(rig)
+        rig.send(alert("WorkloadDatabaseDown", "fp-db", at(120), host="workload-vm2", service="postgres-exporter",
+                       severity="critical", moni_state="down"))
+        live = sorted(i["root_cause"] for i in rig.incidents() if i["status"] == "open")
+        self.assertEqual(live, ["vm1-uplink", "workload-db"])
