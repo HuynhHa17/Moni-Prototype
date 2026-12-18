@@ -315,6 +315,33 @@ class TopologyRenderingTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in nodes["gpu-0"]["depends_on"]], ["workload-vm2"])
         self.assertEqual(nodes["cloud-workload"]["observed_via"], ["vpn-tunnel"])
 
+    def test_exporter_targets_name_a_dag_node(self):
+        """L56: ExporterDown on the postgres or gpu job must land on the service, not the host.
+
+        up{job=...} carries only target labels. Without a service label that is a DAG node
+        or alias, the Engine falls back to host= and marks all of workload-vm2 unknown.
+        """
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            result = self.run_cli(self.example_inventory(directory, "inventory.example.yml"), directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            dag = json.loads((directory / "dag.json").read_text(encoding="utf-8"))
+            files = {name: json.loads((directory / "targets" / name).read_text(encoding="utf-8"))
+                     for name in ("postgres.json", "gpu.json")}
+        names = {}
+        for node in dag["nodes"]:
+            names[node["id"]] = node["id"]
+            for alias in node.get("aliases", []):
+                names[alias] = node["id"]
+        self.assertEqual(names.get(files["postgres.json"][0]["labels"].get("service")), "workload-db")
+        self.assertEqual(names.get(files["gpu.json"][0]["labels"].get("service")), "gpu-0")
+
+    def test_gpu_target_service_label_can_be_overridden(self):
+        result = render.build_targets_from_inventory({"hosts": [{
+            "host": "workload-vm2", "address": "192.0.2.21", "profiles": ["gpu"],
+            "gpu_service": "dcgm-exporter"}]})
+        self.assertEqual(result["gpu.json"][0]["labels"]["service"], "dcgm-exporter")
+
     def test_example_inventory_compiles_the_reference_topology(self):
         dag, targets = self.compile("inventory.example.yml")
         self.assertEqual(targets, ["cadvisor.json", "expected.rules.yml", "gpu.json", "http.json",
