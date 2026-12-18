@@ -28,12 +28,26 @@ loki.source.docker "containers" {
 	forward_to    = [loki.write.vm1.receiver]
 }
 
-// EC2: deadman and caddy run under systemd, not in containers.
-// On VM1/VM2 these units do not exist and this source stays empty.
+// Units that run under systemd, not in containers: deadman and caddy (EC2 only; on
+// VM1/VM2 they match nothing) and the SSH server on all three machines (L56: log-ins,
+// rejected keys). Same field, so journald ORs these matches.
 loki.source.journal "units" {
-	matches    = "_SYSTEMD_UNIT=deadman.service _SYSTEMD_UNIT=caddy.service"
-	labels     = {host = sys.env("MONI_HOST"), source = "journal"}
-	forward_to = [loki.write.vm1.receiver]
+	matches       = "_SYSTEMD_UNIT=deadman.service _SYSTEMD_UNIT=caddy.service _SYSTEMD_UNIT=ssh.service _SYSTEMD_UNIT=sshd.service"
+	labels        = {host = sys.env("MONI_HOST"), source = "journal"}
+	relabel_rules = loki.relabel.journal_units.rules
+	forward_to    = [loki.write.vm1.receiver]
+}
+
+// L56: service = unit name without ".service" (deadman, caddy, ssh), so dashboard 07
+// and the Engine's log link filter these lines like container logs.
+loki.relabel "journal_units" {
+	forward_to = []
+
+	rule {
+		source_labels = ["__journal__systemd_unit"]
+		regex         = "(.+)\\.service"
+		target_label  = "service"
+	}
 }
 
 // L21: lines of the fault-injection scripts (demo.sh on VM2: cpu-load, mem-hog,

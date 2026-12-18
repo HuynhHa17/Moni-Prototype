@@ -3,7 +3,7 @@ groups:
     rules:
       - alert: ExporterDown
         expr: |
-          up{job=~"node|cadvisor|blackbox-exporter|cloud-api"} == 0
+          up{job=~"node|cadvisor|blackbox-exporter|cloud-api|postgres|gpu"} == 0
         for: 1m
         keep_firing_for: 1m
         labels:
@@ -224,3 +224,21 @@ groups:
           action: "Trên VM1 chạy docker compose ps loki alloy và docker compose logs --tail 50 loki; trên VM2/EC2 xem docker compose logs --tail 50 alloy và kiểm tra cổng 3100 của VM1 qua Tailscale."
           dashboard: "/d/moni-logs/?var-host=monitoring-vm1"
           runbook: "docs/alerts.md#logingestionstopped"
+
+      # L58: LogIngestionStopped only sees the sum of all hosts, so one dead Alloy hid behind
+      # the others. "and node up" keeps it quiet when the whole host is unreachable (VPN cut,
+      # host down): HostDown / ExporterDown already say so.
+      - alert: LogShipperDown
+        expr: (up{job="alloy"} == 0) and on(host) (up{job="node"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+          moni_state: unknown
+          type: collection
+          service: alloy
+        annotations:
+          summary: "Alloy trên {{ $labels.host }} ngừng chạy: log của máy này không còn về Loki"
+          description: "Prometheus không scrape được Alloy tại {{ $labels.instance }} liên tục 2 phút trong khi node-exporter của cùng máy vẫn trả lời. Log container và journald của {{ $labels.host }} đang mất; metric và cảnh báo khác vẫn chạy."
+          action: "Trên {{ $labels.host }} chạy docker compose ps alloy và docker compose logs --tail 50 alloy; khởi động lại bằng docker compose up -d alloy."
+          dashboard: "/d/moni-logs/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#logshipperdown"

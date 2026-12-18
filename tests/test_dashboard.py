@@ -602,6 +602,13 @@ class LogsDashboardTests(unittest.TestCase):
         self.assertIn('up{job="node"}', host["query"]["query"])
         self.assertEqual(host["allValue"], ".+")
 
+    def test_l56_journald_panel_is_not_labelled_ec2_only(self):
+        # ssh.service and moni-chaos come from every machine, not only EC2.
+        panel = next(p for p in self.dash["panels"]
+                     if any('source="journal"' in t["expr"] for t in p["targets"]))
+        self.assertNotIn("EC2", panel["title"])
+        self.assertIn("ssh", panel["title"])
+
     def test_datasource_provisioned_with_matching_uid(self):
         ds = (ROOT / "deploy/vm1-monitoring/grafana/provisioning/datasources/loki.yaml").read_text(encoding="utf-8")
         self.assertIn("uid: moni-loki", ds)

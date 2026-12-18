@@ -133,6 +133,8 @@ docker run --rm --entrypoint sh -v "$PWD/deploy/vm1-monitoring/prometheus:/etc/p
   prom/prometheus:v3.5.0 -c 'promtool test rules /etc/prometheus/tests/*.test.yml'
 ```
 
+Bộ test pipeline của Engine mặc định chạy trên SQLite. CI chạy lại đúng bộ đó trên PostgreSQL 16, cơ sở dữ liệu Engine dùng trên VM1: đặt `MONI_TEST_ENGINE_PG_DSN` trỏ tới một database tên kết thúc bằng `_test` (schema `public` của nó bị xoá trước mỗi ca).
+
 ## Cấu trúc repo
 
 ```text

@@ -96,6 +96,15 @@ class SecurityHardeningTests(unittest.TestCase):
         ):
             self.assertIn(f"${{{var}:?", vm2_compose)
 
+    def test_l56_caddy_writes_an_access_log_without_credentials(self):
+        # EC2:443 is the only port open to the Internet; scans and stray /ping calls must
+        # reach journald (and Loki), but the deadman Bearer token must not.
+        caddy = (ROOT / "deploy/ec2-cloud/Caddyfile").read_text(encoding="utf-8")
+        site = caddy[caddy.index("cloud.example.com {"):]
+        self.assertIn("output stderr", site)
+        self.assertIn("request>headers>Authorization delete", site)
+        self.assertIn("request>headers>Cookie delete", site)
+
     def test_sec04_caddyfile_restricts_deadman_ping_method_and_16kb_body(self):
         caddy = (ROOT / "deploy/ec2-cloud/Caddyfile").read_text(encoding="utf-8")
         self.assertIn("max_size 16KB", caddy)

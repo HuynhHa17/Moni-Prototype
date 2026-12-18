@@ -93,7 +93,10 @@ services:
     mem_limit: 256m
     logging: *default-logging
     cpus: "0.25"
-    command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    command: ["run", "--server.http.listen-addr=:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    # L58: /metrics for Prometheus on VM1 (LogShipperDown), published on the Tailscale IP only.
+    ports:
+      - "${WORKLOAD_APP_BIND_IP:?WORKLOAD_APP_BIND_IP chưa đặt trong .env}:${WORKLOAD_ALLOY_PORT:-12345}:12345"
     environment:
       MONI_HOST: "workload-vm2"
       LOKI_PUSH_URL: "http://${MONITORING_TS_IP:?MONITORING_TS_IP chưa đặt trong .env}:3100/loki/api/v1/push"

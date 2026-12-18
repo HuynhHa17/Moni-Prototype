@@ -17,11 +17,14 @@ hosts:
     site: onprem-lab
     rack: rack-01
     team: data
-    profiles: [node, cadvisor, postgres, icmp, gpu]
+    profiles: [node, cadvisor, postgres, icmp, gpu, alloy]
     node_port: 9100
     cadvisor_port: 8081
     postgres_exporter_port: 9187
     gpu_port: 9400
+    alloy_port: 12345   # L58: Alloy /metrics on the Tailscale IP
+    # L56: service label on the gpu target = DAG node/alias of the GPU exporter (default gpu-sim).
+    # gpu_service: gpu-sim
     # L3: GPUs the exporter must report (gpu="0".."n-1"); GpuLost fires while one is absent.
     gpu_count: 1
     expected_containers:
@@ -46,9 +49,10 @@ hosts:
     rack: cloud
     team: app
     path: tailscale
-    profiles: [node, http, icmp, vpn-tcp]
+    profiles: [node, http, icmp, vpn-tcp, alloy]
     node_port: 9100
     vpn_tcp_port: 9100
+    alloy_port: 12345   # L58: Alloy /metrics on the Tailscale IP
     vpn_node: vpn-tunnel
     http_probes:
       # L10: Caddy itself (/healthz never reaches a service) -> DAG node cloud-ingress.

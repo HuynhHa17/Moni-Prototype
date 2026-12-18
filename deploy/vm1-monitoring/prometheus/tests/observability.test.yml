@@ -36,6 +36,50 @@ tests:
               dashboard: "/d/moni-host/?var-host=alpha"
               runbook: "docs/alerts.md#exporterdown"
 
+  - name: L56 hung postgres or gpu exporter fires ExporterDown on the service, not silence
+    # The container is still Up, so ContainerDown stays quiet; pg_up disappears with the
+    # scrape and GpuLost requires up{job="gpu"} == 1. ExporterDown is the only signal left.
+    interval: 15s
+    input_series:
+      - series: 'up{job="postgres",instance="192.0.2.21:9187",host="beta",service="postgres",environment="lab"}'
+        values: '0x12'
+      - series: 'up{job="gpu",instance="192.0.2.21:9400",host="beta",service="gpu-sim",environment="lab"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: unknown
+              type: collection
+              job: gpu
+              instance: 192.0.2.21:9400
+              host: beta
+              service: gpu-sim
+              environment: lab
+            exp_annotations:
+              summary: "Prometheus không thu thập được gpu tại 192.0.2.21:9400"
+              description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
+              action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
+              dashboard: "/d/moni-host/?var-host=beta"
+              runbook: "docs/alerts.md#exporterdown"
+          - exp_labels:
+              severity: warning
+              moni_state: unknown
+              type: collection
+              job: postgres
+              instance: 192.0.2.21:9187
+              host: beta
+              service: postgres
+              environment: lab
+            exp_annotations:
+              summary: "Prometheus không thu thập được postgres tại 192.0.2.21:9187"
+              description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
+              action: "Kiểm tra container exporter (docker compose ps), cổng trong instance và đường mạng từ VM1; xem panel Thu thập trên dashboard Host."
+              dashboard: "/d/moni-host/?var-host=beta"
+              runbook: "docs/alerts.md#exporterdown"
+
   - name: Failed probe scrape is unknown, not HTTP down
     interval: 15s
     input_series:
@@ -520,6 +564,51 @@ tests:
               action: "Kiểm tra container webhook và postgres trên VM1 (xem EngineDown / log webhook) đồng thời xử lý cảnh báo gốc theo runbook của nó."
               dashboard: "/d/moni-host/?var-host=monitoring-vm1"
               runbook: "docs/alerts.md#enginefailopenrelay"
+
+  - name: L58 LogShipperDown fires for one dead Alloy while its host still answers
+    # LogIngestionStopped only sees the sum of all hosts; one silent Alloy hid behind the others.
+    interval: 15s
+    input_series:
+      - series: 'up{job="alloy",instance="192.0.2.21:12345",host="beta",target_id="alloy-beta"}'
+        values: '0x20'
+      - series: 'up{job="node",instance="192.0.2.21:9100",host="beta",target_id="node-beta"}'
+        values: '1x20'
+      - series: 'up{job="alloy",instance="alloy:12345",host="alpha",target_id="alloy-alpha"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LogShipperDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: LogShipperDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: unknown
+              type: collection
+              service: alloy
+              job: alloy
+              instance: 192.0.2.21:12345
+              host: beta
+              target_id: alloy-beta
+            exp_annotations:
+              summary: "Alloy trên beta ngừng chạy: log của máy này không còn về Loki"
+              description: "Prometheus không scrape được Alloy tại 192.0.2.21:12345 liên tục 2 phút trong khi node-exporter của cùng máy vẫn trả lời. Log container và journald của beta đang mất; metric và cảnh báo khác vẫn chạy."
+              action: "Trên beta chạy docker compose ps alloy và docker compose logs --tail 50 alloy; khởi động lại bằng docker compose up -d alloy."
+              dashboard: "/d/moni-logs/?var-host=beta"
+              runbook: "docs/alerts.md#logshipperdown"
+
+  - name: L58 LogShipperDown stays silent when the whole host is unreachable (VPN cut, host down)
+    interval: 15s
+    input_series:
+      - series: 'up{job="alloy",instance="192.0.2.22:12345",host="gamma",target_id="alloy-gamma"}'
+        values: '0x20'
+      - series: 'up{job="node",instance="192.0.2.22:9100",host="gamma",target_id="node-gamma"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LogShipperDown
+        exp_alerts: []
 
   - name: LogIngestionStopped stays silent while lines arrive and fires after 10m of zero
     interval: 1m

@@ -50,6 +50,24 @@ class ChaosLogTests(unittest.TestCase):
         line = next(l for l in block.splitlines() if "matches" in l)
         self.assertNotIn("SYSLOG_IDENTIFIER", line)
 
+    def test_l56_units_source_ships_ssh_logins(self):
+        # SSH is the only remote shell into the three machines; its log-ins belong in Loki.
+        block = self.CONFIG[self.CONFIG.index('loki.source.journal "units"'):]
+        line = next(l for l in block.splitlines() if "matches" in l)
+        for unit in ("deadman.service", "caddy.service", "ssh.service"):
+            self.assertIn(f"_SYSTEMD_UNIT={unit}", line)
+
+    def test_l56_units_source_labels_each_line_with_its_service(self):
+        # Dashboard 07 filters on service=~"$service"; without the label caddy/deadman/ssh
+        # lines only showed in the catch-all journald panel.
+        block = self.CONFIG[self.CONFIG.index('loki.source.journal "units"'):]
+        block = block[:block.index("\n}\n") + 3]
+        self.assertRegex(block, r"relabel_rules\s*=\s*loki\.relabel\.journal_units\.rules")
+        relabel = self.CONFIG[self.CONFIG.index('loki.relabel "journal_units"'):]
+        relabel = relabel[:relabel.index("\n}\n") + 3]
+        self.assertRegex(relabel, r'source_labels\s*=\s*\["__journal__systemd_unit"\]')
+        self.assertRegex(relabel, r'target_label\s*=\s*"service"')
+
     def test_cpu_load_also_logs_to_journald(self):
         script = (ROOT / "deploy/vm2-workload/chaos/cpu-load.sh").read_text(encoding="utf-8")
         self.assertIn("systemd-cat -t moni-chaos", script)
@@ -58,6 +76,32 @@ class ChaosLogTests(unittest.TestCase):
         compose = (ROOT / "deploy/vm2-workload/compose.yaml").read_text(encoding="utf-8")
         self.assertIn("/var/log/journal:/var/log/journal:ro", compose)
 
+
+
+class AlloyScrapeTests(unittest.TestCase):
+    """L58: Prometheus scrapes Alloy on every machine, over Tailscale only."""
+
+    def test_vm2_and_ec2_alloy_publish_metrics_on_the_tailscale_ip(self):
+        for path, bind in (("deploy/vm2-workload/compose.yaml", "${WORKLOAD_APP_BIND_IP"),
+                           ("deploy/ec2-cloud/compose.yaml", "${CLOUD_TAILSCALE_IP")):
+            compose = (ROOT / path).read_text(encoding="utf-8")
+            block = compose[compose.index("\n  alloy:\n"):]
+            nxt = re.search(r"\n  [A-Za-z0-9_-]+:\n", block[1:])
+            block = block[:nxt.start() + 1] if nxt else block
+            with self.subTest(compose=path):
+                self.assertNotIn("127.0.0.1:12345", block)
+                self.assertIn("--server.http.listen-addr=:12345", block)
+                self.assertRegex(block, r'- "' + re.escape(bind) + r'[^"]*:\$\{[A-Z_]*ALLOY_PORT:-12345\}:12345"')
+
+    def test_prometheus_alloy_job_reads_the_rendered_targets(self):
+        prom = (ROOT / "deploy/vm1-monitoring/prometheus/prometheus.yml").read_text(encoding="utf-8")
+        job = prom[prom.index("  - job_name: alloy"):]
+        job = job[:job.index("  - job_name:", 5)]
+        self.assertIn("/etc/prometheus/targets/alloy.json", job)
+
+    def test_example_inventory_ships_alloy_on_both_remote_hosts(self):
+        inv = (ROOT / "deploy/inventories/inventory.example.yml").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"profiles: \[[^\]]*\balloy\b", inv)), 2)
 
 if __name__ == "__main__":
     unittest.main()
