@@ -50,6 +50,24 @@ class ChaosLogTests(unittest.TestCase):
         line = next(l for l in block.splitlines() if "matches" in l)
         self.assertNotIn("SYSLOG_IDENTIFIER", line)
 
+    def test_l56_units_source_ships_ssh_logins(self):
+        # SSH is the only remote shell into the three machines; its log-ins belong in Loki.
+        block = self.CONFIG[self.CONFIG.index('loki.source.journal "units"'):]
+        line = next(l for l in block.splitlines() if "matches" in l)
+        for unit in ("deadman.service", "caddy.service", "ssh.service"):
+            self.assertIn(f"_SYSTEMD_UNIT={unit}", line)
+
+    def test_l56_units_source_labels_each_line_with_its_service(self):
+        # Dashboard 07 filters on service=~"$service"; without the label caddy/deadman/ssh
+        # lines only showed in the catch-all journald panel.
+        block = self.CONFIG[self.CONFIG.index('loki.source.journal "units"'):]
+        block = block[:block.index("}\n") + 2]
+        self.assertIn("relabel_rules = loki.relabel.journal_units.rules", block)
+        relabel = self.CONFIG[self.CONFIG.index('loki.relabel "journal_units"'):]
+        relabel = relabel[:relabel.index("\n}\n") + 3]
+        self.assertIn('source_labels = ["__journal__systemd_unit"]', relabel)
+        self.assertIn('target_label  = "service"', relabel)
+
     def test_cpu_load_also_logs_to_journald(self):
         script = (ROOT / "deploy/vm2-workload/chaos/cpu-load.sh").read_text(encoding="utf-8")
         self.assertIn("systemd-cat -t moni-chaos", script)
