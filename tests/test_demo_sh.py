@@ -218,3 +218,43 @@ class L30ScenarioTimingTests(unittest.TestCase):
 
     def test_mem_hog_holds_eight_minutes(self):
         self.assertIn("mem-hog.py -d 480", DEMO.read_text(encoding="utf-8"))
+
+
+class L64RemoteTargetTests(unittest.TestCase):
+    """L64, lab 18/12 21:10: `VPN_CUT_SECONDS=60 ./demo.sh vpn-cut start` on VM1 without
+    EC2_SSH ran `sudo tailscale down` on VM1 itself (it failed for want of a password, so
+    nothing was cut and nothing was reported). On VM1 a VM2/EC2 scenario must refuse to run
+    locally; on VM2/EC2 themselves the local run stays."""
+
+    def run_demo(self, *args, on_vm1: bool):
+        bash = shutil.which("bash")
+        if bash is None:
+            raise unittest.SkipTest("needs bash")
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "docker"
+            fake.write_text("#!/bin/sh\n" + ("echo 0123456789ab\n" if on_vm1 else "") + "exit 0\n", encoding="utf-8")
+            fake.chmod(0o755)
+            env = {"PATH": f"{tmp}:/usr/bin:/bin"}
+            proc = subprocess.run([bash, DEMO.as_posix(), "--dry-run", *args], cwd=ROOT, env=env,
+                                  capture_output=True, text=True, encoding="utf-8")
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def test_ec2_scenario_on_vm1_without_ec2_ssh_refuses(self):
+        code, out = self.run_demo("vpn-cut", "start", on_vm1=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn("EC2_SSH", out)
+        self.assertNotIn("tailscale down", out)
+
+    def test_vm2_scenario_on_vm1_without_vm2_ssh_refuses(self):
+        code, out = self.run_demo("net-loss", "start", on_vm1=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn("VM2_SSH", out)
+        self.assertNotIn("netem", out)
+
+    def test_on_the_target_machine_itself_the_local_run_stays(self):
+        code, out = self.run_demo("vpn-cut", "start", on_vm1=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("[DRY-RUN][LOCAL]", out)
+        self.assertIn("tailscale down", out)
+
