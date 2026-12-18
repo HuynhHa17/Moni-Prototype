@@ -70,8 +70,14 @@ hosts:
 #   observed_via: observation parents (vpn-tunnel); never counted by the gate
 topology:
   nodes:
+    # L62: VM1's own way out to the Internet (Prometheus job uplink pings two public
+    # resolvers). The tunnel and the public HTTPS path are seen through it: when it is
+    # dead they are UNKNOWN, not broken.
+    - id: vm1-uplink
+      kind: uplink
     - id: vpn-tunnel
       kind: tunnel
+      observed_via: [vm1-uplink]
     - id: cloud-workload
       kind: cloud-vm
       observed_via: [vpn-tunnel]
@@ -101,4 +107,5 @@ topology:
     - id: cloud-ingress
       kind: service
       depends_on: [cloud-workload]
+      observed_via: [vm1-uplink]
       aliases: [caddy]

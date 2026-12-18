@@ -350,6 +350,8 @@ LOG_HOST_NODES = {"workload-vm2": "workload-vm2", "cloud-workload": "cloud-workl
 # L10: Caddy is a systemd unit (journald on cloud-workload, no container), so a card
 # rooted at cloud-ingress links to the EC2 host logs.
 LOG_HOST_NODES["cloud-ingress"] = "cloud-workload"
+# L62: VM1 losing its way out is read in VM1's own logs.
+LOG_HOST_NODES["vm1-uplink"] = "monitoring-vm1"
 LOG_SERVICE_OF = {"workload-db": "postgres", "gpu-0": "gpu-sim"}
 
 

@@ -46,6 +46,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | GpuLost | `service` | critical | `moni:gpu_expected` (inventory, `gpu_count`) không có `DCGM_FI_DEV_GPU_TEMP{job="gpu"}` tương ứng, và `up{job="gpu"} == 1` | 1m | host, gpu, service=`gpu-<n>` |
 | GpuEccDoubleBit | `service` | critical | `increase(DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{job="gpu"}[10m]) > 0` | 0m | host, gpu, service=`gpu-<n>` |
 | GpuOverheat | `service` | warning | `DCGM_FI_DEV_GPU_TEMP{job="gpu"} > 85` | 2m | host, gpu, service=`gpu-<n>` |
+| MonitoringUplinkDown | `service` | critical | `max(probe_success{job="uplink"}) == 0` và cả hai probe được scrape | 30s | node=`vm1-uplink`, host |
 | VpnTunnelDown | `service` | warning | `probe_success{job="vpn-tunnel"} == 0` (TCP qua Tailscale) hoặc 100% target `path="tailscale"` mất phản hồi | 1m | node=`vpn-tunnel` |
 | CloudCpuStealHigh | `noise` | warning | `CPU steal` trên Cloud (`path="tailscale"`) > 10% | 3m | host, environment |
 | CloudVmStatusCheckFailed | `service` | critical | `aws_ec2_status_check_failed_maximum{job="cloud-api"} > 0` (`path="public_api"`) | 1m | dimension_InstanceId, node=`cloud-workload` |
@@ -459,6 +460,19 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
   `HostDown` / `ExporterDown` đã nói điều đó.
 - **Hết cảnh báo:** khi scrape Alloy thành công trở lại.
 - **Cơ sở tham số:** `for: 2m` — **Đ** — đặt tạm: dài hơn một lần Alloy khởi động lại.
+
+## MonitoringUplinkDown
+
+- **Quan sát:** Blackbox trên VM1 không ping được cả hai resolver công khai
+  (`job="uplink"`) liên tục 30 giây: VM1 không còn đường ra Internet (L62).
+- **Kiểm tra đầu tiên:** trên VM1 `ip route`, ping tới resolver công khai, DNS; card
+  mạng NAT/bridge của máy ảo và router phía nhà.
+- **Không kết luận:** EC2, Caddy hay đường hầm hỏng. Chúng được quan sát qua đường này
+  nên Engine đánh dấu UNKNOWN trong cùng thẻ gốc `vm1-uplink`. VM2 đi mạng nội bộ nên
+  vẫn được giám sát; lỗi của VM2 lúc này vẫn là thẻ riêng. Thẻ Telegram chỉ tới được khi
+  đường ra có lại (Engine gửi lại).
+- **Hết cảnh báo:** khi một trong hai resolver trả lời lại.
+- **Cơ sở tham số:** `for: 30s`, cần **cả hai** resolver chết — **S**: lab 16/12 14:04 VM1 mất Internet khoảng 8 phút sinh 6 sự cố gốc sai; một resolver chập chờn không phải mất đường ra.
 
 ## VpnTunnelDown
 

@@ -657,7 +657,7 @@ class Engine:
                 found.append(f"{name} {ep['starts_at']}")
         return found
 
-    def _observe(self, episodes: list, *, channel_down: bool = False):
+    def _observe(self, episodes: list, *, channel_down: bool = False, every_path: bool = False):
         states = []
         for ep in episodes:
             if ep.get("forced_unknown") or ep["fingerprint"] in self._unknown:
@@ -665,7 +665,7 @@ class Engine:
                 continue
             if channel_down:
                 path = str(ep["labels"].get("path") or "").strip().lower()
-                if path not in OUT_OF_BAND_PATHS:
+                if every_path or path not in OUT_OF_BAND_PATHS:
                     states.append(UNKNOWN)
                     continue
             raw = str(ep["labels"].get(STATE_LABEL, "down")).lower()
@@ -794,9 +794,20 @@ class Engine:
         # CLN-03: while an observation channel (e.g. vpn-tunnel) is DOWN, only
         # episodes traversing that channel (or lacking a path label) become
         # UNKNOWN; independent out-of-band paths (public, public_api) keep their state.
-        for src, child in self.dag.observations:
-            if obs.get(src) == DOWN and child in by_node:
-                obs[child] = self._observe(by_node[child], channel_down=True)
+        # L62: channels chain (EC2 -> vpn-tunnel -> vm1-uplink). Walk them parents first; a
+        # channel blinded by a dead channel above blinds what it watches too, and a dead
+        # uplink blinds out-of-band (public) paths as well.
+        rank = {n: i for i, n in enumerate(self.dag.order)}
+        blind_from: dict[str, str] = {}   # blinded node -> the dead channel at the top
+        for src, child in sorted(self.dag.observations, key=lambda p: (rank.get(p[0], 0), p[1])):
+            top = src if obs.get(src) == DOWN else blind_from.get(src)
+            if top is None:
+                continue
+            blind_from.setdefault(child, top)
+            if child in by_node:
+                obs[child] = self._observe(by_node[child], channel_down=True,
+                                           every_path=evidence.is_uplink(self.dag, top))
+        self._blind_from = blind_from
         self._obs = obs
         open_incs = {inc["id"]: inc for inc in store.open_incidents(conn)}
         attribution = attribute(self.dag, obs)
@@ -804,6 +815,8 @@ class Engine:
         raw_root_set = set(raw_roots)
         observer_folded_into: dict[str, str] = {}
         for r in raw_roots:
+            if r in blind_from and blind_from[r] in raw_root_set:
+                continue  # L62: blinded from above; it belongs to that channel's incident
             if r in self._observers and obs.get(r) == UNKNOWN:
                 watched_roots = sorted(child for src, child in self.dag.observations
                                        if src == r and child in raw_root_set)
@@ -815,6 +828,9 @@ class Engine:
             if (src in raw_root_set and obs.get(src) == DOWN
                     and child in raw_root_set and obs.get(child) == UNKNOWN):
                 blinded_into.setdefault(child, src)
+        for child, top in blind_from.items():  # L62: blinded through a chain of channels
+            if child in raw_root_set and obs.get(child) == UNKNOWN and top in raw_root_set:
+                blinded_into.setdefault(child, top)
         roots = [r for r in raw_roots if r not in observer_folded_into and r not in blinded_into]
         root_set = set(roots)
         # L44: a node blinded only because its observation channel is dead explains nothing.
@@ -1083,10 +1099,13 @@ class Engine:
             if obs.get(root) == UNKNOWN:
                 radius["unknown"] = sorted(set(radius.get("unknown", [])) | {root})
             blinded = {child for child, src in blinded_into.items() if src == root}
+            # L62: everything blinded through a chain of channels from this root.
+            blinded |= {n for n, top in blind_from.items() if top == root and obs.get(n) == UNKNOWN}
             if blinded:
                 radius["unknown"] = sorted(set(radius.get("unknown", [])) | blinded)
             affected = {n for n, _ in attribution.impact.get(root, set())}
             watched = {child for src, child in self.dag.observations if src == root}
+            watched |= {n for n, top in blind_from.items() if top == root}  # L62
             watched_symptoms = watched - root_set
             folded_observers = {obs_node for obs_node, target in observer_folded_into.items() if target == root}
             eps_root = by_node.get(root, [])
