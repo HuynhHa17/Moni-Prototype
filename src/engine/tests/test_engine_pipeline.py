@@ -499,7 +499,7 @@ def load_seed_rows(rig):
     and its open demo incident (dag_version seed-dsh12)."""
     conn = store.connect(rig.db)
     try:
-        conn.execute("INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES (?, ?, ?)",
+        conn.execute(store._sql(conn, "INSERT INTO dag_snapshots (dag_version, dag_json, created_at) VALUES (?, ?j, ?)"),
                      (store.SEED_DAG_VERSION, '{"seed": "DSH-12"}', at(0)))
         store.record_alerts(conn, "seed", [alert("RailOutletDown", "seed-rail-a", at(0), severity="critical",
                                                  node="rail-a", moni_state="down")])
@@ -1658,7 +1658,7 @@ class EpisodeOwnershipTests(unittest.TestCase):
     def episode_id(self, rig, fingerprint, starts):
         conn = store.connect(rig.db)
         try:
-            row = conn.execute("SELECT id FROM episodes WHERE fingerprint = ? AND starts_at = ?",
+            row = conn.execute(store._sql(conn, "SELECT id FROM episodes WHERE fingerprint = ? AND starts_at = ?"),
                                (fingerprint, starts)).fetchone()
         finally:
             conn.close()
