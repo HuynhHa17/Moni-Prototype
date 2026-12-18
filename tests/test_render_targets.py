@@ -102,6 +102,19 @@ class TargetRenderingTests(unittest.TestCase):
         self.assertEqual(expected[0]["expr"], "vector(1)")
         self.assertNotIn("192.0.2", json.dumps(expected))
 
+    def test_l58_alloy_profile_renders_a_scrape_target_per_host(self):
+        result = render.build_targets_from_inventory({"hosts": [
+            {"host": "workload-vm2", "address": "192.0.2.21", "profiles": ["node", "alloy"]},
+            {"host": "cloud-workload", "address": "192.0.2.22", "profiles": ["node", "alloy"], "alloy_port": 12399},
+        ]})
+        self.assertEqual([g["targets"] for g in result["alloy.json"]],
+                         [["192.0.2.21:12345"], ["192.0.2.22:12399"]])
+        self.assertEqual([g["labels"]["target_id"] for g in result["alloy.json"]],
+                         ["alloy-workload-vm2", "alloy-cloud-workload"])
+        expected = [r["labels"] for r in result["expected.rules.yml"]["groups"][0]["rules"]
+                    if r["record"] == "moni:target_expected" and r["labels"]["job"] == "alloy"]
+        self.assertEqual(len(expected), 2)
+
     def test_gpu_profile_renders_one_expected_gpu_per_gpu_count(self):
         """L3: GpuLost compares against the inventory, not a 10-minute memory."""
         def gpus(entry):
@@ -344,7 +357,7 @@ class TopologyRenderingTests(unittest.TestCase):
 
     def test_example_inventory_compiles_the_reference_topology(self):
         dag, targets = self.compile("inventory.example.yml")
-        self.assertEqual(targets, ["cadvisor.json", "expected.rules.yml", "gpu.json", "http.json",
+        self.assertEqual(targets, ["alloy.json", "cadvisor.json", "expected.rules.yml", "gpu.json", "http.json",
                                    "icmp.json", "node.json", "postgres.json", "vpn-tunnel.json"])
         nodes = nodes_by_id(dag)
         self.assertEqual(set(nodes), {"vpn-tunnel", "cloud-workload", "cloud-ingress", "workload-vm2",
