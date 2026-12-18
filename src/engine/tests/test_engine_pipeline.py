@@ -2736,3 +2736,65 @@ class LockedLostObservationTests(unittest.TestCase):
         self.assertEqual(len(rig.tg.of("send")), 1)
         self.assertEqual(len([r for r in rig.tg.of("reply") if "thành sự cố" in r[2]]), 1)
         self.assertFalse([c for c in rig.tg.calls if "[RESOLVED]" in str(c[2])])
+
+
+class AnomalyFlapTests(unittest.TestCase):
+    """L60, baseline 17/12 14:31-15:23: HostNetworkDegraded on cloud-workload came and went
+    for 50 minutes and opened 4 anomaly cards (#359-362), 4 rings for one flapping path.
+    The same signal coming back on the same node within 30 minutes reopens the old card:
+    an edit, no new card, no ring. A new signal, or a return after 30 minutes, is new."""
+
+    run_for = RecoveryPhaseTests.run_for
+
+    def degraded(self, fingerprint, starts, name="HostNetworkDegraded", severity="warning"):
+        return alert(name, fingerprint, starts, severity=severity, host="srv-01", moni_state="anomaly")
+
+    def flap_once(self, rig, start, stop, fingerprint="fp-net"):
+        rig.clock.advance(start - (rig.clock.now() - parse_time(at(0))))
+        item = self.degraded(fingerprint, at(start))
+        rig.send(item)
+        self.run_for(rig, 30)
+        rig.clock.advance(stop - (rig.clock.now() - parse_time(at(0))))
+        rig.send(resolved(item, at(stop)))
+        self.run_for(rig, 60)
+        return item
+
+    def test_same_signal_back_within_30_minutes_edits_the_old_card_without_ringing(self):
+        rig = Rig(self, clock=SimulatedClock(at(0)))
+        self.flap_once(rig, 0, 120)
+        first = rig.incidents()
+        self.assertEqual([(i["root_cause"], i["status"]) for i in first], [("anomaly:srv-01", "resolved")])
+        sends, replies = len(rig.tg.of("send")), len(rig.tg.of("reply"))
+        for start in (300, 900, 1500):
+            self.flap_once(rig, start, start + 120)
+        self.assertEqual([i["id"] for i in rig.incidents()], [first[0]["id"]], "không mở thẻ mới")
+        self.assertEqual(len(rig.tg.of("send")) - sends, 0, "không sendMessage mới")
+        self.assertEqual(len(rig.tg.of("reply")) - replies, 0, "không reo chuông")
+        edits = [c[2] for c in rig.tg.of("edit")]
+        self.assertTrue(any("Chập chờn: mở lại 3 lần" in t for t in edits), edits[-3:])
+
+    def test_return_after_30_minutes_is_a_new_card(self):
+        rig = Rig(self, clock=SimulatedClock(at(0)))
+        self.flap_once(rig, 0, 120)
+        self.flap_once(rig, 120 + 1900, 120 + 2000)
+        self.assertEqual([i["root_cause"] for i in rig.incidents()], ["anomaly:srv-01", "anomaly:srv-01"])
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_a_different_signal_on_the_same_node_is_a_new_card(self):
+        rig = Rig(self, clock=SimulatedClock(at(0)))
+        self.flap_once(rig, 0, 120)
+        rig.clock.advance(180)
+        rig.send(self.degraded("fp-cpu", at(300), name="HostHighCpu"))
+        self.run_for(rig, 30)
+        self.assertEqual(len(rig.incidents()), 2)
+        self.assertEqual(len(rig.tg.of("send")), 2)
+
+    def test_reopened_card_that_turns_critical_still_rings(self):
+        rig = Rig(self, clock=SimulatedClock(at(0)))
+        self.flap_once(rig, 0, 120)
+        replies = len(rig.tg.of("reply"))
+        rig.clock.advance(180)
+        rig.send(self.degraded("fp-net", at(300), severity="critical"))
+        self.run_for(rig, 30)
+        self.assertEqual(len(rig.incidents()), 1)
+        self.assertEqual(len(rig.tg.of("reply")) - replies, 1, "lên CRITICAL vẫn reo")

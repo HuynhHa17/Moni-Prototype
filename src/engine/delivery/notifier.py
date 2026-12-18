@@ -503,6 +503,9 @@ def _render_anomaly(card: dict, severity: str) -> str:
         shown = alerts[:6]
         more = f" (+{len(alerts) - len(shown)})" if len(alerts) > len(shown) else ""
         lines.append(f"• Tín hiệu: {', '.join(shown)}{more}")
+    if card.get("flaps"):
+        # L60: the same signal came back on this node; the card was reopened, not re-sent.
+        lines.append(f"• Chập chờn: mở lại {card['flaps']} lần trong 30 phút sau khi đóng (sửa thẻ, không reo)")
     if card.get("status") == "resolved" and card.get("close_note"):
         lines.append(f"• Ghi chú: {card['close_note']}")
     lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
