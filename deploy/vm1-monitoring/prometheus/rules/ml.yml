@@ -8,9 +8,9 @@ groups:
       - alert: ServiceMultimodalAnomaly
         expr: |
           (
-            moni_ml_iforest_score >= 0.58
-            and
             moni_ml_iforest_zscore > 4.0
+            and
+            moni_ml_iforest_score >= 0.58
           )
           and on(host, log_service) (moni_ml_model_ready{model="multimodal_iforest"} == 1)
           and on(host) (max by(host) (up{job="node"} == 1))
