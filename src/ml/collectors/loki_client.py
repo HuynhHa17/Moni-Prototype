@@ -29,6 +29,7 @@ from storage.ring_store import DEFAULT_RETENTION_S, RingStore
 log = logging.getLogger("moni_ml.loki")
 
 EXCLUDED_LOG_SERVICES = frozenset({"", "moni-chaos", "gpu-sim"})
+DEFAULT_LOKI_BACKFILL_S = 6.0 * 3600.0  # 6h cold-boot LogQL backfill (<1s on 2h chunks; RingStore retains 48h)
 
 
 @dataclass(frozen=True)
@@ -69,9 +70,9 @@ class LokiClient:
         self,
         base_url: str,
         step_s: int = 60,
-        max_backfill_s: float = DEFAULT_RETENTION_S,
-        chunk_s: float = 6.0 * 3600.0,
-        timeout_s: float = 10.0,
+        max_backfill_s: float = DEFAULT_LOKI_BACKFILL_S,
+        chunk_s: float = 2.0 * 3600.0,
+        timeout_s: float = 25.0,
     ):
         self.base_url = base_url.rstrip("/")
         self.step_s = int(step_s)
@@ -174,7 +175,10 @@ class LokiClient:
                 sparse = self.query_range(q.expr, float(grid_ts[0]), float(grid_ts[-1]))
             except Exception as exc:
                 log.warning("loki query_range lỗi cho %s [%.0f..%.0f]: %s", q.kind, cursor, chunk_end, type(exc).__name__)
-                break
+                if chunk_end >= end_s:
+                    break
+                cursor = chunk_end + self.step_s
+                continue
 
             all_pairs = set(active_pairs) | set(sparse.keys())
             grid_list = grid_ts.tolist()

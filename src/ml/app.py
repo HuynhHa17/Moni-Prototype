@@ -757,7 +757,8 @@ def main() -> int:
 
     store = RingStore(store_path, retention_s=retention_h * 3600.0 if retention_h > 0 else DEFAULT_RETENTION_S)
     prom = PromClient(prom_url, max_backfill_s=store.retention_s) if prom_url else None
-    loki = LokiClient(loki_url, max_backfill_s=store.retention_s) if loki_url else None
+    loki_backfill_h = float(os.environ.get("MONI_ML_LOKI_BACKFILL_HOURS", "6"))
+    loki = LokiClient(loki_url, max_backfill_s=min(store.retention_s, loki_backfill_h * 3600.0)) if loki_url else None
     pg_mask = PgMaskReader.from_env()
     svc = MlService(store=store, prom=prom, loki=loki, pg_mask=pg_mask)
     svc.start_background(score_interval_s=score_every, fit_interval_s=fit_every)

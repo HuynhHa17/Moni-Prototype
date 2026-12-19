@@ -38,8 +38,8 @@ from eval.lead_time import (  # noqa: E402
 )
 from eval.moni_nab import LabSeries, TestWindow, evaluate_moni_nab  # noqa: E402
 from eval.run_nab import evaluate_nab_directory, run_reference_suite  # noqa: E402
-from models.baseline import ZScore6hDetector  # noqa: E402
-from models.forecaster import FourierConfig, FourierSeasonalModel  # noqa: E402
+from models.baseline import ZScore6hDetector, apply_for_duration  # noqa: E402
+from models.forecaster import FourierConfig, FourierSeasonalModel, TheilSenConfig, TheilSenForecaster  # noqa: E402
 from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest  # noqa: E402
 from storage.ring_store import RingStore  # noqa: E402
 
@@ -161,7 +161,11 @@ def run_live_evaluation(
     # 2. Quiet-period false positives per 24h
     quiet_report = evaluate_quiet_episodes(start_s, now, episodes_by_rule, excluded_ranges)
 
-    # 3. Moni-NAB across all 3 hosts (VM1, VM2, EC2): Mốc 0 vs Bước 1 (Metric) vs Bước 2 (Metric + Loki)
+    # 3. Signal-matched Moni-NAB across all 3 hosts (VM1, VM2, EC2):
+    #    - host_cpu:<host>                         (CPU anomalies)
+    #    - host_mem:workload-vm2                   (RAM leak / mem-high)
+    #    - disk_usage:workload-vm2:/mnt/moni-disktest (disk-full / disk-full-slow)
+    #    - service:workload-vm2:postgres           (db-degrade / container-oom: Metrics + Loki logs)
     non_sim_windows = [
         tw for tw in test_windows
         if include_simulated or tw.scenario not in SIMULATED_SCENARIOS
@@ -180,26 +184,54 @@ def run_live_evaluation(
         host = metric.get("host", "")
         if host:
             mem_by_host[host] = (ts, ys)
+            if host == "workload-vm2":
+                corpus.append(LabSeries(key="host_mem:workload-vm2", timestamps=ts, values=ys))
 
-    # Pull Loki log error/total counts per host if Loki URL is available
-    host_log_err: dict[str, dict[float, float]] = {}
-    host_log_tot: dict[str, dict[float, float]] = {}
+    for metric, ts, ys in _fetch_prom_range(
+        prom_url,
+        'node:filesystem_usage_ratio{host="workload-vm2",mountpoint="/mnt/moni-disktest"}',
+        start_s,
+        now,
+        step_s=60,
+    ):
+        if len(ts) >= 15:
+            corpus.append(LabSeries(key="disk_usage:workload-vm2:/mnt/moni-disktest", timestamps=ts, values=ys))
+
+    pg_ctn_expr = (
+        'max by (host) ('
+        'container_memory_working_set_bytes{job="cadvisor",host="workload-vm2",container_label_com_docker_compose_service="postgres"} '
+        '/ (container_spec_memory_limit_bytes{job="cadvisor",host="workload-vm2",container_label_com_docker_compose_service="postgres"} > 0)'
+        ')'
+    )
+    for _, ts, ys in _fetch_prom_range(prom_url, pg_ctn_expr, start_s, now, step_s=60):
+        if len(ts) >= 30:
+            corpus.append(LabSeries(key="service:workload-vm2:postgres", timestamps=ts, values=ys))
+
+    # Pull fast 6h Loki log error/total counts per (host, log_service)
+    svc_log_err: dict[tuple[str, str], dict[float, float]] = {}
+    svc_log_tot: dict[tuple[str, str], dict[float, float]] = {}
+    loki_hosts: set[str] = set()
     eff_loki = loki_url or os.environ.get("LOKI_URL", "http://loki:3100")
     if eff_loki:
         try:
-            lc = LokiClient(eff_loki, max_backfill_s=hours * 3600.0)
-            tmp_store = RingStore(":memory:", retention_s=hours * 3600.0)
+            loki_span_s = min(hours, 6.0) * 3600.0
+            lc = LokiClient(eff_loki, max_backfill_s=loki_span_s)
+            tmp_store = RingStore(":memory:", retention_s=loki_span_s)
             lc.sync_incremental(tmp_store, now=now, queries=STEP2_LOKI_QUERIES)
             for s in tmp_store.load_by_kind("log_error"):
-                h = s.labels.get("host", "")
-                b = host_log_err.setdefault(h, {})
-                for t, v in zip(s.timestamps, s.values):
-                    b[float(t)] = b.get(float(t), 0.0) + float(v)
+                h, sv = s.labels.get("host", ""), s.labels.get("log_service", "")
+                if h and sv:
+                    loki_hosts.add(h)
+                    b = svc_log_err.setdefault((h, sv), {})
+                    for t, v in zip(s.timestamps, s.values):
+                        b[float(t)] = float(v)
             for s in tmp_store.load_by_kind("log_total"):
-                h = s.labels.get("host", "")
-                b = host_log_tot.setdefault(h, {})
-                for t, v in zip(s.timestamps, s.values):
-                    b[float(t)] = b.get(float(t), 0.0) + float(v)
+                h, sv = s.labels.get("host", ""), s.labels.get("log_service", "")
+                if h and sv:
+                    loki_hosts.add(h)
+                    b = svc_log_tot.setdefault((h, sv), {})
+                    for t, v in zip(s.timestamps, s.values):
+                        b[float(t)] = float(v)
             tmp_store.close()
         except Exception:
             pass
@@ -207,6 +239,9 @@ def run_live_evaluation(
     nab_out = {}
     if corpus:
         z6 = ZScore6hDetector()
+        mem_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.50))
+        disk_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.30))
+        ctn_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.45))
 
         def _clean_mask_for(ts_arr: np.ndarray) -> np.ndarray:
             mask = np.ones(len(ts_arr), dtype=bool)
@@ -214,35 +249,71 @@ def run_live_evaluation(
                 mask &= ~((ts_arr >= lo) & (ts_arr <= hi))
             return mask
 
+        def _score_theil_sen_trace(ts_arr: np.ndarray, ys_arr: np.ndarray, fc: TheilSenForecaster, target: float, horizon_s: float, for_s: float) -> np.ndarray:
+            cond = np.zeros(len(ts_arr), dtype=bool)
+            for i in range(len(ts_arr)):
+                lo_i = max(0, i - 180)
+                if ys_arr[i] >= fc.cfg.floor_value:
+                    cond[i] = fc.predict_at(ts_arr[lo_i : i + 1], ys_arr[lo_i : i + 1], target=target).eta_seconds < horizon_s
+            return apply_for_duration(ts_arr, cond, for_s=for_s)
+
+        def _det_moc0(s: LabSeries) -> np.ndarray:
+            if s.key.startswith("host_cpu:"):
+                return z6.score_series(s.timestamps, s.values)[1]
+            if s.key.startswith("host_mem:"):
+                return apply_for_duration(s.timestamps, s.values > 0.90, for_s=180.0)
+            if s.key.startswith("disk_usage:"):
+                return apply_for_duration(s.timestamps, s.values > 0.90, for_s=120.0)
+            return apply_for_duration(s.timestamps, s.values > 0.70, for_s=120.0)
+
         def _det_step1(s: LabSeries) -> np.ndarray:
-            mask = _clean_mask_for(s.timestamps)
-            fm = FourierSeasonalModel(FourierConfig(min_ready_span_s=3600.0, min_train_samples=60))
-            fm.fit(s.timestamps, s.values, clean_mask=mask)
-            return fm.score_series(s.timestamps, s.values)[3]
+            if s.key.startswith("host_cpu:"):
+                mask = _clean_mask_for(s.timestamps)
+                fm = FourierSeasonalModel(FourierConfig())
+                if not fm.fit(s.timestamps, s.values, clean_mask=mask):
+                    return np.zeros(len(s.timestamps), dtype=bool)
+                return fm.score_series(s.timestamps, s.values)[3]
+            if s.key.startswith("host_mem:"):
+                return _score_theil_sen_trace(s.timestamps, s.values, mem_fc, target=0.95, horizon_s=7200.0, for_s=120.0)
+            if s.key.startswith("disk_usage:"):
+                return _score_theil_sen_trace(s.timestamps, s.values, disk_fc, target=1.0, horizon_s=14400.0, for_s=120.0)
+            return _score_theil_sen_trace(s.timestamps, s.values, ctn_fc, target=1.0, horizon_s=3600.0, for_s=60.0)
 
         def _det_step2(s: LabSeries) -> np.ndarray:
-            host = s.key.split(":", 1)[-1]
             f1 = _det_step1(s)
-            ts_grid = np.floor(s.timestamps / 60.0) * 60.0
-            err_map = host_log_err.get(host, {})
-            tot_map = host_log_tot.get(host, {})
+            if not s.key.startswith("service:"):
+                return f1
+            _, host, svc = s.key.split(":", 2)
+            err_map = svc_log_err.get((host, svc), {})
+            tot_map = svc_log_tot.get((host, svc), {})
             if not err_map and not tot_map:
                 return f1
+            # Evaluate MultimodalIsolationForest strictly within the covered Loki window
+            loki_min_ts = min(list(tot_map.keys()) or list(err_map.keys()))
+            sub = s.timestamps >= loki_min_ts
+            if int(np.sum(sub)) < 45:
+                return f1
+            ts_sub = s.timestamps[sub]
+            ys_sub = s.values[sub]
+            ts_grid = np.floor(ts_sub / 60.0) * 60.0
             err_arr = np.asarray([err_map.get(float(t), 0.0) for t in ts_grid], dtype=np.float64)
             tot_arr = np.asarray([tot_map.get(float(t), 0.0) for t in ts_grid], dtype=np.float64)
-            mem_pair = mem_by_host.get(host)
-            mem_arr = np.interp(s.timestamps, mem_pair[0], mem_pair[1]) if mem_pair else np.zeros_like(s.values)
-            mask = _clean_mask_for(s.timestamps)
+            cpu_pair = cpu_by_host.get(host)
+            cpu_arr = np.interp(ts_sub, cpu_pair[0], cpu_pair[1]) if cpu_pair else np.zeros_like(ys_sub)
+            mask = _clean_mask_for(ts_sub)
             mm = MultimodalIsolationForest(MultimodalConfig())
-            mm.fit(s.timestamps, err_arr, tot_arr, s.values, mem_arr, clean_mask=mask)
-            _, _, _, _, f_mm = mm.score_series(s.timestamps, err_arr, tot_arr, s.values, mem_arr)
-            return f1 | f_mm
+            if not mm.fit(ts_sub, err_arr, tot_arr, cpu_arr, ys_sub, clean_mask=mask):
+                return f1
+            _, _, _, _, f_mm_sub = mm.score_series(ts_sub, err_arr, tot_arr, cpu_arr, ys_sub)
+            f_mm_full = np.zeros(len(s.timestamps), dtype=bool)
+            f_mm_full[sub] = f_mm_sub
+            return f1 | f_mm_full
 
         scores = evaluate_moni_nab(
             corpus,
             non_sim_windows,
             {
-                "zscore_6h": lambda s: z6.score_series(s.timestamps, s.values)[1],
+                "zscore_6h": _det_moc0,
                 "step1_metric_only": _det_step1,
                 "step2_metric_plus_loki": _det_step2,
             },
@@ -255,7 +326,7 @@ def run_live_evaluation(
     return {
         "hours_evaluated": hours,
         "hosts_evaluated": sorted(cpu_by_host.keys()),
-        "loki_hosts_connected": sorted(host_log_tot.keys()),
+        "loki_hosts_connected": sorted(loki_hosts),
         "test_windows_found": len(test_windows),
         "simulated_trials_excluded": simulated_trials_excluded,
         "pre_ml_trials_excluded": pre_ml_trials_excluded,

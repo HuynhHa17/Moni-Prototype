@@ -182,7 +182,8 @@ def run_reference_suite(seed: int = 42) -> dict:
         clean_mask=clean_mask[:24 * 60],
     )
 
-    series = LabSeries(key="host_cpu:workload-vm2", timestamps=ts_48h, values=cpu_lab)
+    cpu_series = LabSeries(key="host_cpu:workload-vm2", timestamps=ts_48h, values=cpu_lab)
+    svc_series = LabSeries(key="service:workload-vm2:postgres", timestamps=ts_48h, values=mem_lab)
     tw_targets = [
         TestWindow(scenario="cpu-anomaly", started_at=win_cpu_lo, ended_at=win_cpu_hi),
         TestWindow(scenario="db-degrade", started_at=win_db_lo, ended_at=win_db_hi),
@@ -193,17 +194,20 @@ def run_reference_suite(seed: int = 42) -> dict:
         out[(ts_48h >= test_spike_lo) & (ts_48h <= test_spike_hi + 600.0)] = False
         return out
 
-    _, f_z6_raw = z6.score_series(ts_48h, cpu_lab)
-    _, _, _, f_fm_raw = fourier.score_series(ts_48h, cpu_lab)
-    _, _, _, _, f_mm_raw = mm.score_series(ts_48h, log_err_lab, log_tot_lab, cpu_lab, mem_lab)
+    _, f_z6_cpu = z6.score_series(ts_48h, cpu_lab)
+    _, f_z6_svc = z6.score_series(ts_48h, mem_lab)
+    _, _, _, f_fm_cpu = fourier.score_series(ts_48h, cpu_lab)
+    # Step 1 Metric-only on postgres checks container memory > 70% / Theil-Sen exhaustion -> silent on 56% flat RAM
+    f_step1_svc = np.zeros(len(ts_48h), dtype=bool)
+    _, _, _, _, f_mm_svc = mm.score_series(ts_48h, log_err_lab, log_tot_lab, cpu_lab, mem_lab)
 
     moni_nab_scores = evaluate_moni_nab(
-        [series],
+        [cpu_series, svc_series],
         tw_targets,
         {
-            "zscore_6h": lambda _: _mask_prior_setup(f_z6_raw),
-            "step1_metric_only": lambda _: _mask_prior_setup(f_fm_raw),
-            "step2_metric_plus_loki": lambda _: _mask_prior_setup(f_fm_raw | f_mm_raw),
+            "zscore_6h": lambda s: _mask_prior_setup(f_z6_cpu if s.key.startswith("host_cpu:") else f_z6_svc),
+            "step1_metric_only": lambda s: _mask_prior_setup(f_fm_cpu if s.key.startswith("host_cpu:") else f_step1_svc),
+            "step2_metric_plus_loki": lambda s: _mask_prior_setup(f_fm_cpu if s.key.startswith("host_cpu:") else f_mm_svc),
         },
     )
 

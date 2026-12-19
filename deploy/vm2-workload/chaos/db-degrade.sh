@@ -49,9 +49,10 @@ round=0
 while (( $(date +%s) < end_ts )); do
   round=$(( round + 1 ))
   # Emit 5 real failing queries every 15s (~20 ERROR lines/min in postgres server logs -> Alloy -> Loki)
+  # Pass PGPASSWORD from container env (--auth-local=scram-sha-256 requires password even on Unix socket)
   sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml exec -T postgres sh -c '
     for i in 1 2 3 4 5; do
-      psql -U "${POSTGRES_USER:-workload_admin}" -d "${POSTGRES_DB:-workload}" -c "SELECT 1/0;" >/dev/null 2>&1 || true
+      PGPASSWORD="$POSTGRES_PASSWORD" psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1/0;" >/dev/null 2>&1 || true
     done
   ' || true
   echo "db-degrade: round=${round} emitted 5 postgres SQL error events"
