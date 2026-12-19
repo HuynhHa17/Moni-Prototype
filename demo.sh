@@ -38,7 +38,7 @@ Lab scenarios (aliases in parentheses):
   cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2 for 6 minutes (~4.5-5m to fire)
   cpu-anomaly         (cpu_usage_anomaly)        Moderate CPU ~55-60% (< 85% static) for 20 minutes (~14-15m to fire)
   disk-full           (disk_almost_full)         Fill isolated 256 MiB loopback /mnt/moni-disktest to 95%
-  disk-full-slow      (disk_slow_fill)           Gradually fill /mnt/moni-disktest to 95% over 15 minutes (ETA forecast benchmark)
+  disk-full-slow      (disk_slow_fill)           Gradually fill /mnt/moni-disktest to 95% over 15 minutes (gradual disk exhaustion)
   exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
   caddy-down          (caddy_down)               Stop public Caddy on EC2 (1 card: root=cloud-ingress)
   engine-down                                    Stop Engine webhook on VM1 (triggers EngineFailOpenRelay)
@@ -47,8 +47,8 @@ Lab scenarios (aliases in parentheses):
   gpu-ecc             (gpu_ecc)                  gpu-sim double-bit ECC error on GPU 0, XID 48 (1 anomaly card at gpu-0)
   gpu-lost            (gpu_lost)                 gpu-sim GPU 0 falls off the bus: XID 79, then its series vanish (1 card: root=gpu-0)
   mem-high            (host_high_memory)         Hold VM2 RAM until ~94% used for 5 minutes (1 anomaly card HostHighMemory)
-  mem-leak            (host_memory_leak)         Gradually ramp VM2 RAM to ~94% over 8 minutes (Theil-Sen MemoryExhaustionForecast vs HostHighMemory)
-  db-degrade          (db_multimodal_degrade)    PostgreSQL SQL error logs + moderate RAM on VM2 before brief outage (Step 2 Isolation Forest + Loki)
+  mem-leak            (host_memory_leak)         Gradually ramp VM2 RAM to ~94% over 8 minutes (gradual RAM leak -> HostHighMemory)
+  db-degrade          (db_multimodal_degrade)    PostgreSQL SQL error logs + moderate RAM on VM2 before brief outage (Isolation Forest + Loki -> E3 precursor)
   container-oom       (container_oom)            Hold ~82% of postgres mem_limit, then overflow it (ContainerHighMemory, then HostOomKill)
   net-loss            (network_loss)             25% packet loss on VM2 for 5 minutes, undoes itself (1 anomaly card HostNetworkDegraded)
   icmp-drop           (icmp_drop)                VM2 drops only ping from VM1 (exporters still scraped): 1 'mất quan sát' card, not an outage
@@ -454,7 +454,7 @@ case "$CMD" in
     if [[ "$ACTION" == "start" ]]; then
       dur_s="${DISK_SLOW_SECONDS:-900}"
       run_vm2 "if [ -e /var/lib/moni-disktest/disk.img ] && ! mountpoint -q /mnt/moni-disktest; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh teardown; fi; sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh setup && sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean && { nohup sh -c 'sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh fill-slow 95 ${dur_s} 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
-      print_eta "DiskExhaustionForecast dự kiến báo sớm ETA chạm trần sau khoảng 6–8 phút; FilesystemAlmostFull (>90%, for: 2m) bật ở cuối chu kỳ ${dur_s}s."
+      print_eta "Đĩa loopback /mnt/moni-disktest tăng tuyến tính lên 95% trong ${dur_s}s; FilesystemFastFill (predict_linear) và FilesystemAlmostFull (>90%, for: 2m) dự kiến bật khi chạm ngưỡng."
     else
       run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean"
     fi
@@ -537,7 +537,7 @@ case "$CMD" in
       ramp_s="${MEM_RAMP_SECONDS:-480}"
       hold_total_s=$(( ramp_s + 240 ))
       run_vm2 "cd ~/Moni-Prototype && { nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -r ${ramp_s} -d ${hold_total_s} 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
-      print_eta "MemoryExhaustionForecast (Theil-Sen) dự kiến báo sớm sau khoảng 4.5–5.5 phút; HostHighMemory (>90%, for: 3m) bật quanh phút thứ 10–11; tự giải phóng RAM sau ${hold_total_s}s."
+      print_eta "RAM trên workload-vm2 rò rỉ tăng dần tới ~94% trong ${ramp_s}s; HostHighMemory (>90%, for: 3m) bật quanh phút thứ 10–11; tự giải phóng RAM sau ${hold_total_s}s."
     else
       run_vm2 "pkill -f '[m]em-hog.py' 2>/dev/null || true"
     fi
