@@ -20,6 +20,7 @@ GAP_S="${GAP_S:-600}"
 READY_TIMEOUT_S="${READY_TIMEOUT_S:-1800}"
 PROM_URL="${PROM_URL:-http://127.0.0.1:9090}"
 OUT_DIR="${OUT_DIR:-/home/moni/bench}"
+ONLY_SCENARIO="${ONLY_SCENARIO:-}"
 export VM2_SSH="${VM2_SSH:-vm2}"
 export EC2_SSH="${EC2_SSH:-ec2}"
 
@@ -30,12 +31,18 @@ plan() {
   local r deg
   for ((r = 0; r < ROUNDS; r++)); do
     deg="${DB_LENGTHS[$((r % 3))]}"
-    # db-degrade: degrade + 75 s outage + 60 s for postgres to come back
-    echo "db-degrade DB_DEGRADE_SECONDS=${deg} $((deg + 75 + 60))"
-    # mem-leak: 480 s ramp + 240 s hold + 30 s release
-    echo "mem-leak MEM_RAMP_SECONDS=480 $((480 + 240 + 30))"
-    # disk-full-slow: 900 s fill + 180 s for FilesystemAlmostFull (for: 2m) to fire
-    echo "disk-full-slow DISK_SLOW_SECONDS=900 $((900 + 180))"
+    if [[ -z "$ONLY_SCENARIO" || "$ONLY_SCENARIO" == "db-degrade" ]]; then
+      # db-degrade: degrade + 75 s outage + 60 s for postgres to come back
+      echo "db-degrade DB_DEGRADE_SECONDS=${deg} $((deg + 75 + 60))"
+    fi
+    if [[ -z "$ONLY_SCENARIO" || "$ONLY_SCENARIO" == "mem-leak" ]]; then
+      # mem-leak: 480 s ramp + 240 s hold + 30 s release
+      echo "mem-leak MEM_RAMP_SECONDS=480 $((480 + 240 + 30))"
+    fi
+    if [[ -z "$ONLY_SCENARIO" || "$ONLY_SCENARIO" == "disk-full-slow" ]]; then
+      # disk-full-slow: 900 s fill + 180 s for FilesystemAlmostFull (for: 2m) to fire
+      echo "disk-full-slow DISK_SLOW_SECONDS=900 $((900 + 180))"
+    fi
   done
 }
 
