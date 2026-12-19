@@ -81,20 +81,20 @@ class MoniNabAndMetricsTests(unittest.TestCase):
 
     def test_lead_time_measures_seconds_before_static_rule(self):
         episodes = [
-            EpisodeRecord("GpuThermalAnomaly", starts_at=1045.0, host="workload-vm2", service="gpu-sim"),
-            EpisodeRecord("GpuOverheat", starts_at=1315.0, host="workload-vm2", service="gpu-0"),
+            EpisodeRecord("ServiceMultimodalAnomaly", starts_at=1090.0, host="workload-vm2", service="postgres"),
+            EpisodeRecord("WorkloadDatabaseDown", starts_at=1275.0, host="workload-vm2", service="postgres"),
         ]
-        tr = measure_trial_from_episodes("gpu-overheat", 1000.0, 1600.0, episodes)
-        self.assertEqual(tr.lead_seconds, 270.0)
+        tr = measure_trial_from_episodes("db-degrade", 1000.0, 1400.0, episodes)
+        self.assertEqual(tr.lead_seconds, 185.0)
         summary = summarize_lead_times([tr])
-        self.assertEqual(summary["gpu-overheat"]["median_lead_s"], 270.0)
+        self.assertEqual(summary["db-degrade"]["median_lead_s"], 185.0)
 
         # Post-trial cooldown/restart alert firing 250s after demo.sh stop must NOT attach to old trial
         late_restart_ep = [
-            EpisodeRecord("GpuOverheat", starts_at=1227.0, host="workload-vm2", service="gpu-0"),
-            EpisodeRecord("GpuThermalAnomaly", starts_at=1850.0, host="workload-vm2", service="gpu-sim"),
+            EpisodeRecord("FilesystemAlmostFull", starts_at=1227.0, host="workload-vm2"),
+            EpisodeRecord("DiskExhaustionForecast", starts_at=1850.0, host="workload-vm2"),
         ]
-        tr_old = measure_trial_from_episodes("gpu-overheat", 1000.0, 1600.0, late_restart_ep)
+        tr_old = measure_trial_from_episodes("disk-full-slow", 1000.0, 1600.0, late_restart_ep)
         self.assertIsNone(tr_old.ml_fired_at)
         self.assertIsNone(tr_old.lead_seconds)
 
@@ -149,8 +149,12 @@ class MoniNabAndMetricsTests(unittest.TestCase):
 
     def test_reference_suite_self_check_passes(self):
         rep = run_reference_suite()
-        self.assertGreater(rep["moni_nab"]["fourier_seasonal"]["standard"], 90.0)
-        self.assertGreater(rep["lead_time"]["gpu-overheat"]["median_lead_s"], 180.0)
+        self.assertNotIn("gpu-overheat", rep["lead_time"])
+        self.assertGreater(rep["moni_nab"]["step2_metric_plus_loki"]["standard"], rep["moni_nab"]["step1_metric_only"]["standard"])
+        self.assertGreater(rep["moni_nab"]["step1_metric_only"]["standard"], rep["moni_nab"]["zscore_6h"]["standard"])
+        self.assertGreater(rep["lead_time"]["disk-full-slow"]["median_lead_s"], 180.0)
+        self.assertGreater(rep["lead_time"]["mem-leak"]["median_lead_s"], 180.0)
+        self.assertGreater(rep["lead_time"]["db-degrade"]["median_lead_s"], 120.0)
 
 
 if __name__ == "__main__":

@@ -22,10 +22,12 @@ if str(ML_DIR) not in sys.path:
 if str(ENGINE_DIR) not in sys.path:
     sys.path.append(str(ENGINE_DIR))
 
-from app import MetricFamilyBuffer, MlService, ThreadingHTTPServer, make_http_handler  # noqa: E402
+from app import MetricFamilyBuffer, MlService, ThreadingHTTPServer, _multimodal_dag_labels, make_http_handler  # noqa: E402
+from collectors.loki_client import LokiClient, STEP2_LOKI_QUERIES  # noqa: E402
 from collectors.pg_mask import PgContextSnapshot, PgMaskReader  # noqa: E402
 from collectors.prom_client import PromClient, QuerySpec  # noqa: E402
 from models.forecaster import FourierSeasonalModel, TheilSenConfig, TheilSenForecaster  # noqa: E402
+from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest  # noqa: E402
 from storage.ring_store import RingStore  # noqa: E402
 
 
@@ -383,70 +385,75 @@ class DagNodeAndPrecursorIntegrationTests(unittest.TestCase):
                 eng = Engine(str(pathlib.Path(tmp) / "eng.db"), clock=clock, dag=self.dag)
 
                 cases = [
-                    ({"alertname": "GpuThermalAnomaly", "host": "workload-vm2", "gpu": "0", "service": "gpu-sim"}, "gpu-0"),
                     ({"alertname": "DiskExhaustionForecast", "host": "workload-vm2", "mountpoint": "/mnt/moni-disktest"}, "workload-vm2"),
                     ({"alertname": "MemoryExhaustionForecast", "host": "workload-vm2"}, "workload-vm2"),
                     ({"alertname": "ContainerMemoryExhaustionForecast", "host": "workload-vm2", "container_label_com_docker_compose_service": "postgres"}, "workload-db"),
                     ({"alertname": "ContainerMemoryExhaustionForecast", "host": "workload-vm2", "container_label_com_docker_compose_service": "alloy"}, "workload-vm2"),
                     ({"alertname": "CloudCreditExhaustionForecast", "host": "cloud-workload", "node": "cloud-workload"}, "cloud-workload"),
+                    ({"alertname": "HttpLatencyAnomaly", "host": "cloud-workload", "service": "cloud-ingress", "path": "public"}, "cloud-ingress"),
+                    ({"alertname": "ServiceMultimodalAnomaly", **_multimodal_dag_labels("workload-vm2", "postgres")}, "workload-db"),
+                    ({"alertname": "ServiceMultimodalAnomaly", **_multimodal_dag_labels("cloud-workload", "caddy")}, "cloud-ingress"),
+                    ({"alertname": "ServiceMultimodalAnomaly", **_multimodal_dag_labels("workload-vm2", "ssh")}, "workload-vm2"),
+                    ({"alertname": "ServiceMultimodalAnomaly", **_multimodal_dag_labels("cloud-workload", "alloy")}, "cloud-workload"),
                 ]
                 for labels, expected_node in cases:
                     with self.subTest(alert=labels["alertname"], expected=expected_node):
                         self.assertEqual(eng.node_of(labels), expected_node)
+                self.assertEqual(eng._unmapped_warned, set())
 
+                # Real non-GPU E3 precursor chain: ServiceMultimodalAnomaly@workload-db -> WorkloadDatabaseDown@workload-db
                 t_anom = clock.now()
                 _, code1 = eng.process("g1", [{
-                    "fingerprint": "fp-gpu-ml-anom",
+                    "fingerprint": "fp-db-mm-anom",
                     "status": "firing",
                     "starts_at": format_time(t_anom),
                     "ends_at": "",
-                    "alertname": "GpuThermalAnomaly",
+                    "alertname": "ServiceMultimodalAnomaly",
                     "host": "workload-vm2",
-                    "service": "gpu-sim",
+                    "service": "postgres",
                     "severity": "warning",
                     "labels": {
-                        "alertname": "GpuThermalAnomaly",
+                        "alertname": "ServiceMultimodalAnomaly",
                         "host": "workload-vm2",
-                        "gpu": "0",
-                        "service": "gpu-sim",
+                        "log_service": "postgres",
+                        "service": "postgres",
                         "severity": "warning",
                         "moni_state": "anomaly",
                         "type": "service",
                     },
-                    "annotations": {"summary": "GPU 0 nóng bất thường so với mức tải"},
+                    "annotations": {"summary": "Bất thường đa chiều (Metric + Log Loki) tại postgres"},
                 }])
                 self.assertEqual(code1, 200)
 
                 clock.advance(120.0)
                 t_down = clock.now()
                 _, code2 = eng.process("g2", [{
-                    "fingerprint": "fp-gpu-lost",
+                    "fingerprint": "fp-db-down",
                     "status": "firing",
                     "starts_at": format_time(t_down),
                     "ends_at": "",
-                    "alertname": "GpuLost",
+                    "alertname": "WorkloadDatabaseDown",
                     "host": "workload-vm2",
-                    "service": "gpu-0",
+                    "service": "postgres",
                     "severity": "critical",
                     "labels": {
-                        "alertname": "GpuLost",
+                        "alertname": "WorkloadDatabaseDown",
                         "host": "workload-vm2",
-                        "gpu": "0",
-                        "service": "gpu-0",
+                        "service": "postgres",
                         "severity": "critical",
                         "moni_state": "down",
                         "type": "service",
                     },
-                    "annotations": {"summary": "GPU 0 biến mất"},
+                    "annotations": {"summary": "PostgreSQL trên workload-vm2 ngừng phản hồi"},
                 }])
                 self.assertEqual(code2, 200)
 
                 conn = eng.connect()
                 try:
-                    precursors = eng._precursors(conn, "gpu-0", format_time(t_down))
+                    precursors = eng._precursors(conn, "workload-db", format_time(t_down))
                 finally:
                     conn.close()
-                self.assertTrue(any(p.startswith("GpuThermalAnomaly@gpu-0 ") for p in precursors), precursors)
+                self.assertTrue(any(p.startswith("ServiceMultimodalAnomaly@workload-db ") for p in precursors), precursors)
         finally:
             if sys.path[0] == str(ENGINE_DIR):
                 sys.path.pop(0)
@@ -480,6 +487,127 @@ class MlDashboard08Tests(unittest.TestCase):
                 self.assertFalse(panel["fieldConfig"]["defaults"]["custom"]["spanNulls"])
             for tgt in panel.get("targets", []):
                 self.assertNotIn("{{instance}}", tgt.get("legendFormat", ""))
+
+
+class FakeLokiClient(LokiClient):
+    """Simulates sparse Loki LogQL responses (omitting 0-count minutes) + excluded chaos/gpu streams."""
+
+    def __init__(self, active_raw: list[dict[str, str]], error_events: dict[tuple[str, str], dict[float, float]]):
+        super().__init__("http://fake-loki:3100", step_s=60, max_backfill_s=3 * 3600.0)
+        self._active_raw = active_raw
+        self._error_events = error_events
+
+    def list_active_pairs(self, start_s: float, end_s: float) -> set[tuple[str, str]]:
+        from collectors.loki_client import _clean_pair
+        return {p for item in self._active_raw if (p := _clean_pair(item)) is not None}
+
+    def query_range(self, expr: str, start_s: float, end_s: float):
+        is_err = "|~" in expr
+        out: dict[tuple[str, str], dict[float, float]] = {}
+        for host, svc in self.list_active_pairs(start_s, end_s):
+            if is_err:
+                ev = {t: v for t, v in self._error_events.get((host, svc), {}).items() if start_s <= t <= end_s}
+                if ev:
+                    out[(host, svc)] = ev
+            else:
+                ts_grid = np.arange(start_s, end_s + 1.0, 60.0)
+                out[(host, svc)] = {float(t): 10.0 for t in ts_grid}
+        return out
+
+    def query_instant(self, expr: str, now: float | None = None):
+        is_err = "|~" in expr
+        grid_now = math.floor(float(now or 0.0) / 60.0) * 60.0
+        out: dict[tuple[str, str], float] = {}
+        for host, svc in self.list_active_pairs(grid_now - 60.0, grid_now):
+            if is_err:
+                v = self._error_events.get((host, svc), {}).get(grid_now, 0.0)
+                if v > 0:
+                    out[(host, svc)] = v
+            else:
+                out[(host, svc)] = 12.0
+        return out
+
+
+class Step2LokiAndMultimodalIForestTests(unittest.TestCase):
+    def test_loki_zero_fills_quiet_error_streams_excludes_chaos_and_triggers_multimodal_iforest(self):
+        t_now = 1_765_400_040.0  # exact 60s grid point
+        ts_2h = t_now - np.arange(120, -1, -1, dtype=np.float64) * 60.0
+
+        fake_loki = FakeLokiClient(
+            active_raw=[
+                {"host": "workload-vm2", "service": "postgres"},
+                {"host": "cloud-workload", "service": "caddy"},
+                {"host": "monitoring-vm1", "service": "grafana"},
+                {"host": "workload-vm2", "service": "moni-chaos"},  # MUST be excluded (anti-leakage)
+                {"host": "workload-vm2", "service": "gpu-sim"},     # MUST be excluded (simulated device)
+            ],
+            error_events={
+                # Postgres is completely quiet (0 errors/min) for 2 hours, then emits 16 ERROR lines/min at tail
+                ("workload-vm2", "postgres"): {t_now - 60.0: 15.0, t_now: 17.0},
+            },
+        )
+
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        fake_loki.sync_incremental(store, now=t_now + 10.0, queries=STEP2_LOKI_QUERIES)
+
+        err_series = {(s.labels["host"], s.labels["log_service"]): s for s in store.load_by_kind("log_error")}
+        self.assertIn(("workload-vm2", "postgres"), err_series)
+        self.assertIn(("cloud-workload", "caddy"), err_series)
+        self.assertIn(("monitoring-vm1", "grafana"), err_series)
+        self.assertNotIn(("workload-vm2", "moni-chaos"), err_series)
+        self.assertNotIn(("workload-vm2", "gpu-sim"), err_series)
+
+        # Quiet caddy stream was densely zero-filled across the 3h backfill window (>= 45 min required)
+        caddy_err = err_series[("cloud-workload", "caddy")]
+        self.assertGreaterEqual(len(caddy_err.timestamps), 120)
+        self.assertTrue(np.all(caddy_err.values == 0.0))
+
+        # Populate host CPU & container memory on workload-vm2 (moderate 56% RAM at tail, below 70% static rule)
+        for host in ("workload-vm2", "cloud-workload", "monitoring-vm1"):
+            store.append("host_cpu", {"host": host}, ts_2h, np.full(len(ts_2h), 0.24), now=t_now, backfilled=True)
+            store.append("host_mem", {"host": host}, ts_2h, np.full(len(ts_2h), 0.40), now=t_now, backfilled=True)
+
+        pg_mem = np.full(len(ts_2h), 0.28)
+        pg_mem[-2:] = 0.56
+        store.append(
+            "container_mem",
+            {
+                "host": "workload-vm2",
+                "container_label_com_docker_compose_project": "moni-workload",
+                "container_label_com_docker_compose_service": "postgres",
+            },
+            ts_2h,
+            pg_mem,
+            now=t_now,
+            backfilled=True,
+        )
+
+        # Mask out the active tail fault window during fit so training uses clean history
+        svc = MlService(
+            store=store,
+            loki=fake_loki,
+            pg_mask=FakePgMask([(t_now - 120.0, t_now + 60.0)]),
+            clock=lambda: t_now + 10.0,
+        )
+        svc.fit_all(t_now + 10.0)
+        metrics_txt = svc.score_all(t_now + 10.0, sync_prom=False)
+
+        # All 3 hosts (VM1, VM2, EC2) have multimodal_iforest ready=1
+        self.assertIn('moni_ml_model_ready{host="monitoring-vm1",log_service="grafana",model="multimodal_iforest"} 1', metrics_txt)
+        self.assertIn('moni_ml_model_ready{host="cloud-workload",log_service="caddy",model="multimodal_iforest",service="caddy"} 1', metrics_txt)
+        self.assertIn('moni_ml_model_ready{host="workload-vm2",log_service="postgres",model="multimodal_iforest",service="postgres"} 1', metrics_txt)
+
+        # Quiet caddy service stays well below 4.5 threshold, while degraded postgres exceeds 4.5
+        mm_caddy = svc._mm_models[("cloud-workload", "caddy")]
+        sc_caddy = mm_caddy.score_latest(caddy_err.timestamps, caddy_err.values, np.full(len(caddy_err.timestamps), 10.0), np.full(len(caddy_err.timestamps), 0.24), np.full(len(caddy_err.timestamps), 0.40))
+        self.assertLess(sc_caddy.multimodal_zscore, 2.5)
+
+        pg_err = err_series[("workload-vm2", "postgres")]
+        mm_pg = svc._mm_models[("workload-vm2", "postgres")]
+        sc_pg = mm_pg.score_latest(pg_err.timestamps[-10:], pg_err.values[-10:], np.full(10, 12.0), np.full(10, 0.30), np.append(np.full(8, 0.28), [0.56, 0.56]))
+        self.assertGreater(sc_pg.multimodal_zscore, 4.5)
+        self.assertGreaterEqual(sc_pg.err_lines_per_min, 10.0)
 
 
 if __name__ == "__main__":

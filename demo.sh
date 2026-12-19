@@ -44,6 +44,8 @@ Lab scenarios (aliases in parentheses):
   gpu-ecc             (gpu_ecc)                  gpu-sim double-bit ECC error on GPU 0, XID 48 (1 anomaly card at gpu-0)
   gpu-lost            (gpu_lost)                 gpu-sim GPU 0 falls off the bus: XID 79, then its series vanish (1 card: root=gpu-0)
   mem-high            (host_high_memory)         Hold VM2 RAM until ~94% used for 5 minutes (1 anomaly card HostHighMemory)
+  mem-leak            (host_memory_leak)         Gradually ramp VM2 RAM to ~94% over 8 minutes (Theil-Sen MemoryExhaustionForecast vs HostHighMemory)
+  db-degrade          (db_multimodal_degrade)    PostgreSQL SQL error logs + moderate RAM on VM2 before brief outage (Step 2 Isolation Forest + Loki)
   container-oom       (container_oom)            Hold ~82% of postgres mem_limit, then overflow it (ContainerHighMemory, then HostOomKill)
   net-loss            (network_loss)             25% packet loss on VM2 for 5 minutes, undoes itself (1 anomaly card HostNetworkDegraded)
   icmp-drop           (icmp_drop)                VM2 drops only ping from VM1 (exporters still scraped): 1 'mất quan sát' card, not an outage
@@ -266,7 +268,7 @@ PY
 
 do_reset() {
   echo "Resetting all fault injections and restoring normal lab state..."
-  run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
+  run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true; pkill -f '[m]em-hog.py' 2>/dev/null || true; pkill -f '[d]b-degrade.sh' 2>/dev/null || true"
   run_vm2 "if [ -d /mnt/moni-disktest ]; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
   run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter >/dev/null 2>&1 || true"
   if [[ -n "${GPU_FAULT_TOKEN:-}" || "$DRY_RUN" -eq 1 ]]; then gpu_fault clear stop || true; fi
@@ -459,6 +461,28 @@ case "$CMD" in
       print_eta "HostHighMemory (thẻ bất thường tại workload-vm2) dự kiến bật sau khoảng 3–3,5 phút (RAM dùng ~94% > 90%, for: 3m); tự trả RAM sau 8 phút."
     else
       run_vm2 "pkill -f '[m]em-hog.py' 2>/dev/null || true"
+    fi
+    ;;
+
+  mem-leak|host_memory_leak)
+    if [[ "$ACTION" == "start" ]]; then
+      ramp_s="${MEM_RAMP_SECONDS:-480}"
+      hold_total_s=$(( ramp_s + 240 ))
+      run_vm2 "cd ~/Moni-Prototype && { nohup sh -c 'python3 deploy/vm2-workload/chaos/mem-hog.py -r ${ramp_s} -d ${hold_total_s} 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
+      print_eta "MemoryExhaustionForecast (Theil-Sen) dự kiến báo sớm sau khoảng 4.5–5.5 phút; HostHighMemory (>90%, for: 3m) bật quanh phút thứ 10–11; tự giải phóng RAM sau ${hold_total_s}s."
+    else
+      run_vm2 "pkill -f '[m]em-hog.py' 2>/dev/null || true"
+    fi
+    ;;
+
+  db-degrade|db_multimodal_degrade)
+    if [[ "$ACTION" == "start" ]]; then
+      deg_s="${DB_DEGRADE_SECONDS:-210}"
+      out_s="${DB_OUTAGE_SECONDS:-75}"
+      run_vm2 "cd ~/Moni-Prototype && { nohup sh -c 'bash deploy/vm2-workload/chaos/db-degrade.sh ${deg_s} ${out_s} 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
+      print_eta "ServiceMultimodalAnomaly@workload-db (Isolation Forest: Loki ERROR logs + RAM) dự kiến báo sớm sau ~90–105s; tới ${deg_s}s PostgreSQL dừng ${out_s}s để kiểm chứng WorkloadDatabaseDown + Dấu hiệu từ trước (E3), rồi tự bật lại."
+    else
+      run_vm2 "pkill -f '[d]b-degrade.sh' 2>/dev/null || true; cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres >/dev/null 2>&1 || true"
     fi
     ;;
 

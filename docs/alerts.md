@@ -64,6 +64,8 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | MemoryExhaustionForecast | `noise` | warning | `moni_ml_memory_exhaustion_eta_seconds < 7200` (< 2 giờ chạm 95% RAM, Theil-Sen), `moni_ml_model_ready == 1` | 2m | host |
 | ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, Theil-Sen), `moni_ml_model_ready == 1` | 1m | host, project, service Compose |
 | CloudCreditExhaustionForecast | `noise` | warning | `moni_ml_cloud_credit_exhaustion_eta_seconds < 7200` (< 2 giờ cạn về 0, Theil-Sen), `moni_ml_model_ready == 1` | 3m | host, node=`cloud-workload`, path=`public_api` |
+| HttpLatencyAnomaly | `service` | warning | `moni_ml_http_latency_zscore > 4`, vượt nền > 80 ms, `moni_ml_model_ready == 1`, `probe_success == 1` | 2m | host, service, path |
+| ServiceMultimodalAnomaly | `service` | warning | `moni_ml_multimodal_zscore > 4.5` (Isolation Forest kết hợp Prometheus + Loki LogQL), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 1m | host, log_service, service (nếu thuộc nút DAG) |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
@@ -628,3 +630,19 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
 - **Không kết luận:** EC2 đã bị bóp xung ngay thời điểm báo; đây là dự báo sớm trước `CloudCpuCreditsLow (< 20)`.
 - **Hết cảnh báo:** khi tải CPU trên EC2 giảm và tốc độ tích lũy credit dương trở lại.
 - **Cơ sở tham số:** `ETA < 7200 s` (2 giờ), trần xét `< 80` credit, `for: 3m` — **Đ** — đặt tạm, chờ đo thực nghiệm trên lab Cloud.
+
+## HttpLatencyAnomaly
+
+- **Quan sát:** thời gian phản hồi `probe_duration_seconds{job="http"}` của endpoint được giám sát (`cloud-ingress` qua Caddy trên EC2 hoặc `grafana` trên VM1) vượt giá trị kỳ vọng của mô hình `FourierSeasonalModel` trên `80 ms` và lệch trên `4` MAD z-score liên tục 2 phút trong khi `probe_success == 1`.
+- **Kiểm tra đầu tiên:** mở dashboard `moni-logs` và `moni-ml` theo `host` và `service` để đối chiếu độ trễ upstream, CPU/RAM và dòng log truy cập trước khi dịch vụ chuyển sang `ServiceHttpDown`.
+- **Không kết luận:** endpoint đã ngừng phục vụ; nếu sau đó xảy ra `ServiceHttpDown` tại `cloud-ingress`, Engine gắn cảnh báo này làm **Dấu hiệu từ trước** (E3).
+- **Hết cảnh báo:** khi độ trễ HTTP quay về dải băng kỳ vọng.
+- **Cơ sở tham số:** `z > 4`, chênh `> 0.08 s`, `for: 2m` — **Đ** — kiểm chứng qua bộ đo `src/ml/eval/`.
+
+## ServiceMultimodalAnomaly
+
+- **Quan sát:** mô hình `MultimodalIsolationForest` (Bước 2 trong `moni-ml`) kết hợp 5 đặc trưng đồng bộ mỗi phút từ **Prometheus** (CPU host, RAM container/host hoặc độ trễ HTTP) và **Loki LogQL** (tốc độ dòng lỗi `error/fatal/5xx/auth-fail`, tỷ lệ lỗi trên tổng log, đột biến lưu lượng log của mọi dịch vụ trên VM1, VM2, EC2 — loại trừ `moni-chaos` và thiết bị mô phỏng `gpu-sim`) vượt `4.5` z-score liên tục 1 phút. Với các dịch vụ thuộc nút DAG (`postgres`/`postgres-exporter` → `workload-db`, `caddy` → `cloud-ingress`, `node-exporter`, `cadvisor`), nhãn `service` được gắn tự động; các dịch vụ cấp máy (`ssh`, `alloy`) quy về nút `host` mà không sinh cảnh báo lệch topology.
+- **Kiểm tra đầu tiên:** mở dashboard `moni-logs` với `host` và `log_service` để đọc dòng lỗi vừa xuất hiện, đồng thời xem hai chỉ số phân rã `moni_ml_log_subspace_zscore` và `moni_ml_metric_subspace_zscore` trên dashboard `08 · Dự báo & Phát hiện Bất thường ML` để biết bất thường đến từ Log, Metric hay cả hai đồng thời.
+- **Không kết luận:** dịch vụ đã sập (`DOWN`); đây là dấu hiệu suy giảm đa chiều sớm trước khi dịch vụ treo hoặc crash (Engine tự gắn vào **Dấu hiệu từ trước** E3 nếu dịch vụ sập trong 30 phút kế tiếp).
+- **Hết cảnh báo:** khi tốc độ dòng lỗi trên Loki và áp lực tài nguyên trên Prometheus cùng hạ về vùng vận hành bình thường.
+- **Cơ sở tham số:** `z > 4.5`, `err_rate >= 3 dòng/phút` hoặc đồng thời `log_z >= 1.8 & metric_z >= 1.8`, `for: 1m` — **Đ** — đối chứng trực tiếp Bước 2 (Metric + Log) với Bước 1 (chỉ Metric) và Mốc 0 trong `src/ml/eval/`.

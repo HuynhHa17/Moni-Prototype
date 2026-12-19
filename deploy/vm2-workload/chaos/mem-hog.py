@@ -62,18 +62,43 @@ def mib(n: int) -> int:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-d", "--duration", type=int, default=300, help="seconds to hold (default 300)")
+    parser.add_argument(
+        "-r",
+        "--ramp",
+        type=int,
+        default=0,
+        help="seconds to ramp memory linearly up to target (0 = immediate grab; >0 = gradual mem-leak)",
+    )
     args = parser.parse_args()
     total, available = meminfo()
     held: list = []
-    grab(held, target_bytes(total, available))
-    print(f"mem-hog: start, holding {mib(sum(map(len, held)))} MiB of {mib(total)} MiB for {args.duration}s", flush=True)
-    end = time.monotonic() + args.duration
+    t_start = time.monotonic()
+
+    if args.ramp <= 0:
+        grab(held, target_bytes(total, available))
+        print(f"mem-hog: start, holding {mib(sum(map(len, held)))} MiB of {mib(total)} MiB for {args.duration}s", flush=True)
+    else:
+        full_goal = target_bytes(total, available)
+        print(
+            f"mem-hog: gradual leak start, ramping up to {mib(full_goal)} MiB over {args.ramp}s (total {args.duration}s)",
+            flush=True,
+        )
+
+    end = t_start + args.duration
     while time.monotonic() < end:
         time.sleep(TICK)
         for block in held:
             touch(block)
         total, available = meminfo()
-        more = top_up_bytes(total, available)
+        elapsed = time.monotonic() - t_start
+        if args.ramp > 0 and elapsed < args.ramp:
+            frac = min(1.0, elapsed / float(args.ramp))
+            cur_held = sum(map(len, held))
+            full_needed = cur_held + target_bytes(total, available)
+            desired_now = int(frac * full_needed)
+            more = max(0, desired_now - cur_held)
+        else:
+            more = top_up_bytes(total, available)
         if more:
             grab(held, more)
         used = 100 * (1 - available / total)

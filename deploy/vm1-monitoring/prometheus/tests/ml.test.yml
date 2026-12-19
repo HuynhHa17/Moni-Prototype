@@ -101,3 +101,39 @@ tests:
               action: "Trên workload-vm2 chạy docker stats --no-stream, kiểm tra log của service trên dashboard moni-logs và xem xét xử lý rò rỉ RAM trước khi kernel kích hoạt OOM killer."
               dashboard: "/d/moni-ml/?var-host=workload-vm2"
               runbook: "docs/alerts.md#containermemoryexhaustionforecast"
+
+  - name: ServiceMultimodalAnomaly combines Loki error burst with Isolation Forest zscore and preserves DAG service label
+    interval: 15s
+    input_series:
+      - series: 'up{job="node",host="workload-vm2",instance="vm2:9100"}'
+        values: '1+0x20'
+      - series: 'moni_ml_model_ready{model="multimodal_iforest",host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '0x4 1+0x16'
+      - series: 'moni_ml_multimodal_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '6.2+0x20'
+      - series: 'moni_ml_log_error_rate_per_minute{host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '8.0+0x20'
+      - series: 'moni_ml_log_subspace_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '5.1+0x20'
+      - series: 'moni_ml_metric_subspace_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '2.4+0x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: ServiceMultimodalAnomaly
+        exp_alerts: []
+      - eval_time: 2m15s
+        alertname: ServiceMultimodalAnomaly
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              host: workload-vm2
+              log_service: postgres
+              service: postgres
+            exp_annotations:
+              summary: "Bất thường đa chiều (Metric + Log Loki) tại dịch vụ postgres trên workload-vm2"
+              description: "Mô hình Isolation Forest kết hợp Prometheus và Loki phát hiện dịch vụ postgres trên workload-vm2 lệch 6.2 z-score khỏi vùng vận hành bình thường liên tục 1 phút."
+              action: "Mở dashboard moni-logs lọc host=workload-vm2 và service=postgres để kiểm tra dòng lỗi mới nhất, đồng thời đối chiếu điểm phân rã Log và Metric trên dashboard Dự báo ML."
+              dashboard: "/d/moni-ml/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#servicemultimodalanomaly"

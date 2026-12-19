@@ -27,6 +27,7 @@ import time
 from typing import Callable, Mapping
 import numpy as np
 
+from collectors.loki_client import EXCLUDED_LOG_SERVICES, LokiClient
 from collectors.pg_mask import PgMaskReader, build_clean_mask
 from collectors.prom_client import PromClient
 from models.forecaster import (
@@ -35,6 +36,7 @@ from models.forecaster import (
     TheilSenConfig,
     TheilSenForecaster,
 )
+from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest
 from models.residual import FirstOrderResidualModel, ResidualConfig
 from storage.ring_store import DEFAULT_RETENTION_S, RingStore, StoredSeries
 
@@ -43,6 +45,7 @@ log = logging.getLogger("moni_ml")
 
 STALE_SERIES_S = 180.0           # suppress predictions when a target has had no samples for > 3m
 CONTAINER_WARMUP_S = 900.0       # 15m startup warm-up grace for newly started/recreated containers
+MULTIMODAL_WARMUP_S = 180.0      # 3m startup banner warm-up grace for multimodal metric+log models
 BASELINE_SETTLE_GRACE_S = 600.0  # 10m settle grace after topology change / new service deploy
 NEW_SERVICE_LEAD_S = 1800.0      # service starting >= 30m after host's earliest history = newly added
 
@@ -123,6 +126,22 @@ def _gpu_dag_labels(raw: Mapping[str, str]) -> dict[str, str]:
     return {"host": host, "gpu": gpu, "service": svc}
 
 
+def _multimodal_dag_labels(host: str, log_service: str) -> dict[str, str]:
+    """Build DAG-safe labels for Step 2 multimodal models across VM1, VM2, and EC2.
+
+    Always exposes ``host`` and ``log_service`` (used to filter Dashboard 07 ``moni-logs``),
+    and attaches ``service`` strictly when ``(host, log_service)`` maps to a service/exporter
+    node in ``dag.json`` (``workload-db``, ``node-exporter``, ``cadvisor`` on VM2; ``cloud-ingress``
+    via ``caddy`` on EC2) so ``Engine.node_of()`` never emits unmapped-service warnings.
+    """
+    lbl: dict[str, str] = {"host": host, "log_service": log_service}
+    if host == "workload-vm2" and log_service in ("postgres", "postgres-exporter", "node-exporter", "cadvisor"):
+        lbl["service"] = log_service
+    elif host == "cloud-workload" and log_service in ("caddy", "cloud-ingress"):
+        lbl["service"] = "caddy"
+    return lbl
+
+
 class MlService:
     """Core stateful ML pipeline decoupling fit/score cycles from HTTP scrapes."""
 
@@ -130,23 +149,28 @@ class MlService:
         self,
         store: RingStore,
         prom: PromClient | None = None,
+        loki: LokiClient | None = None,
         pg_mask: PgMaskReader | None = None,
         clock: Callable[[], float] = time.time,
         stale_after_s: float = STALE_SERIES_S,
         container_warmup_s: float = CONTAINER_WARMUP_S,
+        multimodal_warmup_s: float = MULTIMODAL_WARMUP_S,
     ):
         self.store = store
         self.prom = prom
+        self.loki = loki
         self.pg_mask = pg_mask or PgMaskReader("")
         self.clock = clock
         self.stale_after_s = float(stale_after_s)
         self.container_warmup_s = float(container_warmup_s)
+        self.multimodal_warmup_s = float(multimodal_warmup_s)
 
         self._lock = threading.RLock()
         self._gpu_temp_models: dict[str, FirstOrderResidualModel] = {}
         self._gpu_power_models: dict[str, FirstOrderResidualModel] = {}
         self._cpu_models: dict[str, FourierSeasonalModel] = {}
         self._http_models: dict[str, FourierSeasonalModel] = {}
+        self._mm_models: dict[tuple[str, str], MultimodalIsolationForest] = {}
         self._host_reset_at: dict[str, float] = {}
 
         # Exhaustion forecasters tailored to resource floors/targets
@@ -190,7 +214,7 @@ class MlService:
                 if topo_changed_at > h_first + 60.0:
                     resets[h] = max(resets.get(h, 0.0), topo_changed_at + BASELINE_SETTLE_GRACE_S)
 
-        for kind in ("container_mem", "http_latency"):
+        for kind in ("container_mem", "http_latency", "log_total"):
             for s in self.store.load_by_kind(kind):
                 if not s.backfilled:
                     continue
@@ -201,8 +225,41 @@ class MlService:
 
         return resets
 
+    def _build_metric_lookup_maps(self) -> tuple[
+        dict[tuple[str, str], StoredSeries],
+        dict[str, StoredSeries],
+        dict[str, StoredSeries],
+        dict[tuple[str, str], StoredSeries],
+        dict[tuple[str, str], StoredSeries],
+    ]:
+        tot_by_pair = {
+            (s.labels.get("host", ""), s.labels.get("log_service", "")): s
+            for s in self.store.load_by_kind("log_total")
+        }
+        cpu_by_host = {s.labels.get("host", ""): s for s in self.store.load_by_kind("host_cpu")}
+        mem_by_host = {s.labels.get("host", ""): s for s in self.store.load_by_kind("host_mem")}
+        ctn_by_pair = {
+            (s.labels.get("host", ""), s.labels.get("container_label_com_docker_compose_service", "")): s
+            for s in self.store.load_by_kind("container_mem")
+        }
+        http_by_pair: dict[tuple[str, str], StoredSeries] = {}
+        for s in self.store.load_by_kind("http_latency"):
+            h = s.labels.get("host", "")
+            svc = s.labels.get("service", "")
+            if h and svc:
+                http_by_pair[(h, svc)] = s
+                if svc == "cloud-ingress":
+                    http_by_pair[(h, "caddy")] = s
+        return tot_by_pair, cpu_by_host, mem_by_host, ctn_by_pair, http_by_pair
+
+    @staticmethod
+    def _align_series(target_ts: np.ndarray, src: StoredSeries | None) -> np.ndarray:
+        if src is None or len(src.timestamps) == 0:
+            return np.zeros(len(target_ts), dtype=np.float64)
+        return np.interp(target_ts, src.timestamps, src.values)
+
     def fit_all(self, now: float | None = None) -> None:
-        """Re-fit stateful baseline & residual models on clean, post-change history."""
+        """Re-fit stateful baseline, residual & Step 2 multimodal Isolation Forest models."""
         t_start = time.monotonic()
         cur_now = float(self.clock() if now is None else now)
         ctx = self.pg_mask.fetch_context(cur_now - self.store.retention_s)
@@ -219,12 +276,19 @@ class MlService:
             model.fit(s.timestamps, s.values, clean_mask=mask, min_timestamp=reset_ts)
             new_cpu[s.series_key] = model
 
-        # 2. HTTP probe latency seasonal models
+        # 2. HTTP probe latency models (1h minimum clean span for non-diurnal response latency)
         new_http: dict[str, FourierSeasonalModel] = {}
         for s in self.store.load_by_kind("http_latency"):
             mask = build_clean_mask(s.timestamps, dirty)
             model = FourierSeasonalModel(
-                FourierConfig(sigma_floor=0.015, min_delta=0.08, z_threshold=4.0, for_duration_s=180.0)
+                FourierConfig(
+                    min_train_samples=60,
+                    min_ready_span_s=3600.0,
+                    sigma_floor=0.015,
+                    min_delta=0.08,
+                    z_threshold=4.0,
+                    for_duration_s=120.0,
+                )
             )
             model.fit(s.timestamps, s.values, clean_mask=mask)
             new_http[s.series_key] = model
@@ -268,6 +332,33 @@ class MlService:
             pm.fit(s.timestamps, u_aligned, s.values, clean_mask=mask)
             new_gpu_power[s.series_key] = pm
 
+        # 4. Step 2 Multi-Modal Isolation Forest (Metrics + Loki LogQL across VM1, VM2, EC2)
+        tot_by_pair, cpu_by_host, mem_by_host, ctn_by_pair, http_by_pair = self._build_metric_lookup_maps()
+        new_mm: dict[tuple[str, str], MultimodalIsolationForest] = {}
+        for err_s in self.store.load_by_kind("log_error"):
+            h = err_s.labels.get("host", "")
+            svc = err_s.labels.get("log_service", "")
+            if not h or svc in EXCLUDED_LOG_SERVICES:
+                continue
+            ts = err_s.timestamps
+            tot_vals = self._align_series(ts, tot_by_pair.get((h, svc)))
+            cpu_vals = self._align_series(ts, cpu_by_host.get(h))
+            aux_src = ctn_by_pair.get((h, svc)) or http_by_pair.get((h, svc)) or mem_by_host.get(h)
+            aux_vals = self._align_series(ts, aux_src)
+
+            mask = build_clean_mask(ts, dirty)
+            mm_model = MultimodalIsolationForest(MultimodalConfig())
+            mm_model.fit(
+                ts,
+                err_s.values,
+                tot_vals,
+                cpu_vals,
+                aux_vals,
+                clean_mask=mask,
+                min_timestamp=max(err_s.first_seen_ts, host_resets.get(h, 0.0) - BASELINE_SETTLE_GRACE_S),
+            )
+            new_mm[(h, svc)] = mm_model
+
         elapsed = time.monotonic() - t_start
         with self._lock:
             self._dirty_windows = dirty
@@ -277,6 +368,7 @@ class MlService:
             self._http_models = new_http
             self._gpu_temp_models = new_gpu_temp
             self._gpu_power_models = new_gpu_power
+            self._mm_models = new_mm
             self._last_fit_at = cur_now
             self._last_fit_duration_s = elapsed
 
@@ -288,8 +380,11 @@ class MlService:
         t_start = time.monotonic()
         cur_now = float(self.clock() if now is None else now)
 
-        if sync_prom and self.prom is not None:
-            self.prom.sync_incremental(self.store, cur_now)
+        if sync_prom:
+            if self.prom is not None:
+                self.prom.sync_incremental(self.store, cur_now)
+            if self.loki is not None:
+                self.loki.sync_incremental(self.store, cur_now)
             if self._last_fit_at == 0.0 and self.store.series_count() > 0:
                 self.fit_all(cur_now)
 
@@ -326,11 +421,20 @@ class MlService:
         buf.declare("moni_ml_tsdb_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until Prometheus TSDB hits 5GB cap (+Inf if safe).")
         buf.declare("moni_ml_growth_rate_per_hour", "gauge", "Robust Theil-Sen hourly change rate of tracked capacity signals.")
 
+        # Step 2 Multi-Modal Isolation Forest (Prometheus Metrics + Loki LogQL) families
+        buf.declare("moni_ml_multimodal_anomaly_score", "gauge", "Bounded [0,1] multi-modal Isolation Forest anomaly severity score per service.")
+        buf.declare("moni_ml_multimodal_zscore", "gauge", "Calibrated multi-modal Isolation Forest z-score combining metrics and Loki logs.")
+        buf.declare("moni_ml_log_subspace_zscore", "gauge", "Log-modality z-score contribution (error rate, error ratio, volume).")
+        buf.declare("moni_ml_metric_subspace_zscore", "gauge", "Metric-modality z-score contribution (CPU, memory or HTTP latency).")
+        buf.declare("moni_ml_log_error_rate_per_minute", "gauge", "Smoothed 2m Loki error/fatal/5xx/auth-failure lines per minute.")
+        buf.declare("moni_ml_log_total_rate_per_minute", "gauge", "Smoothed 2m Loki total log lines per minute.")
+
         with self._lock:
             cpu_models = dict(self._cpu_models)
             http_models = dict(self._http_models)
             gpu_temp_models = dict(self._gpu_temp_models)
             gpu_power_models = dict(self._gpu_power_models)
+            mm_models = dict(self._mm_models)
             host_resets = dict(self._host_reset_at)
             dirty_cnt = len(self._dirty_windows)
             last_fit = self._last_fit_at
@@ -508,6 +612,51 @@ class MlService:
                 buf.add("moni_ml_tsdb_exhaustion_eta_seconds", fc.eta_seconds, lbl)
                 buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "tsdb"})
 
+        # 5. Score Step 2 Multi-Modal Isolation Forest (Metrics + Loki Logs across VM1, VM2, EC2)
+        ctn_start_by_svc = {
+            (
+                s.labels.get("host", ""),
+                s.labels.get("container_label_com_docker_compose_service", ""),
+            ): float(s.values[-1])
+            for s in self.store.load_by_kind("container_start")
+            if len(s.values) > 0
+        }
+        tot_by_pair, cpu_by_host, mem_by_host, ctn_by_pair, http_by_pair = self._build_metric_lookup_maps()
+        for err_s in self.store.load_by_kind("log_error"):
+            if not self._is_fresh(err_s, cur_now):
+                continue
+            h = err_s.labels.get("host", "")
+            svc = err_s.labels.get("log_service", "")
+            if not h or svc in EXCLUDED_LOG_SERVICES:
+                continue
+            dag_lbl = _multimodal_dag_labels(h, svc)
+            started_at = ctn_start_by_svc.get((h, svc), err_s.first_seen_ts)
+            if cur_now - started_at < self.multimodal_warmup_s:
+                buf.add("moni_ml_model_ready", 0.0, {**dag_lbl, "model": "multimodal_iforest"})
+                continue
+            mm_model = mm_models.get((h, svc))
+            if mm_model is None or not mm_model.ready:
+                buf.add("moni_ml_model_ready", 0.0, {**dag_lbl, "model": "multimodal_iforest"})
+                continue
+
+            tail_n = min(len(err_s.timestamps), 15)
+            t_tail = err_s.timestamps[-tail_n:]
+            e_tail = err_s.values[-tail_n:]
+            tot_tail = self._align_series(t_tail, tot_by_pair.get((h, svc)))
+            cpu_tail = self._align_series(t_tail, cpu_by_host.get(h))
+            aux_src = ctn_by_pair.get((h, svc)) or http_by_pair.get((h, svc)) or mem_by_host.get(h)
+            aux_tail = self._align_series(t_tail, aux_src)
+
+            sc = mm_model.score_latest(t_tail, e_tail, tot_tail, cpu_tail, aux_tail)
+            buf.add("moni_ml_model_ready", 1.0 if sc.ready else 0.0, {**dag_lbl, "model": "multimodal_iforest"})
+            if sc.ready:
+                buf.add("moni_ml_multimodal_anomaly_score", sc.anomaly_score, dag_lbl)
+                buf.add("moni_ml_multimodal_zscore", sc.multimodal_zscore, dag_lbl)
+                buf.add("moni_ml_log_subspace_zscore", sc.log_subspace_zscore, dag_lbl)
+                buf.add("moni_ml_metric_subspace_zscore", sc.metric_subspace_zscore, dag_lbl)
+                buf.add("moni_ml_log_error_rate_per_minute", sc.err_lines_per_min, dag_lbl)
+                buf.add("moni_ml_log_total_rate_per_minute", sc.total_lines_per_min, dag_lbl)
+
         score_dur = time.monotonic() - t_start
         buf.add("moni_ml_up", 1.0)
         buf.add("moni_ml_last_score_timestamp_seconds", cur_now)
@@ -542,6 +691,7 @@ class MlService:
                 "last_fit_at": self._last_fit_at,
                 "dirty_windows": len(self._dirty_windows),
                 "host_resets": len(self._host_reset_at),
+                "multimodal_models": len(self._mm_models),
             }
 
     def start_background(self, score_interval_s: float = 30.0, fit_interval_s: float = 900.0) -> threading.Event:
@@ -601,16 +751,18 @@ def main() -> int:
     store_path = os.environ.get("MONI_ML_STORE", "/data/series.sqlite")
     retention_h = float(os.environ.get("MONI_ML_RETENTION_HOURS", "48"))
     prom_url = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090")
+    loki_url = os.environ.get("LOKI_URL", "http://loki:3100")
     score_every = float(os.environ.get("MONI_ML_SCORE_INTERVAL", "30"))
     fit_every = float(os.environ.get("MONI_ML_FIT_INTERVAL", "900"))
 
     store = RingStore(store_path, retention_s=retention_h * 3600.0 if retention_h > 0 else DEFAULT_RETENTION_S)
     prom = PromClient(prom_url, max_backfill_s=store.retention_s) if prom_url else None
+    loki = LokiClient(loki_url, max_backfill_s=store.retention_s) if loki_url else None
     pg_mask = PgMaskReader.from_env()
-    svc = MlService(store=store, prom=prom, pg_mask=pg_mask)
+    svc = MlService(store=store, prom=prom, loki=loki, pg_mask=pg_mask)
     svc.start_background(score_interval_s=score_every, fit_interval_s=fit_every)
 
-    log.info("moni-ml lắng nghe tại :%d (store=%s, retention=%.0fh)", port, store_path, retention_h)
+    log.info("moni-ml lắng nghe tại :%d (store=%s, retention=%.0fh, loki=%s)", port, store_path, retention_h, bool(loki))
     ThreadingHTTPServer(("0.0.0.0", port), make_http_handler(svc)).serve_forever()
     return 0
 

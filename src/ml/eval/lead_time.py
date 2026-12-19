@@ -15,8 +15,19 @@ from typing import Mapping, Sequence
 import numpy as np
 
 
+SIMULATED_SCENARIOS: frozenset[str] = frozenset({"gpu-overheat", "gpu_overheat", "gpu-ecc", "gpu_ecc", "gpu-lost", "gpu_lost"})
+SIMULATED_ALERTS: frozenset[str] = frozenset({"GpuOverheat", "GpuThermalAnomaly", "GpuEccDoubleBit", "GpuLost"})
+
 SCENARIO_ALERT_PAIRS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "mem-high": (
+        ("MemoryExhaustionForecast",),
+        ("HostHighMemory", "HostOomKill"),
+    ),
+    "mem-leak": (
+        ("MemoryExhaustionForecast",),
+        ("HostHighMemory", "HostOomKill"),
+    ),
+    "host_memory_leak": (
         ("MemoryExhaustionForecast",),
         ("HostHighMemory", "HostOomKill"),
     ),
@@ -28,13 +39,29 @@ SCENARIO_ALERT_PAIRS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("DiskExhaustionForecast",),
         ("FilesystemAlmostFull",),
     ),
+    "disk_slow_fill": (
+        ("DiskExhaustionForecast",),
+        ("FilesystemAlmostFull",),
+    ),
+    "db-degrade": (
+        ("ServiceMultimodalAnomaly",),
+        ("WorkloadDatabaseDown", "ContainerHighMemory", "ContainerDown"),
+    ),
+    "db_multimodal_degrade": (
+        ("ServiceMultimodalAnomaly",),
+        ("WorkloadDatabaseDown", "ContainerHighMemory", "ContainerDown"),
+    ),
+    "cpu-anomaly": (
+        ("HostCpuSeasonalAnomaly",),
+        ("CpuUsageAnomaly", "HostHighCpu"),
+    ),
+    "container-oom": (
+        ("ContainerMemoryExhaustionForecast", "ServiceMultimodalAnomaly"),
+        ("ContainerHighMemory", "HostOomKill", "ContainerRestarting", "ContainerDown"),
+    ),
     "gpu-overheat": (
         ("GpuThermalAnomaly",),
         ("GpuOverheat",),
-    ),
-    "container-oom": (
-        ("ContainerMemoryExhaustionForecast",),
-        ("ContainerHighMemory", "HostOomKill", "ContainerRestarting", "ContainerDown"),
     ),
 }
 

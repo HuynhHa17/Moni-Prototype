@@ -124,3 +124,54 @@ groups:
           action: "Kiểm tra tiến trình chiếm CPU trên {{ $labels.host }} và đối chiếu biểu đồ CPU Steal cùng số dư CPUCreditBalance trên dashboard Cloud và dashboard Dự báo ML."
           dashboard: "/d/moni-ml/?var-host=cloud-workload"
           runbook: "docs/alerts.md#cloudcreditexhaustionforecast"
+
+      - alert: HttpLatencyAnomaly
+        expr: |
+          (
+            moni_ml_http_latency_zscore > 4
+            and
+            (
+              avg by(host, service, path) (probe_duration_seconds{job="http"})
+              - on(host, service, path) moni_ml_http_latency_expected_seconds
+            ) > 0.08
+          )
+          and on(host, service, path) (moni_ml_model_ready{model="http_latency"} == 1)
+          and on(host, service, path) (max by(host, service, path) (probe_success{job="http"} == 1))
+        for: 2m
+        keep_firing_for: 3m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "Độ trễ HTTP của {{ $labels.service }} trên {{ $labels.host }} tăng bất thường dù dịch vụ vẫn trả 200"
+          description: "Thời gian phản hồi HTTP của {{ $labels.service }} trên {{ $labels.host }} vượt nền kỳ vọng hơn 80 ms và lệch {{ $value | printf \"%.1f\" }} MAD z-score liên tục 2 phút trước khi dịch vụ sập hẳn."
+          action: "Kiểm tra tải CPU, RAM và dòng log truy cập của {{ $labels.service }} trên {{ $labels.host }} qua dashboard moni-logs và dashboard Dự báo ML."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#httplatencyanomaly"
+
+      - alert: ServiceMultimodalAnomaly
+        expr: |
+          (
+            moni_ml_multimodal_zscore > 4.5
+            and
+            (
+              moni_ml_log_error_rate_per_minute >= 3
+              or
+              (moni_ml_log_subspace_zscore >= 1.8 and moni_ml_metric_subspace_zscore >= 1.8)
+            )
+          )
+          and on(host, log_service) (moni_ml_model_ready{model="multimodal_iforest"} == 1)
+          and on(host) (max by(host) (up{job="node"} == 1))
+        for: 1m
+        keep_firing_for: 3m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "Bất thường đa chiều (Metric + Log Loki) tại dịch vụ {{ $labels.log_service }} trên {{ $labels.host }}"
+          description: "Mô hình Isolation Forest kết hợp Prometheus và Loki phát hiện dịch vụ {{ $labels.log_service }} trên {{ $labels.host }} lệch {{ $value | printf \"%.1f\" }} z-score khỏi vùng vận hành bình thường liên tục 1 phút."
+          action: "Mở dashboard moni-logs lọc host={{ $labels.host }} và service={{ $labels.log_service }} để kiểm tra dòng lỗi mới nhất, đồng thời đối chiếu điểm phân rã Log và Metric trên dashboard Dự báo ML."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#servicemultimodalanomaly"

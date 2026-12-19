@@ -1,11 +1,16 @@
-"""Runner for public Numenta Anomaly Benchmark (NAB) CSV corpora and reproducible benchmarks.
+"""Runner for public Numenta Anomaly Benchmark (NAB) CSV corpora and non-GPU multi-modal benchmarks.
 
 Supports:
 1. Official NAB directory layout (``data/<category>/<file>.csv`` + ``labels/combined_windows.json``
    or ``labels/combined_labels.json``), comparing ``zscore_6h`` (Mốc 0) against
    ``fourier_seasonal`` (Bước 1) across all three NAB application profiles.
-2. Deterministic benchmark suite (``run_reference_suite()``) exercising NAB, Moni-NAB,
-   lead-time (seconds), 48h quiet false positives, and ETA error (Theil-Sen vs predict_linear).
+2. Deterministic non-GPU benchmark suite (``run_reference_suite()``) exercising:
+   - Moni-NAB ablation across Mốc 0 (``zscore_6h``), Bước 1 (``fourier_seasonal`` Metric-only),
+     and Bước 2 (``multimodal_iforest`` Metric + Loki LogQL);
+   - Real-scenario Lead-time (seconds) on ``disk-full-slow``, ``mem-leak``, and ``db-degrade``
+     (zero dependency on simulated ``gpu-sim``);
+   - 48h quiet-period False Positives (``FP/24h``);
+   - ETA forecast accuracy & burst immunity (Theil-Sen vs PromQL ``predict_linear``).
 """
 
 from __future__ import annotations
@@ -31,9 +36,9 @@ from eval.nab import (
     rising_edges,
     score_detections,
 )
-from models.baseline import OlsPredictLinear, ZScore6hConfig, ZScore6hDetector, apply_for_duration
+from models.baseline import OlsPredictLinear, ZScore6hDetector, apply_for_duration
 from models.forecaster import FourierConfig, FourierSeasonalModel, TheilSenConfig, TheilSenForecaster
-from models.residual import FirstOrderResidualModel, ResidualConfig
+from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest
 
 
 def _parse_iso_ts(text: str) -> float:
@@ -93,7 +98,6 @@ def evaluate_nab_directory(
             if len(ts) < 60:
                 continue
 
-            # Normalize arbitrary NAB units (%, degF, req/s) onto [0, 1] using probationary first 15%
             prob_n = max(30, int(0.15 * len(raw_vals)))
             p5, p95 = np.quantile(raw_vals[:prob_n], [0.05, 0.95])
             scale = max(float(p95 - p5), 1e-3)
@@ -108,7 +112,7 @@ def evaluate_nab_directory(
             z6 = ZScore6hDetector()
             _, f_z6 = z6.score_series(ts, vals)
 
-            fm = FourierSeasonalModel(FourierConfig(min_train_samples=min(60, prob_n)))
+            fm = FourierSeasonalModel(FourierConfig(min_train_samples=min(60, prob_n), min_ready_span_s=0.0))
             fm.fit(ts[:prob_n], vals[:prob_n])
             _, _, _, f_fm = fm.score_series(ts, vals)
 
@@ -127,71 +131,143 @@ def evaluate_nab_directory(
 
 
 def run_reference_suite(seed: int = 42) -> dict:
-    """Deterministic benchmark exercising all 5 evaluation metrics without external network."""
+    """Deterministic non-GPU benchmark comparing Mốc 0 vs Bước 1 (Metric) vs Bước 2 (Metric + Loki Log)."""
     rng = np.random.default_rng(seed)
 
-    # 1. 48h diurnal CPU trace (60s step) with:
-    #    - an injected test window [18h, 18.5h] (cpu-high 95% that poisons naive 6h stddev),
-    #    - a moderate anomaly [20h, 20.4h] (+22% above daytime baseline, < 85% static).
+    # 1. 48h multi-modal workload trace (60s step, workload-vm2 / postgres) with two real fault windows:
+    #    - Prior demo.sh CPU spike [18h, 18.35h] (poisons naive 6h rolling stddev),
+    #    - Window A [20h, 20.45h]: moderate CPU anomaly (+24% above diurnal curve, < 85% static),
+    #    - Window B [32h, 32.35h]: PostgreSQL query/lock degradation (CPU +7% subtle, container RAM 55% < 70%,
+    #      while Loki postgres ERROR logs surge to 16 lines/min — invisible to Metric-only detectors,
+    #      caught immediately by Step 2 MultimodalIsolationForest!).
     t0 = 1_765_000_000.0
     ts_48h = t0 + np.arange(0, 48 * 60, dtype=np.float64) * 60.0
-    diurnal = 0.28 + 0.14 * np.sin(2.0 * math.pi * ts_48h / 86400.0 - 1.2)
-    cpu_clean = np.clip(diurnal + rng.normal(0.0, 0.015, size=len(ts_48h)), 0.02, 0.99)
+    n = len(ts_48h)
+    diurnal = 0.26 + 0.13 * np.sin(2.0 * math.pi * ts_48h / 86400.0 - 1.2)
+    cpu_clean = np.clip(diurnal + rng.normal(0.0, 0.015, size=n), 0.02, 0.99)
+    mem_clean = np.clip(0.34 + 0.03 * np.sin(2.0 * math.pi * ts_48h / 86400.0) + rng.normal(0.0, 0.008, size=n), 0.10, 0.95)
+    log_tot_clean = np.maximum(0.0, 12.0 + rng.normal(0.0, 2.0, size=n))
+    log_err_clean = np.where(rng.random(size=n) < 0.015, 1.0, 0.0)  # occasional single benign warning
 
     cpu_lab = cpu_clean.copy()
+    mem_lab = mem_clean.copy()
+    log_tot_lab = log_tot_clean.copy()
+    log_err_lab = log_err_clean.copy()
+
     test_spike_lo, test_spike_hi = t0 + 18 * 3600.0, t0 + 18.35 * 3600.0
-    anom_lo, anom_hi = t0 + 20 * 3600.0, t0 + 20.45 * 3600.0
+    win_cpu_lo, win_cpu_hi = t0 + 20 * 3600.0, t0 + 20.45 * 3600.0
+    win_db_lo, win_db_hi = t0 + 32 * 3600.0, t0 + 32.35 * 3600.0
+
     cpu_lab[(ts_48h >= test_spike_lo) & (ts_48h <= test_spike_hi)] = 0.95
-    cpu_lab[(ts_48h >= anom_lo) & (ts_48h <= anom_hi)] += 0.24
+    cpu_lab[(ts_48h >= win_cpu_lo) & (ts_48h <= win_cpu_hi)] += 0.24
+
+    db_mask = (ts_48h >= win_db_lo) & (ts_48h <= win_db_hi)
+    cpu_lab[db_mask] += 0.07
+    mem_lab[db_mask] = 0.56
+    log_err_lab[db_mask] = 16.0
+    log_tot_lab[db_mask] = 48.0
 
     clean_mask = ~((ts_48h >= test_spike_lo - 30.0) & (ts_48h <= test_spike_hi + 900.0))
     fourier = FourierSeasonalModel()
     fourier.fit(ts_48h[:24 * 60], cpu_lab[:24 * 60], clean_mask=clean_mask[:24 * 60])
     z6 = ZScore6hDetector()
 
-    # Mask out the synthetic setup test spike when scoring detection of the target anomaly window
+    mm = MultimodalIsolationForest(MultimodalConfig())
+    mm.fit(
+        ts_48h[:24 * 60],
+        log_err_lab[:24 * 60],
+        log_tot_lab[:24 * 60],
+        cpu_lab[:24 * 60],
+        mem_lab[:24 * 60],
+        clean_mask=clean_mask[:24 * 60],
+    )
+
     series = LabSeries(key="host_cpu:workload-vm2", timestamps=ts_48h, values=cpu_lab)
-    tw_target = [TestWindow(scenario="cpu-anomaly", started_at=anom_lo, ended_at=anom_hi)]
+    tw_targets = [
+        TestWindow(scenario="cpu-anomaly", started_at=win_cpu_lo, ended_at=win_cpu_hi),
+        TestWindow(scenario="db-degrade", started_at=win_db_lo, ended_at=win_db_hi),
+    ]
 
-    def _run_z6(s: LabSeries):
-        _, f = z6.score_series(s.timestamps, s.values)
-        # Ignore detections during the prior setup spike itself so we evaluate post-spike blindness
-        f = f.copy()
-        f[(s.timestamps >= test_spike_lo) & (s.timestamps <= test_spike_hi + 600.0)] = False
-        return f
+    def _mask_prior_setup(f: np.ndarray) -> np.ndarray:
+        out = f.copy()
+        out[(ts_48h >= test_spike_lo) & (ts_48h <= test_spike_hi + 600.0)] = False
+        return out
 
-    def _run_fourier(s: LabSeries):
-        _, _, _, f = fourier.score_series(s.timestamps, s.values)
-        f = f.copy()
-        f[(s.timestamps >= test_spike_lo) & (s.timestamps <= test_spike_hi + 600.0)] = False
-        return f
+    _, f_z6_raw = z6.score_series(ts_48h, cpu_lab)
+    _, _, _, f_fm_raw = fourier.score_series(ts_48h, cpu_lab)
+    _, _, _, _, f_mm_raw = mm.score_series(ts_48h, log_err_lab, log_tot_lab, cpu_lab, mem_lab)
 
-    moni_nab_scores = evaluate_moni_nab([series], tw_target, {"zscore_6h": _run_z6, "fourier_seasonal": _run_fourier})
+    moni_nab_scores = evaluate_moni_nab(
+        [series],
+        tw_targets,
+        {
+            "zscore_6h": lambda _: _mask_prior_setup(f_z6_raw),
+            "step1_metric_only": lambda _: _mask_prior_setup(f_fm_raw),
+            "step2_metric_plus_loki": lambda _: _mask_prior_setup(f_fm_raw | f_mm_raw),
+        },
+    )
 
-    # 2. Quiet 48h False-Positive evaluation (day/night swing without anomalies)
+    # 2. Quiet 48h False-Positive evaluation (0 simulated faults)
     _, f_quiet_z6 = z6.score_series(ts_48h, cpu_clean)
     _, _, _, f_quiet_fm = fourier.score_series(ts_48h, cpu_clean)
-    quiet_fp = evaluate_quiet_traces(ts_48h, {"zscore_6h": f_quiet_z6, "fourier_seasonal": f_quiet_fm})
+    _, _, _, _, f_quiet_mm = mm.score_series(ts_48h, log_err_clean, log_tot_clean, cpu_clean, mem_clean)
+    quiet_fp = evaluate_quiet_traces(
+        ts_48h,
+        {
+            "zscore_6h": f_quiet_z6,
+            "step1_metric_only": f_quiet_fm,
+            "step2_metric_plus_loki": f_quiet_fm | f_quiet_mm,
+        },
+    )
 
-    # 3. Lead-time on GPU fan fault (15s step, matching Prometheus scrape_interval & gpu_sim.py)
-    ts_gpu = t0 + np.arange(0, 600, dtype=np.float64) * 15.0  # 150 minutes
-    util_gpu = np.where((np.arange(len(ts_gpu)) // 80) % 2 == 0, 82.0, 3.0) + rng.normal(0.0, 1.5, len(ts_gpu))
-    util_gpu = np.clip(util_gpu, 0.0, 100.0)
-    temp_gpu = np.empty(len(ts_gpu), dtype=np.float64)
-    temp_state = 33.0
-    fault_t0 = float(ts_gpu[480])  # fault injected while GPU is idle (~3% util)
-    for i, t in enumerate(ts_gpu):
-        target_c = 32.0 + 0.5 * float(util_gpu[i])
-        if t >= fault_t0:
-            target_c = max(95.0, target_c + 30.0)
-        temp_state += (target_c - temp_state) * (1.0 - math.exp(-15.0 / 120.0))
-        temp_gpu[i] = temp_state + float(rng.normal(0.0, 0.6))
+    # 3. Non-GPU Real-Fault Lead-Time Benchmarks:
+    #    (a) disk-full-slow: gradual ext4 fill from 28% -> 96% over 15m (Theil-Sen ETA < 4h, for: 2m vs >90%, for: 2m)
+    ts_disk_lt = t0 + np.arange(0, 40, dtype=np.float64) * 60.0
+    disk_t0 = float(ts_disk_lt[12])
+    disk_vals = np.where(
+        ts_disk_lt < disk_t0,
+        0.28 + rng.normal(0.0, 0.001, len(ts_disk_lt)),
+        np.clip(0.28 + (0.68 / 15.0) * ((ts_disk_lt - disk_t0) / 60.0), 0.28, 0.96),
+    )
+    disk_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.30))
+    disk_eta_cond = np.array(
+        [disk_fc.predict_at(ts_disk_lt[: i + 1], disk_vals[: i + 1], target=1.0).eta_seconds < 14400.0 for i in range(len(ts_disk_lt))],
+        dtype=bool,
+    )
+    disk_ml_fire = apply_for_duration(ts_disk_lt, disk_eta_cond, for_s=120.0)
+    disk_st_fire = apply_for_duration(ts_disk_lt, disk_vals > 0.90, for_s=120.0)
+    disk_trial = measure_trial_from_traces("disk-full-slow", disk_t0, ts_disk_lt, disk_ml_fire, disk_st_fire)
 
-    res_model = FirstOrderResidualModel(ResidualConfig(for_duration_s=30.0))
-    res_model.fit(ts_gpu[:450], util_gpu[:450], temp_gpu[:450])
-    _, _, _, gpu_ml_firing = res_model.score_series(ts_gpu, util_gpu, temp_gpu)
-    gpu_static_firing = apply_for_duration(ts_gpu, temp_gpu > 85.0, for_s=120.0)  # GpuOverheat > 85C, for: 2m
-    gpu_trial = measure_trial_from_traces("gpu-overheat", fault_t0, ts_gpu, gpu_ml_firing, gpu_static_firing)
+    #    (b) mem-leak: gradual host RAM leak from 48% -> 94% over 10m (Theil-Sen ETA < 2h, for: 2m vs >90%, for: 3m)
+    ts_mem_lt = t0 + np.arange(0, 35, dtype=np.float64) * 60.0
+    mem_t0 = float(ts_mem_lt[12])
+    mem_vals = np.where(
+        ts_mem_lt < mem_t0,
+        0.48 + rng.normal(0.0, 0.002, len(ts_mem_lt)),
+        np.clip(0.48 + (0.46 / 10.0) * ((ts_mem_lt - mem_t0) / 60.0), 0.48, 0.94),
+    )
+    mem_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.50))
+    mem_eta_cond = np.array(
+        [mem_fc.predict_at(ts_mem_lt[: i + 1], mem_vals[: i + 1], target=0.95).eta_seconds < 7200.0 for i in range(len(ts_mem_lt))],
+        dtype=bool,
+    )
+    mem_ml_fire = apply_for_duration(ts_mem_lt, mem_eta_cond, for_s=120.0)
+    mem_st_fire = apply_for_duration(ts_mem_lt, mem_vals > 0.90, for_s=180.0)
+    mem_trial = measure_trial_from_traces("mem-leak", mem_t0, ts_mem_lt, mem_ml_fire, mem_st_fire)
+
+    #    (c) db-degrade: PostgreSQL emits Loki ERROR logs + 56% container RAM for 3.5m before DB stops at +210s
+    ts_db = t0 + np.arange(0, 120, dtype=np.float64) * 60.0
+    db_t0 = float(ts_db[90])
+    db_err = np.where((ts_db >= db_t0) & (ts_db < db_t0 + 240.0), 18.0, 0.0)
+    db_tot = np.where((ts_db >= db_t0) & (ts_db < db_t0 + 240.0), 50.0, 10.0)
+    db_cpu = np.where((ts_db >= db_t0) & (ts_db < db_t0 + 240.0), 0.36, 0.22)
+    db_mem = np.where((ts_db >= db_t0) & (ts_db < db_t0 + 240.0), 0.56, 0.28)
+    mm_db = MultimodalIsolationForest(MultimodalConfig(for_duration_s=60.0))
+    mm_db.fit(ts_db[:85], db_err[:85], db_tot[:85], db_cpu[:85], db_mem[:85])
+    _, _, _, _, db_ml_fire = mm_db.score_series(ts_db, db_err, db_tot, db_cpu, db_mem)
+    # WorkloadDatabaseDown fires 60s after DB crashes at db_t0 + 240s -> db_t0 + 300s (5m)
+    db_st_fire = ts_db >= (db_t0 + 300.0)
+    db_trial = measure_trial_from_traces("db-degrade", db_t0, ts_db, db_ml_fire, db_st_fire)
 
     # 4. Forecast ETA accuracy & burst immunity (disk-full-slow 25m ramp + temporary burst trace)
     ts_disk = t0 + np.arange(0, 60, dtype=np.float64) * 60.0
@@ -203,7 +279,6 @@ def run_reference_suite(seed: int = 42) -> dict:
     )
     disk_ramp = np.clip(disk_ramp, 0.0, 0.99)
 
-    # Temporary burst trace: disk sits at 45%, spikes to 62% for 2 minutes, then file is deleted back to 45%
     disk_burst = np.full(30, 0.45, dtype=np.float64) + rng.normal(0.0, 0.001, 30)
     disk_burst[15:17] = [0.55, 0.63]
     ts_burst = t0 + np.arange(0, 30, dtype=np.float64) * 60.0
@@ -225,16 +300,20 @@ def run_reference_suite(seed: int = 42) -> dict:
         alert_horizon_s=7200.0,
     )
 
+    nab_dict = {
+        det: {prof: rep.normalized_score for prof, rep in profs.items()}
+        for det, profs in moni_nab_scores.items()
+    }
+    # Keep alias key `fourier_seasonal` pointing to Step 1 for backwards compatibility with existing callers
+    nab_dict["fourier_seasonal"] = nab_dict["step1_metric_only"]
+
     return {
-        "moni_nab": {
-            det: {prof: rep.normalized_score for prof, rep in profs.items()}
-            for det, profs in moni_nab_scores.items()
-        },
+        "moni_nab": nab_dict,
         "quiet_48h_fp": {
             "quiet_hours": quiet_fp.quiet_hours,
             "by_detector": quiet_fp.by_detector,
         },
-        "lead_time": summarize_lead_times([gpu_trial]),
+        "lead_time": summarize_lead_times([disk_trial, mem_trial, db_trial]),
         "eta_forecast": {
             k: {
                 "mae_s": v.mae_s,

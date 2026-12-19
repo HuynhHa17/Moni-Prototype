@@ -75,14 +75,16 @@ def theil_sen_fit(
 
 @dataclass(frozen=True)
 class TheilSenConfig:
+    fast_window_s: float = 360.0        # 6m: locks onto active ramps in 4m while rejecting 1-2m bursts
     short_window_s: float = 900.0       # 15m: catches 15-60m ramps (disk-full-slow, container leak)
     long_window_s: float = 10800.0      # 3h: catches slow multi-hour creeps (TSDB, slow disk fill)
+    min_fast_points: int = 6
     min_short_points: int = 6
     min_long_points: int = 18
     floor_value: float = 0.25           # ignore empty disks/RAM below 25% when growing toward 1.0
     ceiling_value: float = 1e18         # for depleting metrics (CPU credits), only forecast below ceiling
     max_eta_s: float = 172800.0         # cap reported finite ETA at 48h (above = inf / safe)
-    tail_continuation_ratio: float = 0.25  # recent 1/3 tail must keep >= 25% of window slope (blocks step-ups)
+    tail_continuation_ratio: float = 0.25  # recent tail must keep >= 25% of window slope (blocks step-ups)
 
 
 @dataclass(frozen=True)
@@ -122,9 +124,9 @@ class TheilSenForecaster:
         if not math.isfinite(p50):
             return math.inf, 0.0, y_latest
 
-        # Check recent tail (last 1/3 of window, at least 300s) to block one-time step changes
+        # Check recent tail (last 1/3 of window, at least 180s) to block one-time step changes
         # such as `docker pull` or initial service memory allocation that already flattened out.
-        tail_span = max(300.0, window_s / 3.0)
+        tail_span = max(180.0, window_s / 3.0)
         t_mask = tw >= now - tail_span
         tail_ok = True
         if int(np.sum(t_mask)) >= 4 and self.cfg.tail_continuation_ratio > 0.0:
@@ -173,6 +175,17 @@ class TheilSenForecaster:
         if (not growing) and y_latest > self.cfg.ceiling_value:
             return ExhaustionForecast(True, y_latest, 0.0, math.inf, "none")
 
+        fast_eta, fast_slope, fast_est = self._window_eta(
+            ts, ys, now, self.cfg.fast_window_s, self.cfg.min_fast_points, target, growing, 5e-5
+        )
+        # Fast 6m window requires sustained consecutive step consistency (>= len-2 steps moving toward target)
+        # so 1-2 minute noisy bursts can never trigger a fast-window false alarm.
+        f_mask = ts >= now - self.cfg.fast_window_s
+        if int(np.sum(f_mask)) >= self.cfg.min_fast_points:
+            diffs = np.diff(ys[f_mask])
+            consistent_steps = int(np.sum(diffs > 0.0)) if growing else int(np.sum(diffs < 0.0))
+            if consistent_steps < max(4, len(diffs) - 1):
+                fast_eta = math.inf
         short_eta, short_slope, short_est = self._window_eta(
             ts, ys, now, self.cfg.short_window_s, self.cfg.min_short_points, target, growing, 1e-9
         )
@@ -182,6 +195,8 @@ class TheilSenForecaster:
 
         if math.isfinite(short_eta) and short_eta <= self.cfg.max_eta_s:
             return ExhaustionForecast(True, short_est, short_slope, short_eta, "short")
+        if math.isfinite(fast_eta) and fast_eta <= self.cfg.max_eta_s:
+            return ExhaustionForecast(True, fast_est, fast_slope, fast_eta, "fast")
         if math.isfinite(long_eta) and long_eta <= self.cfg.max_eta_s:
             return ExhaustionForecast(True, long_est, long_slope, long_eta, "long")
         return ExhaustionForecast(True, short_est, short_slope, math.inf, "none")

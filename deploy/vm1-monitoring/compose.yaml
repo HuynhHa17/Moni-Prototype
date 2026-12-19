@@ -240,7 +240,8 @@ services:
     command:
       - /config/config.yml
 
-  # ML-01 (Step 1): incremental 48h@1m ring store + Residual & Theil-Sen/Fourier scorer (:8082).
+  # ML-01 & ML-02: incremental 48h@1m ring store + Residual, Theil-Sen/Fourier & Multi-Modal
+  # Metric + Loki LogQL Isolation Forest scorer (:8082).
   # Hardened: read-only rootfs, all Linux capabilities dropped, keyword PG auth (no DSN URL injection).
   moni-ml:
     build: ../../src/ml
@@ -259,10 +260,13 @@ services:
     depends_on:
       prometheus:
         condition: service_started
+      loki:
+        condition: service_started
       postgres:
         condition: service_healthy
     environment:
       PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
       MONI_ML_PG_HOST: postgres
       MONI_ML_PG_PORT: "5432"
       MONI_ML_PG_DB: "${POSTGRES_DB:-moni_history}"
