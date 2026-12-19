@@ -176,11 +176,11 @@ src/
     core/               models, dag, correlator, correlation, evidence, watermark, clock
     storage/            store, noc_store, reconciler, prom_evidence
     delivery/           telegram, cards, notifier, noc (ACK/CLOSE poller), payload, metrics
-    sql/, tests/        lược đồ PostgreSQL/SQLite & 260+ bài kiểm thử pipeline
+    sql/, tests/        lược đồ PostgreSQL 16 & 260+ bài kiểm thử pipeline
   ml/               Dịch vụ học máy moni-ml (IsolationForest đa chiều Metric + Log Loki):
-    collectors/         prom_client, loki_client, pg_mask (lọc test_windows chống ngộ độc)
+    collectors/         prom_client, loki_client, pg_mask (đọc chỉ-đọc test_windows từ PostgreSQL)
     models/             multimodal_iforest (IsolationForest chuẩn), baseline (zscore_6h)
-    storage/            ring_store (bộ đệm vòng SQLite 48h)
+    storage/            ring_store (bộ đệm vòng cục bộ /data lưu trượt 48h)
     eval/, tests/       bộ chấm NAB, Moni-NAB, Lead-time, FP/24h & kịch bản chạy tự động
   agents/           deadman.py (công tắc người chết EC2), gpu_sim.py
   tools/            render_targets.py, discover_inventory.py (khám phá CMDB/Docker & benchmark 500 máy)
