@@ -77,6 +77,27 @@ def _window_extreme(prom_url: str, expr: str, lo: float, hi: float) -> float | N
     return float(min(vals) if expr.lstrip().startswith("min(") else max(vals))
 
 
+MIN_TRIAL_S = 60.0
+
+
+def trial_exclusion_reasons(windows, details) -> list[str]:
+    """ML-05: why a trial cannot count ("" = valid). Too short (aborted), overlapping another
+    trial (two faults at once), or the ML model was not ready during it (cold start)."""
+    out = []
+    for i, tw in enumerate(windows):
+        why = []
+        if tw.ended_at - tw.started_at < MIN_TRIAL_S:
+            why.append(f"ngắn hơn {MIN_TRIAL_S:.0f} s")
+        if any(j != i and o.started_at < tw.ended_at and tw.started_at < o.ended_at
+               for j, o in enumerate(windows)):
+            why.append("chồng với lần thử khác")
+        ready = details[i].get("model_ready_max") if i < len(details) else None
+        if ready is not None and ready < 1.0:
+            why.append("mô hình chưa sẵn sàng")
+        out.append(", ".join(why))
+    return out
+
+
 def explain_trials(prom_url: str, trials, windows, episodes) -> list[dict]:
     """ML-04: one row per trial with when each alert fired and, for misses, why."""
     rows = []
@@ -130,12 +151,20 @@ def run_live_evaluation(
     hours: float = 48.0,
     loki_url: str = "",
     include_simulated: bool = False,
+    start_at: float | None = None,
+    end_at: float | None = None,
+    train_until: float | None = None,
 ) -> dict:
-    """Evaluate Moni-NAB (Mốc 0 vs Bước 1 vs Bước 2), lead-time & quiet FP/24h on live lab data."""
+    """Evaluate Moni-NAB (Mốc 0 vs Bước 1 vs Bước 2), lead-time & quiet FP/24h on live lab data.
+
+    ML-05: ``start_at``/``end_at`` fix the window so a rerun gives the same numbers;
+    ``train_until`` switches Moni-NAB to walk-forward (fit before it, score after it).
+    """
     from collectors.pg_mask import PgMaskReader
 
-    now = time.time()
-    start_s = now - hours * 3600.0
+    now = float(end_at) if end_at is not None else time.time()
+    start_s = float(start_at) if start_at is not None else now - hours * 3600.0
+    hours = (now - start_s) / 3600.0
 
     test_windows: list[TestWindow] = []
     excluded_ranges: list[tuple[float, float]] = []
@@ -152,9 +181,10 @@ def run_live_evaluation(
                        run_id, trial
                 FROM test_windows
                 WHERE COALESCE(ended_at, NOW()) >= to_timestamp(%s)
+                  AND started_at <= to_timestamp(%s)
                 ORDER BY started_at
                 """,
-                (start_s,),
+                (start_s, now),
             )
             for scen, s_ep, e_ep, run_id, trial in cur.fetchall():
                 test_windows.append(TestWindow(str(scen), float(s_ep), float(e_ep), str(run_id or ""), trial))
@@ -174,10 +204,10 @@ def run_live_evaluation(
                 """
                 SELECT alertname, EXTRACT(EPOCH FROM starts_at), COALESCE(host, ''), COALESCE(service, '')
                 FROM episodes
-                WHERE starts_at >= to_timestamp(%s)
+                WHERE starts_at >= to_timestamp(%s) AND starts_at <= to_timestamp(%s)
                 ORDER BY starts_at
                 """,
-                (start_s,),
+                (start_s, now),
             )
             for alertname, st, host, svc in cur.fetchall():
                 name_s = str(alertname)
@@ -215,8 +245,17 @@ def run_live_evaluation(
         measure_trial_from_episodes(tw.scenario, tw.started_at, tw.ended_at, episodes)
         for tw in eligible_windows
     ]
-    lead_summary = summarize_lead_times(trials)
     trial_details = explain_trials(prom_url, trials, eligible_windows, episodes)
+    # ML-05: lead time only from valid trials; every excluded trial says why.
+    reasons = trial_exclusion_reasons(eligible_windows, trial_details)
+    for row, why in zip(trial_details, reasons):
+        row["excluded"] = why
+    valid = [i for i, why in enumerate(reasons) if not why]
+    trials_all = trials
+    trials = [trials_all[i] for i in valid]
+    eligible_all = eligible_windows
+    eligible_windows = [eligible_all[i] for i in valid]
+    lead_summary = summarize_lead_times(trials)
 
     # 2. Quiet-period false positives per 24h
     quiet_report = evaluate_quiet_episodes(start_s, now, episodes_by_rule, excluded_ranges)
@@ -305,6 +344,8 @@ def run_live_evaluation(
 
         def _clean_mask_for(ts_arr: np.ndarray) -> np.ndarray:
             mask = np.ones(len(ts_arr), dtype=bool)
+            if train_until is not None:
+                mask &= ts_arr < float(train_until)  # ML-05 walk-forward: learn only from the past
             for lo, hi in excluded_ranges:
                 mask &= ~((ts_arr >= lo) & (ts_arr <= hi))
             return mask
@@ -417,19 +458,25 @@ def run_live_evaluation(
             f_mm_full[sub] = f_mm_sub
             return f_mm_full
 
-        scores = evaluate_moni_nab(
-            corpus,
-            non_sim_windows,
-            {
-                "zscore_6h": _det_moc0,
-                "predict_linear_15m": _det_predict_linear,
-                "static_plus_logql": _det_static_plus_logql,
-                "step1_metric_only": _det_step1,
-                "step1_plus_logql": _det_step1_plus_logql,
-                "step2_metric_plus_loki": _det_step2,
-                "step2_predict_linear": _det_step2_predict_linear,
-            },
-        )
+        detectors = {
+            "zscore_6h": _det_moc0,
+            "predict_linear_15m": _det_predict_linear,
+            "static_plus_logql": _det_static_plus_logql,
+            "step1_metric_only": _det_step1,
+            "step1_plus_logql": _det_step1_plus_logql,
+            "step2_metric_plus_loki": _det_step2,
+            "step2_predict_linear": _det_step2_predict_linear,
+        }
+        nab_windows = non_sim_windows
+        if train_until is not None:
+            # score only after the split: flags and ground truth before it do not count
+            split = float(train_until)
+            nab_windows = [tw for tw in non_sim_windows if tw.started_at >= split]
+            detectors = {
+                name: (lambda fn: (lambda s: fn(s) & (s.timestamps >= split)))(fn)
+                for name, fn in detectors.items()
+            }
+        scores = evaluate_moni_nab(corpus, nab_windows, detectors)
         nab_out = {
             det: {p: r.normalized_score for p, r in profs.items()}
             for det, profs in scores.items()
@@ -445,7 +492,16 @@ def run_live_evaluation(
             sc: sum(1 for tw in eligible_windows if tw.scenario == sc)
             for sc in sorted({tw.scenario for tw in eligible_windows})
         },
-        "moni_nab_fit": "in-sample: Fourier/IsolationForest fit and scored on the same lookback window",
+        "moni_nab_fit": (
+            "in-sample: Fourier/IsolationForest fit and scored on the same window" if train_until is None
+            else "walk-forward: fit on data before train_until, scored after it"),
+        "window_utc": [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_s)),
+                       time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))],
+        "train_until_utc": None if train_until is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(train_until)),
+        "excluded_trials": [
+            {"run_id": r["run_id"], "scenario": r["scenario"], "why": r["excluded"]}
+            for r in trial_details if r.get("excluded")
+        ],
         "simulated_trials_excluded": simulated_trials_excluded,
         "pre_ml_trials_excluded": pre_ml_trials_excluded,
         "lead_time": lead_summary,
@@ -460,6 +516,17 @@ def run_live_evaluation(
     }
 
 
+def _parse_when(value: str | None) -> float | None:
+    """UTC ISO 8601 ('2026-12-19T09:00:00Z') or epoch seconds -> epoch seconds."""
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        from datetime import datetime, timezone
+        return datetime.strptime(value.rstrip("Z"), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Moni-ML evaluation & NAB benchmark suite")
     parser.add_argument("--self-check", action="store_true", help="Run deterministic non-GPU benchmark verification")
@@ -469,6 +536,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--loki-url", default="", help="Loki base URL (defaults to LOKI_URL env or http://loki:3100)")
     parser.add_argument("--pg-dsn", default="", help="PostgreSQL DSN (read-only grafana_ro)")
     parser.add_argument("--hours", type=float, default=48.0, help="Lookback window in hours for --live")
+    parser.add_argument("--start", help="ML-05: fixed window start (UTC ISO like 2026-12-19T09:00:00Z, or epoch)")
+    parser.add_argument("--end", help="ML-05: fixed window end (UTC ISO or epoch); default now")
+    parser.add_argument("--train-until", help="ML-05: walk-forward split (UTC ISO or epoch)")
     parser.add_argument("--out", type=Path, help="ML-03: also write the --live JSON report to this file")
     parser.add_argument(
         "--include-simulated",
@@ -507,6 +577,9 @@ def main(argv: list[str] | None = None) -> int:
             args.hours,
             loki_url=args.loki_url,
             include_simulated=args.include_simulated,
+            start_at=_parse_when(args.start),
+            end_at=_parse_when(args.end),
+            train_until=_parse_when(args.train_until),
         )
         report["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         text = json.dumps(report, indent=2, ensure_ascii=False)
