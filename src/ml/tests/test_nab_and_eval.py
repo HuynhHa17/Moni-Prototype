@@ -159,3 +159,23 @@ class MoniNabAndMetricsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HonestBaselineTests(unittest.TestCase):
+    """ML-03: the report must carry the baselines a reviewer will ask about, not only z-score 6h."""
+
+    @classmethod
+    def setUpClass(cls):
+        from eval.run_nab import run_reference_suite
+        cls.report = run_reference_suite()
+
+    def test_reference_suite_reports_logql_and_predict_linear_baselines(self):
+        for name in ("static_plus_logql", "predict_linear_15m", "step1_plus_logql"):
+            with self.subTest(detector=name):
+                self.assertIn(name, self.report["moni_nab"])
+
+    def test_cli_has_out_flag_for_saving_live_reports(self):
+        from pathlib import Path
+        cli = (Path(__file__).resolve().parents[1] / "eval" / "cli.py").read_text(encoding="utf-8")
+        self.assertIn('"--out"', cli)
+        self.assertIn('"trials_per_scenario"', cli)
