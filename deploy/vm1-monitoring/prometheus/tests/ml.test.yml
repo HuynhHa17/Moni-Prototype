@@ -1,123 +1,26 @@
 rule_files:
-  - ../rules/resources.yml
-  - ../rules/anomaly.yml
   - ../rules/ml.yml
 
 evaluation_interval: 15s
 
 tests:
-  - name: GpuThermalAnomaly fires only when model_ready is 1 and residual exceeds thresholds
-    interval: 15s
-    input_series:
-      - series: 'up{job="gpu",host="workload-vm2",instance="vm2:9400"}'
-        values: '1+0x20'
-      - series: 'moni_ml_model_ready{model="gpu_thermal",host="workload-vm2",gpu="0",service="gpu-sim"}'
-        # '0x3' = 4 samples of 0 (0s..45s), so ready from 1m; '0x4' would be 5 samples (ready from 1m15s)
-        values: '0x3 1+0x17'
-      - series: 'moni_ml_gpu_temp_residual_zscore{host="workload-vm2",gpu="0",service="gpu-sim"}'
-        values: '6.5+0x20'
-      - series: 'moni_ml_gpu_temp_residual_celsius{host="workload-vm2",gpu="0",service="gpu-sim"}'
-        values: '12.0+0x20'
-    alert_rule_test:
-      # At 30s model_ready is still 0 -> must stay silent during cold start
-      - eval_time: 45s
-        alertname: GpuThermalAnomaly
-        exp_alerts: []
-      # Model becomes ready at 1m (sample 4); after 30s for: duration -> fires at 1m30s with service=gpu-sim
-      - eval_time: 1m30s
-        alertname: GpuThermalAnomaly
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              moni_state: anomaly
-              type: service
-              host: workload-vm2
-              gpu: "0"
-              service: gpu-sim
-            exp_annotations:
-              summary: "Nhiệt độ GPU 0 trên workload-vm2 cao bất thường so với mức tải"
-              description: "Phần dư nhiệt độ của GPU 0 vượt trên 6 °C và lệch 6.5 MAD z-score so với mô hình quán tính nhiệt theo GPU_UTIL liên tục 30 giây, thường là dấu hiệu quạt hoặc tản nhiệt gặp sự cố trước khi chạm ngưỡng tĩnh 85 °C."
-              action: "Kiểm tra tốc độ quạt, luồng gió, SM clock và nhiệt độ thực tế của GPU 0 trên workload-vm2 bằng nvidia-smi và đối chiếu đường kỳ vọng trên dashboard Dự báo ML."
-              dashboard: "/d/moni-ml/?var-host=workload-vm2"
-              runbook: "docs/alerts.md#gputhermalanomaly"
-
-  - name: DiskExhaustionForecast fires when the forecast ETA drops under 4 hours and stays quiet on +Inf
-    interval: 15s
-    input_series:
-      - series: 'up{job="node",host="workload-vm2",instance="vm2:9100"}'
-        values: '1+0x20'
-      - series: 'moni_ml_model_ready{model="disk_exhaustion",host="workload-vm2",mountpoint="/mnt/moni-disktest",device="/dev/loop0",fstype="ext4"}'
-        values: '1+0x20'
-      - series: 'moni_ml_disk_exhaustion_eta_seconds{host="workload-vm2",mountpoint="/mnt/moni-disktest",device="/dev/loop0",fstype="ext4"}'
-        values: '3600+0x20'
-      - series: 'moni_ml_model_ready{model="disk_exhaustion",host="workload-vm2",mountpoint="/",device="/dev/sda1",fstype="ext4"}'
-        values: '1+0x20'
-      - series: 'moni_ml_disk_exhaustion_eta_seconds{host="workload-vm2",mountpoint="/",device="/dev/sda1",fstype="ext4"}'
-        values: 'inf+0x20'
-    alert_rule_test:
-      - eval_time: 2m30s
-        alertname: DiskExhaustionForecast
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              moni_state: anomaly
-              type: noise
-              host: workload-vm2
-              mountpoint: /mnt/moni-disktest
-              device: /dev/loop0
-              fstype: ext4
-            exp_annotations:
-              summary: "Dự báo filesystem /mnt/moni-disktest trên workload-vm2 đầy trong dưới 4 giờ"
-              description: "Hồi quy tuyến tính 15 phút (predict_linear, có kiểm tra đuôi) ước tính /mnt/moni-disktest (/dev/loop0) sẽ chạm 100% dung lượng sau khoảng 1h 0m 0s nếu tốc độ tăng hiện tại tiếp diễn."
-              action: "Trên workload-vm2 chạy df -h /mnt/moni-disktest và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
-              dashboard: "/d/moni-ml/?var-host=workload-vm2"
-              runbook: "docs/alerts.md#diskexhaustionforecast"
-
-  - name: ContainerMemoryExhaustionForecast stays quiet during startup warm-up and fires once ready
-    interval: 15s
-    input_series:
-      - series: 'up{job="cadvisor",host="workload-vm2",instance="vm2:8081"}'
-        values: '1+0x20'
-      - series: 'moni_ml_model_ready{model="container_memory_exhaustion",host="workload-vm2",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
-        values: '0x4 1+0x16'
-      - series: 'moni_ml_container_memory_exhaustion_eta_seconds{host="workload-vm2",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
-        values: '1800+0x20'
-    alert_rule_test:
-      - eval_time: 45s
-        alertname: ContainerMemoryExhaustionForecast
-        exp_alerts: []
-      - eval_time: 2m15s
-        alertname: ContainerMemoryExhaustionForecast
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              moni_state: anomaly
-              type: noise
-              host: workload-vm2
-              container_label_com_docker_compose_project: moni-workload
-              container_label_com_docker_compose_service: postgres
-            exp_annotations:
-              summary: "Dự báo container postgres trên workload-vm2 chạm mem_limit trong dưới 1 giờ"
-              description: "Working set của moni-workload/postgres đang tăng đơn điệu sau pha khởi động và dự kiến chạm giới hạn OOM sau khoảng 30m 0s."
-              action: "Trên workload-vm2 chạy docker stats --no-stream, kiểm tra log của service trên dashboard moni-logs và xem xét xử lý rò rỉ RAM trước khi kernel kích hoạt OOM killer."
-              dashboard: "/d/moni-ml/?var-host=workload-vm2"
-              runbook: "docs/alerts.md#containermemoryexhaustionforecast"
-
-  - name: ServiceMultimodalAnomaly combines Loki error burst with Isolation Forest zscore and preserves DAG service label
+  - name: ServiceMultimodalAnomaly stays silent during cold start and fires when pure Isolation Forest exceeds threshold
     interval: 15s
     input_series:
       - series: 'up{job="node",host="workload-vm2",instance="vm2:9100"}'
         values: '1+0x20'
       - series: 'moni_ml_model_ready{model="multimodal_iforest",host="workload-vm2",log_service="postgres",service="postgres"}'
         values: '0x4 1+0x16'
-      - series: 'moni_ml_multimodal_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
-        values: '6.2+0x20'
-      - series: 'moni_ml_log_error_rate_per_minute{host="workload-vm2",log_service="postgres",service="postgres"}'
-        values: '8.0+0x20'
-      - series: 'moni_ml_log_subspace_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
-        values: '5.1+0x20'
-      - series: 'moni_ml_metric_subspace_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
-        values: '2.4+0x20'
+      - series: 'moni_ml_iforest_score{host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '0.68+0x20'
+      - series: 'moni_ml_iforest_zscore{host="workload-vm2",log_service="postgres",service="postgres"}'
+        values: '5.5+0x20'
+      - series: 'moni_ml_model_ready{model="multimodal_iforest",host="cloud-workload",log_service="caddy",service="caddy"}'
+        values: '1+0x20'
+      - series: 'moni_ml_iforest_score{host="cloud-workload",log_service="caddy",service="caddy"}'
+        values: '0.44+0x20'
+      - series: 'moni_ml_iforest_zscore{host="cloud-workload",log_service="caddy",service="caddy"}'
+        values: '0.3+0x20'
     alert_rule_test:
       - eval_time: 45s
         alertname: ServiceMultimodalAnomaly
@@ -133,8 +36,8 @@ tests:
               log_service: postgres
               service: postgres
             exp_annotations:
-              summary: "Bất thường đa chiều (Metric + Log Loki) tại dịch vụ postgres trên workload-vm2"
-              description: "Mô hình Isolation Forest kết hợp Prometheus và Loki phát hiện dịch vụ postgres trên workload-vm2 lệch 6.2 z-score khỏi vùng vận hành bình thường liên tục 1 phút."
-              action: "Mở dashboard moni-logs lọc host=workload-vm2 và service=postgres để kiểm tra dòng lỗi mới nhất, đồng thời đối chiếu điểm phân rã Log và Metric trên dashboard Dự báo ML."
+              summary: "Bất thường đa chiều (Isolation Forest: Metric + Log Loki) tại dịch vụ postgres trên workload-vm2"
+              description: "Mô hình Isolation Forest chuẩn kết hợp Prometheus và Loki phát hiện dịch vụ postgres trên workload-vm2 lệch 5.5 độ lệch chuẩn cô lập so với vùng vận hành sạch liên tục 1 phút."
+              action: "Mở dashboard moni-logs lọc host=workload-vm2 và service=postgres để kiểm tra dòng lỗi mới nhất, đồng thời đối chiếu điểm đóng góp Log và Metric trên dashboard Bất thường ML."
               dashboard: "/d/moni-ml/?var-host=workload-vm2"
               runbook: "docs/alerts.md#servicemultimodalanomaly"

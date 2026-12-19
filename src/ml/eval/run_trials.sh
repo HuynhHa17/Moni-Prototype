@@ -18,7 +18,7 @@ set -euo pipefail
 ROUNDS="${ROUNDS:-5}"
 GAP_S="${GAP_S:-600}"
 READY_TIMEOUT_S="${READY_TIMEOUT_S:-1800}"
-PROM_URL="${PROM_URL:-http://100.76.239.93:9090}"
+PROM_URL="${PROM_URL:-http://127.0.0.1:9090}"
 OUT_DIR="${OUT_DIR:-/home/moni/bench}"
 export VM2_SSH="${VM2_SSH:-vm2}"
 export EC2_SSH="${EC2_SSH:-ec2}"
@@ -53,7 +53,7 @@ echo "scenario,setting,start_utc,stop_utc,ready" > "$CSV"
 
 models_ready() {
   curl -s -G "$PROM_URL/api/v1/query" \
-    --data-urlencode 'query=min(moni_ml_model_ready{model=~"multimodal_iforest|memory_exhaustion|disk_exhaustion",host="workload-vm2"})' \
+    --data-urlencode 'query=max(moni_ml_model_ready{model="multimodal_iforest",host="workload-vm2"})' \
     | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "0")'
 }
 

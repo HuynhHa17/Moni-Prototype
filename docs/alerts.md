@@ -58,14 +58,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
 | EngineTelegramSendFailing | `collection` | critical | từ chối: `increase(moni_engine_telegram_errors_total{job="webhook",reason!~"network\|rate_limited"}[10m]) > 0`; mạng/429: `increase(...{reason=~"network\|rate_limited"}[2m]) > 0` | 5m | job, instance, reason |
 | EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
-| GpuThermalAnomaly | `service` | warning | `moni_ml_gpu_temp_residual_zscore > 4`, `moni_ml_gpu_temp_residual_celsius > 6`, `moni_ml_model_ready == 1` và `up{job="gpu"} == 1` | 30s | host, gpu, service=`gpu-sim` |
-| HostCpuSeasonalAnomaly | `noise` | warning | `moni_ml_cpu_seasonal_zscore > 3.5`, vượt nền Fourier 24h > 15 điểm %, `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 5m | host |
-| DiskExhaustionForecast | `noise` | warning | `moni_ml_disk_exhaustion_eta_seconds < 14400` (< 4 giờ, OLS 15 phút), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 2m | host, mountpoint, device, fstype |
-| MemoryExhaustionForecast | `noise` | warning | `moni_ml_memory_exhaustion_eta_seconds < 7200` (< 2 giờ chạm 95% RAM, OLS 15 phút), `moni_ml_model_ready == 1` | 2m | host |
-| ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, OLS 15 phút), `moni_ml_model_ready == 1` | 1m | host, project, service Compose |
-| CloudCreditExhaustionForecast | `noise` | warning | `moni_ml_cloud_credit_exhaustion_eta_seconds < 7200` (< 2 giờ cạn về 0, Theil-Sen), `moni_ml_model_ready == 1` | 3m | host, node=`cloud-workload`, path=`public_api` |
-| HttpLatencyAnomaly | `service` | warning | `moni_ml_http_latency_zscore > 4`, vượt nền > 80 ms, `moni_ml_model_ready == 1`, `probe_success == 1` | 2m | host, service, path |
-| ServiceMultimodalAnomaly | `service` | warning | `moni_ml_multimodal_zscore > 4.5` (Isolation Forest kết hợp Prometheus + Loki LogQL), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 1m | host, log_service, service (nếu thuộc nút DAG) |
+| ServiceMultimodalAnomaly | `service` | warning | `moni_ml_iforest_score >= 0.58`, `moni_ml_iforest_zscore > 4.0` (Isolation Forest chuẩn kết hợp Prometheus + Loki LogQL), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 1m | host, log_service, service (nếu thuộc nút DAG) |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
@@ -583,66 +576,10 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
 - **Hết cảnh báo:** khi Caddy gia hạn xong và chứng chỉ mới còn từ 14 ngày trở lên.
 - **Cơ sở tham số:** `< 14` ngày, `for: 10m` — **C**: Caddy gia hạn khi còn khoảng 1/3 thời hạn (`renewal_window_ratio` mặc định 0.3333 theo tài liệu directive `tls` của Caddy: khoảng 30 ngày với chứng chỉ 90 ngày), nên dưới 14 ngày là gia hạn đã thất bại nhiều lần.
 
-## GpuThermalAnomaly
-
-- **Quan sát:** nhiệt độ thực tế của GPU cao hơn giá trị kỳ vọng theo mô hình quán tính nhiệt bậc 1 (`FirstOrderResidualModel` trong `moni-ml`, học trực tuyến hằng số thời gian `tau` từ `DCGM_FI_DEV_GPU_UTIL`) trên `6 °C` và vượt `4` MAD z-score liên tục 30 giây. Nhãn `service="gpu-sim"` đưa cảnh báo về đúng nút DAG **`gpu-0`**.
-- **Kiểm tra đầu tiên:** tốc độ quạt, luồng gió, SM clock và nhiệt độ GPU trên dashboard `moni-ml` và `moni-gpu`; phát hiện lỗi quạt kẹt ngay cả khi GPU đang rảnh (`~45 °C`, sớm hơn nhiều phút so với ngưỡng tĩnh `GpuOverheat > 85 °C`).
-- **Không kết luận:** GPU đã dừng hoặc giảm xung nếu nhiệt độ tuyệt đối còn thấp; nếu sau đó xảy ra `GpuLost`, Engine tự động gắn cảnh báo này vào dòng **Dấu hiệu từ trước** (khối E3).
-- **Hết cảnh báo:** khi phần dư nhiệt độ quay về dải nền theo mức tải.
-- **Cơ sở tham số:** `z > 4`, phần dư `> 6 °C`, `for: 30s` — **Đ** — đặt tạm, kiểm chứng độ sớm (lead-time) và điểm NAB qua `src/ml/eval/`.
-
-## HostCpuSeasonalAnomaly
-
-- **Quan sát:** CPU trung bình 5 phút của host vượt đường nền chu kỳ Fourier 24 giờ (fit bằng Huber IRLS sau khi đã lọc bỏ các khung giờ thử nghiệm `test_window_ranges` của `demo.sh`) trên 15 điểm phần trăm và `> 3.5` MAD z-score liên tục 5 phút.
-- **Kiểm tra đầu tiên:** chạy `top` hoặc `ps -eo pid,comm,%cpu --sort=-%cpu | head` trên host đích; đối chiếu dải băng nền 24h trên dashboard `moni-ml`.
-- **Không kết luận:** dịch vụ trên host đã lỗi nếu các probe HTTP/DB vẫn đạt.
-- **Hết cảnh báo:** khi CPU 5 phút trở lại trong dải băng chu kỳ của khung giờ hiện tại.
-- **Cơ sở tham số:** `z > 3.5`, chênh `> 0.15`, `for: 5m` — **Đ** — đối chứng trực tiếp với `CpuUsageAnomaly` (z-score 6h) trên bộ đo NAB và Moni-NAB.
-
-## DiskExhaustionForecast
-
-- **Quan sát:** bộ dự báo kháng nhiễu hai cửa sổ `TheilSenForecaster` (`15m` và `3h`, kèm cổng đơn điệu phân vị độ dốc `p25 > 0` và mức sàn 30%) ước tính filesystem sẽ chạm 100% trong dưới 4 giờ (`14400 s`).
-- **Kiểm tra đầu tiên:** trên host chạy `df -h` và tìm thư mục tăng dung lượng liên tục; đối chiếu đường ETA trên dashboard `moni-ml`.
-- **Không kết luận:** đĩa đã đầy ngay lúc này; các đợt ghi rồi xóa file tạm ngắn hạn được bước kiểm tra đuôi lọc bỏ để tránh báo giả như `predict_linear` OLS.
-- **Hết cảnh báo:** khi tốc độ tăng đĩa dừng lại hoặc dung lượng trống được giải phóng (`ETA` về `+Inf` hoặc `>= 4h`).
-- **Cơ sở tham số:** `ETA < 14400 s` (4 giờ), sàn `30%`, `for: 2m` — **Đ** — đo sai số MAE/MedAE qua kịch bản `disk-full-slow` và `src/ml/eval/forecast_eval.py`.
-
-## MemoryExhaustionForecast
-
-- **Quan sát:** hồi quy tuyến tính 15 phút (predict_linear) dự báo tỷ lệ RAM đã dùng của host (đã qua mức sàn 50%) đang tăng đơn điệu và sẽ chạm ngưỡng cạn kiệt 95% trong dưới 2 giờ (`7200 s`).
-- **Kiểm tra đầu tiên:** trên host chạy `free -h`, `ps -eo pid,comm,%mem --sort=-%mem | head` và `docker stats --no-stream` để cô lập tiến trình rò rỉ bộ nhớ trước khi chạm `HostHighMemory` (90%) hoặc `HostOomKill`.
-- **Không kết luận:** đã xảy ra OOM kill ở thời điểm hiện tại.
-- **Hết cảnh báo:** khi xu hướng tăng RAM chấm dứt (`ETA >= 7200 s` hoặc `+Inf`).
-- **Cơ sở tham số:** `ETA < 7200 s` (2 giờ), sàn `50%`, `for: 2m` — **Đ** — đo độ sớm qua `src/ml/eval/lead_time.py`.
-
-## ContainerMemoryExhaustionForecast
-
-- **Quan sát:** working set của một container có `mem_limit` hữu hạn đang tăng bền vững (trên mức sàn 45% limit) và hồi quy tuyến tính 15 phút dự báo chạm `100% mem_limit` trong dưới 1 giờ (`3600 s`). Giữ nguyên nhãn `container_label_com_docker_compose_service` nên cảnh báo của `postgres` trỏ đúng về nút **`workload-db`** trên DAG.
-- **Kiểm tra đầu tiên:** chạy `docker stats --no-stream` trên VM workload và xem log của container trên dashboard `moni-logs` để phát hiện rò rỉ bộ nhớ sớm trước khi container bị kernel giết OOM.
-- **Không kết luận:** container đã dừng hoặc đã vượt `mem_limit`.
-- **Hết cảnh báo:** khi working set ngừng tăng hoặc giảm xuống (`ETA >= 3600 s` hoặc `+Inf`).
-- **Cơ sở tham số:** `ETA < 3600 s` (1 giờ), sàn `45%`, `for: 1m` — **Đ** — kiểm chứng độ sớm trên kịch bản rò rỉ RAM / `container-oom`.
-
-## CloudCreditExhaustionForecast
-
-- **Quan sát:** quỹ `CPUCreditBalance` của máy AWS EC2 dòng burstable `t4g.micro` (khi đã xuống dưới 80 credit) đang bị đốt âm liên tục theo ước lượng Theil-Sen và dự kiến chạm `0` trong dưới 2 giờ (`7200 s`). Mang nhãn `node="cloud-workload"` nên gắn đúng nút Cloud trên DAG.
-- **Kiểm tra đầu tiên:** kiểm tra tiến trình ngốn CPU trên `cloud-workload` và theo dõi `CloudCpuStealHigh` trước khi máy bị AWS bóp xung nhịp về mức nền.
-- **Không kết luận:** EC2 đã bị bóp xung ngay thời điểm báo; đây là dự báo sớm trước `CloudCpuCreditsLow (< 20)`.
-- **Hết cảnh báo:** khi tải CPU trên EC2 giảm và tốc độ tích lũy credit dương trở lại.
-- **Cơ sở tham số:** `ETA < 7200 s` (2 giờ), trần xét `< 80` credit, `for: 3m` — **Đ** — đặt tạm, chờ đo thực nghiệm trên lab Cloud.
-
-## HttpLatencyAnomaly
-
-- **Quan sát:** thời gian phản hồi `probe_duration_seconds{job="http"}` của endpoint được giám sát (`cloud-ingress` qua Caddy trên EC2 hoặc `grafana` trên VM1) vượt giá trị kỳ vọng của mô hình `FourierSeasonalModel` trên `80 ms` và lệch trên `4` MAD z-score liên tục 2 phút trong khi `probe_success == 1`.
-- **Kiểm tra đầu tiên:** mở dashboard `moni-logs` và `moni-ml` theo `host` và `service` để đối chiếu độ trễ upstream, CPU/RAM và dòng log truy cập trước khi dịch vụ chuyển sang `ServiceHttpDown`.
-- **Không kết luận:** endpoint đã ngừng phục vụ; nếu sau đó xảy ra `ServiceHttpDown` tại `cloud-ingress`, Engine gắn cảnh báo này làm **Dấu hiệu từ trước** (E3).
-- **Hết cảnh báo:** khi độ trễ HTTP quay về dải băng kỳ vọng.
-- **Cơ sở tham số:** `z > 4`, chênh `> 0.08 s`, `for: 2m` — **Đ** — kiểm chứng qua bộ đo `src/ml/eval/`.
-
 ## ServiceMultimodalAnomaly
 
-- **Quan sát:** mô hình `MultimodalIsolationForest` (Bước 2 trong `moni-ml`) kết hợp 5 đặc trưng đồng bộ mỗi phút từ **Prometheus** (CPU host, RAM container/host hoặc độ trễ HTTP) và **Loki LogQL** (tốc độ dòng lỗi `error/fatal/5xx/auth-fail`, tỷ lệ lỗi trên tổng log, đột biến lưu lượng log của mọi dịch vụ trên VM1, VM2, EC2 — loại trừ `moni-chaos` và thiết bị mô phỏng `gpu-sim`) vượt `4.5` z-score liên tục 1 phút. Với các dịch vụ thuộc nút DAG (`postgres`/`postgres-exporter` → `workload-db`, `caddy` → `cloud-ingress`, `node-exporter`, `cadvisor`), nhãn `service` được gắn tự động; các dịch vụ cấp máy (`ssh`, `alloy`) quy về nút `host` mà không sinh cảnh báo lệch topology.
-- **Kiểm tra đầu tiên:** mở dashboard `moni-logs` với `host` và `log_service` để đọc dòng lỗi vừa xuất hiện, đồng thời xem hai chỉ số phân rã `moni_ml_log_subspace_zscore` và `moni_ml_metric_subspace_zscore` trên dashboard `08 · Dự báo & Phát hiện Bất thường ML` để biết bất thường đến từ Log, Metric hay cả hai đồng thời.
+- **Quan sát:** mô hình `MultimodalIsolationForest` chuẩn (`sklearn.ensemble.IsolationForest`, điểm cô lập Liu-Ting-Zhou `s(x) = -score_samples(x) >= 0.58` và độ lệch chuẩn hóa `moni_ml_iforest_zscore > 4.0`) trên 5 đặc trưng đồng bộ mỗi phút từ **Prometheus** (CPU host, RAM container/host hoặc độ trễ HTTP) và **Loki LogQL** (tốc độ dòng lỗi `error/fatal/5xx/auth-fail`, tỷ lệ lỗi trên tổng log, lưu lượng log trên VM1, VM2, EC2 — loại trừ `moni-chaos` và `gpu-sim`) liên tục 1 phút. Với các dịch vụ thuộc nút DAG (`postgres`/`postgres-exporter` → `workload-db`, `caddy` → `cloud-ingress`, `node-exporter`, `cadvisor`), nhãn `service` được gắn tự động; các dịch vụ cấp máy (`ssh`, `alloy`) quy về nút `host` mà không sinh cảnh báo lệch topology.
+- **Kiểm tra đầu tiên:** mở dashboard `moni-logs` với `host` và `log_service` để đọc dòng lỗi vừa xuất hiện, đồng thời xem hai chỉ số giải thích `moni_ml_log_feature_zscore` và `moni_ml_metric_feature_zscore` trên dashboard `08 · Phát hiện Bất thường Đa chiều ML (Isolation Forest)` để biết độ lệch đến từ Log, Metric hay kết hợp cả hai.
 - **Không kết luận:** dịch vụ đã sập (`DOWN`); đây là dấu hiệu suy giảm đa chiều sớm trước khi dịch vụ treo hoặc crash (Engine tự gắn vào **Dấu hiệu từ trước** E3 nếu dịch vụ sập trong 30 phút kế tiếp).
-- **Hết cảnh báo:** khi tốc độ dòng lỗi trên Loki và áp lực tài nguyên trên Prometheus cùng hạ về vùng vận hành bình thường.
-- **Cơ sở tham số:** `z > 4.5`, `err_rate >= 3 dòng/phút` hoặc đồng thời `log_z >= 1.8 & metric_z >= 1.8`, `for: 1m` — **Đ** — đối chứng trực tiếp Bước 2 (Metric + Log) với Bước 1 (chỉ Metric) và Mốc 0 trong `src/ml/eval/`.
+- **Hết cảnh báo:** khi điểm cô lập `moni_ml_iforest_score` của dịch vụ hạ về vùng vận hành bình thường.
+- **Cơ sở tham số:** `iforest_score >= 0.58`, `iforest_zscore > 4.0`, `for: 1m` — **S/EVAL** — kiểm chứng walk-forward và độ sớm trên lab thật qua `src/ml/eval/`.

@@ -1,48 +1,25 @@
-"""Lead-time evaluator: how many seconds earlier Moni-ML alerts fire before static thresholds.
+"""Lead-time evaluator: how many seconds earlier Moni-ML Isolation Forest fires before static rules.
 
-Evaluates the four target fault scenarios specified in the research benchmark:
-- ``mem-high``:        ML memory forecast/anomaly vs ``HostHighMemory`` (>90%, for: 3m)
-- ``disk-full(-slow)``: ML ``DiskExhaustionForecast`` vs ``FilesystemAlmostFull`` (>90%, for: 2m)
-- ``gpu-overheat``:    ML ``GpuThermalAnomaly`` vs ``GpuOverheat`` (>85 degC, for: 2m)
-- ``container-oom``:   ML ``ContainerMemoryExhaustionForecast`` vs ``ContainerHighMemory`` / ``HostOomKill``
+Evaluates real non-GPU fault scenarios where multi-modal precursors precede hard failures:
+- ``db-degrade``:    ML ``ServiceMultimodalAnomaly`` vs ``WorkloadDatabaseDown`` / ``ContainerDown``
+- ``container-oom``: ML ``ServiceMultimodalAnomaly`` vs ``ContainerHighMemory`` / ``HostOomKill``
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
-from typing import Mapping, Sequence
+from typing import Sequence
 import numpy as np
 
 
-SIMULATED_SCENARIOS: frozenset[str] = frozenset({"gpu-overheat", "gpu_overheat", "gpu-ecc", "gpu_ecc", "gpu-lost", "gpu_lost"})
-SIMULATED_ALERTS: frozenset[str] = frozenset({"GpuOverheat", "GpuThermalAnomaly", "GpuEccDoubleBit", "GpuLost"})
+SIMULATED_SCENARIOS: frozenset[str] = frozenset({
+    "gpu-overheat", "gpu_overheat", "gpu-ecc", "gpu_ecc", "gpu-lost", "gpu_lost",
+})
+SIMULATED_ALERTS: frozenset[str] = frozenset({
+    "GpuOverheat", "GpuThermalAnomaly", "GpuEccDoubleBit", "GpuLost",
+})
 
 SCENARIO_ALERT_PAIRS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "mem-high": (
-        ("MemoryExhaustionForecast",),
-        ("HostHighMemory", "HostOomKill"),
-    ),
-    "mem-leak": (
-        ("MemoryExhaustionForecast",),
-        ("HostHighMemory", "HostOomKill"),
-    ),
-    "host_memory_leak": (
-        ("MemoryExhaustionForecast",),
-        ("HostHighMemory", "HostOomKill"),
-    ),
-    "disk-full": (
-        ("DiskExhaustionForecast",),
-        ("FilesystemAlmostFull",),
-    ),
-    "disk-full-slow": (
-        ("DiskExhaustionForecast",),
-        ("FilesystemAlmostFull",),
-    ),
-    "disk_slow_fill": (
-        ("DiskExhaustionForecast",),
-        ("FilesystemAlmostFull",),
-    ),
     "db-degrade": (
         ("ServiceMultimodalAnomaly",),
         ("WorkloadDatabaseDown", "ContainerHighMemory", "ContainerDown"),
@@ -51,17 +28,9 @@ SCENARIO_ALERT_PAIRS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("ServiceMultimodalAnomaly",),
         ("WorkloadDatabaseDown", "ContainerHighMemory", "ContainerDown"),
     ),
-    "cpu-anomaly": (
-        ("HostCpuSeasonalAnomaly",),
-        ("CpuUsageAnomaly", "HostHighCpu"),
-    ),
     "container-oom": (
-        ("ContainerMemoryExhaustionForecast", "ServiceMultimodalAnomaly"),
+        ("ServiceMultimodalAnomaly",),
         ("ContainerHighMemory", "HostOomKill", "ContainerRestarting", "ContainerDown"),
-    ),
-    "gpu-overheat": (
-        ("GpuThermalAnomaly",),
-        ("GpuOverheat",),
     ),
 }
 

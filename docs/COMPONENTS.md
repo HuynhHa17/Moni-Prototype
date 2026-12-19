@@ -20,7 +20,7 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 | `alloy` | compose (cả 3 máy), job | Đẩy log container và journald (`deadman`, `caddy` gồm access log, `ssh`, `moni-chaos`; nhãn `service` theo tên unit) vào Loki | `LogIngestionStopped` (tổng), `LogShipperDown` (từng máy) |
 | `cloudwatch-exporter` | compose | Số liệu EC2 từ AWS: status check, credit CPU (IAM user chỉ đọc, key trong file secret) | `ExporterDown` |
 | `cloud-api` | job | Scrape `cloudwatch-exporter` | `ExporterDown` |
-| `moni-ml` | compose | Bộ dự báo cạn kiệt (OLS 15 phút cho RAM, đĩa, container; Theil-Sen 3 giờ cho TSDB và CPU Credit), nền chu kỳ Fourier 24h, phần dư bậc 1 và Isolation Forest đa chiều ghép Prometheus + Loki LogQL trên cả 3 máy (lưu vòng 48h, lọc `test_window_ranges` và `dag_snapshots` qua `grafana_ro`) | `ExporterDown` |
+| `moni-ml` | compose | Mô hình chuẩn `IsolationForest` đa chiều (Prometheus Metrics + Loki LogQL) trên cả 3 máy VM1, VM2, EC2 (lưu vòng 48h, lọc `test_window_ranges` và `dag_snapshots` qua `grafana_ro`, phát dấu hiệu từ trước `ServiceMultimodalAnomaly` gắn E3 vào DAG) | `ExporterDown` |
 | `ml` | job | Scrape `moni-ml` (`:8082/metrics`, giới hạn `moni_ml_.*` qua `metric_relabel_configs`) | `ExporterDown` |
 | `moni-hb-a` | systemd timer | Báo healthchecks.io VM1 còn sống | healthchecks.io |
 

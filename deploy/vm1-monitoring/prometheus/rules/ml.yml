@@ -1,165 +1,16 @@
-# Step 1 Moni-ML alerts (ML-01): contextual residual anomaly detection & robust Theil-Sen
-# Time-to-Exhaustion / 24h Fourier seasonal baselines.
-# Every rule gates on moni_ml_model_ready == 1 (cold-start protection) and carries
+# Moni-ML (ML-01): single pure Multi-Modal Isolation Forest combining Prometheus metrics
+# and Loki LogQL streams across monitoring-vm1, workload-vm2, and cloud-workload.
+# Gated on moni_ml_model_ready == 1 (cold-start & warm-up protection) and carries
 # moni_state: anomaly so Correlation Engine folds early warnings into E3 precursors.
 groups:
-  - name: ml_anomalies_and_forecasts
+  - name: ml_multimodal_isolation_forest
     rules:
-      - alert: GpuThermalAnomaly
-        expr: |
-          (
-            moni_ml_gpu_temp_residual_zscore > 4
-            and
-            moni_ml_gpu_temp_residual_celsius > 6
-          )
-          and on(host, gpu, service) (moni_ml_model_ready{model="gpu_thermal"} == 1)
-          and on(host) (up{job="gpu"} == 1)
-        for: 30s
-        keep_firing_for: 2m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: service
-        annotations:
-          summary: "Nhiệt độ GPU {{ $labels.gpu }} trên {{ $labels.host }} cao bất thường so với mức tải"
-          description: "Phần dư nhiệt độ của GPU {{ $labels.gpu }} vượt trên 6 °C và lệch {{ $value | printf \"%.1f\" }} MAD z-score so với mô hình quán tính nhiệt theo GPU_UTIL liên tục 30 giây, thường là dấu hiệu quạt hoặc tản nhiệt gặp sự cố trước khi chạm ngưỡng tĩnh 85 °C."
-          action: "Kiểm tra tốc độ quạt, luồng gió, SM clock và nhiệt độ thực tế của GPU {{ $labels.gpu }} trên {{ $labels.host }} bằng nvidia-smi và đối chiếu đường kỳ vọng trên dashboard Dự báo ML."
-          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#gputhermalanomaly"
-
-      - alert: HostCpuSeasonalAnomaly
-        expr: |
-          (
-            moni_ml_cpu_seasonal_zscore > 3.5
-            and
-            (
-              avg by(host) (anomaly:node_cpu_usage:avg5m)
-              - on(host) moni_ml_cpu_expected_ratio
-            ) > 0.15
-          )
-          and on(host) (moni_ml_model_ready{model="cpu_seasonal"} == 1)
-          and on(host) (max by(host) (up{job="node"} == 1))
-        for: 5m
-        keep_firing_for: 5m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: noise
-        annotations:
-          summary: "CPU trên {{ $labels.host }} lệch mạnh khỏi đường nền chu kỳ 24 giờ"
-          description: "CPU trung bình 5 phút trên {{ $labels.host }} vượt mức nền Fourier 24 giờ hơn 15 điểm phần trăm ({{ $value | printf \"%.1f\" }} MAD z-score) liên tục 5 phút trên nền đã lọc sạch cửa sổ thử nghiệm."
-          action: "Trên {{ $labels.host }} chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để kiểm tra tiến trình bất thường và đối chiếu dải băng nền trên dashboard Dự báo ML."
-          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#hostcpuseasonalanomaly"
-
-      - alert: DiskExhaustionForecast
-        expr: |
-          (moni_ml_disk_exhaustion_eta_seconds < 14400)
-          and on(host, mountpoint, device, fstype) (moni_ml_model_ready{model="disk_exhaustion"} == 1)
-          and on(host) (max by(host) (up{job="node"} == 1))
-        for: 2m
-        keep_firing_for: 5m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: noise
-        annotations:
-          summary: "Dự báo filesystem {{ $labels.mountpoint }} trên {{ $labels.host }} đầy trong dưới 4 giờ"
-          description: "Hồi quy tuyến tính 15 phút (predict_linear, có kiểm tra đuôi) ước tính {{ $labels.mountpoint }} ({{ $labels.device }}) sẽ chạm 100% dung lượng sau khoảng {{ $value | humanizeDuration }} nếu tốc độ tăng hiện tại tiếp diễn."
-          action: "Trên {{ $labels.host }} chạy df -h {{ $labels.mountpoint }} và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
-          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#diskexhaustionforecast"
-
-      - alert: MemoryExhaustionForecast
-        expr: |
-          (moni_ml_memory_exhaustion_eta_seconds < 7200)
-          and on(host) (moni_ml_model_ready{model="memory_exhaustion"} == 1)
-          and on(host) (max by(host) (up{job="node"} == 1))
-        for: 2m
-        keep_firing_for: 5m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: noise
-        annotations:
-          summary: "Dự báo RAM trên {{ $labels.host }} chạm ngưỡng cạn kiệt trong dưới 2 giờ"
-          description: "Xu hướng tăng bộ nhớ bền vững theo hồi quy tuyến tính 15 phút dự báo RAM khả dụng của {{ $labels.host }} sẽ cạn xuống dưới 5% sau khoảng {{ $value | humanizeDuration }}."
-          action: "Trên {{ $labels.host }} chạy free -h và ps -eo pid,comm,%mem --sort=-%mem | head hoặc docker stats --no-stream để tìm tiến trình rò rỉ bộ nhớ."
-          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#memoryexhaustionforecast"
-
-      - alert: ContainerMemoryExhaustionForecast
-        expr: |
-          (moni_ml_container_memory_exhaustion_eta_seconds < 3600)
-          and on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service)
-            (moni_ml_model_ready{model="container_memory_exhaustion"} == 1)
-          and on(host) (max by(host) (up{job="cadvisor"} == 1))
-        for: 1m
-        keep_firing_for: 5m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: noise
-        annotations:
-          summary: "Dự báo container {{ $labels.container_label_com_docker_compose_service }} trên {{ $labels.host }} chạm mem_limit trong dưới 1 giờ"
-          description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} đang tăng đơn điệu sau pha khởi động và dự kiến chạm giới hạn OOM sau khoảng {{ $value | humanizeDuration }}."
-          action: "Trên {{ $labels.host }} chạy docker stats --no-stream, kiểm tra log của service trên dashboard moni-logs và xem xét xử lý rò rỉ RAM trước khi kernel kích hoạt OOM killer."
-          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#containermemoryexhaustionforecast"
-
-      - alert: CloudCreditExhaustionForecast
-        expr: |
-          (moni_ml_cloud_credit_exhaustion_eta_seconds < 7200)
-          and on(host, node, path) (moni_ml_model_ready{model="cloud_credit_exhaustion"} == 1)
-          and on() (max(up{job="cloud-api"}) == 1)
-        for: 3m
-        keep_firing_for: 5m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: noise
-        annotations:
-          summary: "Dự báo quỹ CPU Credits của EC2 {{ $labels.host }} cạn về 0 trong dưới 2 giờ"
-          description: "Theo tốc độ tiêu thụ Theil-Sen hiện tại, quỹ CPU Credit của máy burstable t4g.micro trên AWS dự kiến cạn sạch sau khoảng {{ $value | humanizeDuration }}, dẫn tới nguy cơ bóp xung nhịp CPU."
-          action: "Kiểm tra tiến trình chiếm CPU trên {{ $labels.host }} và đối chiếu biểu đồ CPU Steal cùng số dư CPUCreditBalance trên dashboard Cloud và dashboard Dự báo ML."
-          dashboard: "/d/moni-ml/?var-host=cloud-workload"
-          runbook: "docs/alerts.md#cloudcreditexhaustionforecast"
-
-      - alert: HttpLatencyAnomaly
-        expr: |
-          (
-            moni_ml_http_latency_zscore > 4
-            and
-            (
-              avg by(host, service, path) (probe_duration_seconds{job="http"})
-              - on(host, service, path) moni_ml_http_latency_expected_seconds
-            ) > 0.08
-          )
-          and on(host, service, path) (moni_ml_model_ready{model="http_latency"} == 1)
-          and on(host, service, path) (max by(host, service, path) (probe_success{job="http"} == 1))
-        for: 2m
-        keep_firing_for: 3m
-        labels:
-          severity: warning
-          moni_state: anomaly
-          type: service
-        annotations:
-          summary: "Độ trễ HTTP của {{ $labels.service }} trên {{ $labels.host }} tăng bất thường dù dịch vụ vẫn trả 200"
-          description: "Thời gian phản hồi HTTP của {{ $labels.service }} trên {{ $labels.host }} vượt nền kỳ vọng hơn 80 ms và lệch {{ $value | printf \"%.1f\" }} MAD z-score liên tục 2 phút trước khi dịch vụ sập hẳn."
-          action: "Kiểm tra tải CPU, RAM và dòng log truy cập của {{ $labels.service }} trên {{ $labels.host }} qua dashboard moni-logs và dashboard Dự báo ML."
-          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
-          runbook: "docs/alerts.md#httplatencyanomaly"
-
       - alert: ServiceMultimodalAnomaly
         expr: |
           (
-            moni_ml_multimodal_zscore > 4.5
+            moni_ml_iforest_score >= 0.58
             and
-            (
-              moni_ml_log_error_rate_per_minute >= 3
-              or
-              (moni_ml_log_subspace_zscore >= 1.8 and moni_ml_metric_subspace_zscore >= 1.8)
-            )
+            moni_ml_iforest_zscore > 4.0
           )
           and on(host, log_service) (moni_ml_model_ready{model="multimodal_iforest"} == 1)
           and on(host) (max by(host) (up{job="node"} == 1))
@@ -170,8 +21,8 @@ groups:
           moni_state: anomaly
           type: service
         annotations:
-          summary: "Bất thường đa chiều (Metric + Log Loki) tại dịch vụ {{ $labels.log_service }} trên {{ $labels.host }}"
-          description: "Mô hình Isolation Forest kết hợp Prometheus và Loki phát hiện dịch vụ {{ $labels.log_service }} trên {{ $labels.host }} lệch {{ $value | printf \"%.1f\" }} z-score khỏi vùng vận hành bình thường liên tục 1 phút."
-          action: "Mở dashboard moni-logs lọc host={{ $labels.host }} và service={{ $labels.log_service }} để kiểm tra dòng lỗi mới nhất, đồng thời đối chiếu điểm phân rã Log và Metric trên dashboard Dự báo ML."
+          summary: "Bất thường đa chiều (Isolation Forest: Metric + Log Loki) tại dịch vụ {{ $labels.log_service }} trên {{ $labels.host }}"
+          description: "Mô hình Isolation Forest chuẩn kết hợp Prometheus và Loki phát hiện dịch vụ {{ $labels.log_service }} trên {{ $labels.host }} lệch {{ $value | printf \"%.1f\" }} độ lệch chuẩn cô lập so với vùng vận hành sạch liên tục 1 phút."
+          action: "Mở dashboard moni-logs lọc host={{ $labels.host }} và service={{ $labels.log_service }} để kiểm tra dòng lỗi mới nhất, đồng thời đối chiếu điểm đóng góp Log và Metric trên dashboard Bất thường ML."
           dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#servicemultimodalanomaly"

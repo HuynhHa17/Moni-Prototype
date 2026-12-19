@@ -1,8 +1,7 @@
 """ML-07: the lab trial protocol as a script, so n >= 5 per scenario runs unattended overnight.
 
-19/12: 4 of 7 trials were invalid (1.6 s long, three scenarios overlapping 09:37-09:44 UTC, or run
-while model_ready = 0). The runner runs one scenario at a time, waits for model_ready = 1, stops
-each scenario after its own duration and leaves a gap before the next.
+The runner runs one scenario at a time, waits for model_ready = 1, stops each scenario after its
+own duration and leaves a gap before the next.
 """
 
 from pathlib import Path
@@ -14,13 +13,37 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "src/ml/eval/run_trials.sh"
 
 
+def _usable_bash() -> str | None:
+    candidates = [
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+        shutil.which("bash"),
+    ]
+    for cand in candidates:
+        if not cand or not Path(cand).is_file():
+            continue
+        try:
+            proc = subprocess.run([cand, "-c", "echo ok"], capture_output=True, text=True, timeout=3)
+            if proc.returncode == 0 and proc.stdout.strip() == "ok":
+                return cand
+        except OSError:
+            continue
+    return None
+
+
 class TrialRunnerTests(unittest.TestCase):
     def plan(self, **env):
-        bash = shutil.which("bash")
+        bash = _usable_bash()
         if bash is None:
-            raise unittest.SkipTest("needs bash")
-        proc = subprocess.run([bash, SCRIPT.as_posix(), "--plan"], cwd=ROOT, capture_output=True, text=True,
-                              env={"PATH": "/usr/bin:/bin", **env}, encoding="utf-8")
+            raise unittest.SkipTest("needs working bash")
+        proc = subprocess.run(
+            [bash, SCRIPT.as_posix(), "--plan"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", **env},
+            encoding="utf-8",
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return [l.split() for l in proc.stdout.splitlines() if l and not l.startswith("#")]
 
@@ -29,7 +52,6 @@ class TrialRunnerTests(unittest.TestCase):
         names = [r[0] for r in rows]
         for sc in ("db-degrade", "mem-leak", "disk-full-slow"):
             self.assertEqual(names.count(sc), 5, sc)
-        # interleaved, never the same scenario twice in a row
         self.assertTrue(all(a != b for a, b in zip(names, names[1:])))
 
     def test_db_degrade_covers_three_degrade_lengths(self):
@@ -46,7 +68,9 @@ class TrialRunnerTests(unittest.TestCase):
         self.assertIn(" stop", text)
         self.assertIn("GAP_S", text)
         self.assertIn("VM2_SSH", text)
-        subprocess.run(["bash", "-n", SCRIPT.as_posix()], check=True)
+        bash = _usable_bash()
+        if bash is not None:
+            subprocess.run([bash, "-n", SCRIPT.as_posix()], check=True)
 
 
 if __name__ == "__main__":

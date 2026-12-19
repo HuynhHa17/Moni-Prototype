@@ -1,16 +1,15 @@
-"""Moni-ML HTTP scorer & forecaster service (:8082, Step 1: Residual + Theil-Sen + Fourier).
+"""Moni-ML HTTP scorer (:8082): single pure Multi-Modal Isolation Forest (Prometheus + Loki).
 
-Hardened responsibilities:
-1. **Score loop (every 30s)**: pulls 60s-aligned incremental delta samples into ``/data/series.sqlite``
-   (with automatic one-time backfill for late-joining hosts), evaluates fitted models + step-change
-   immune Theil-Sen Time-to-Exhaustion (suppressing startup warm-up for containers < 15m old),
-   and updates the thread-safe ``/metrics`` snapshot.
+Focused responsibilities:
+1. **Score loop (every 30s)**: pulls 60s-aligned delta samples from Prometheus and Loki LogQL
+   into ``/data/series.sqlite`` (with automatic backfill for late-joining hosts and 3m startup
+   warm-up suppression), evaluates each service's fitted ``MultimodalIsolationForest``, and
+   publishes ``moni_ml_*`` metrics on ``:8082/metrics``.
 2. **Clean-fit & Service-Addition Adaptation loop (every 15m)**:
-   - Queries ``test_window_ranges`` and ``incidents`` from PostgreSQL (read-only ``grafana_ro``)
-     to mask out ``demo.sh`` trials and outages.
-   - Detects planned service additions / topology changes (from ``dag_snapshots`` updates or newly
-     created services on an established host) and automatically resets pre-change host baselines so
-     legitimate capacity additions are re-learned instead of triggering false anomaly alerts.
+   - Reads ``test_window_ranges`` and ``incidents`` from PostgreSQL (read-only ``grafana_ro``)
+     to mask out ``demo.sh`` fault injections and outages from training data.
+   - Detects newly deployed services or ``dag_snapshots`` topology changes and resets host
+     training cutoffs so capacity additions are re-learned instead of causing false alarms.
 """
 
 from __future__ import annotations
@@ -30,23 +29,14 @@ import numpy as np
 from collectors.loki_client import EXCLUDED_LOG_SERVICES, LokiClient
 from collectors.pg_mask import PgMaskReader, build_clean_mask
 from collectors.prom_client import PromClient
-from models.forecaster import (
-    FourierConfig,
-    FourierSeasonalModel,
-    TheilSenConfig,
-    TheilSenForecaster,
-    make_exhaustion_forecaster,
-)
 from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest
-from models.residual import FirstOrderResidualModel, ResidualConfig
 from storage.ring_store import DEFAULT_RETENTION_S, RingStore, StoredSeries
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("moni_ml")
 
-STALE_SERIES_S = 180.0           # suppress predictions when a target has had no samples for > 3m
-CONTAINER_WARMUP_S = 900.0       # 15m startup warm-up grace for newly started/recreated containers
-MULTIMODAL_WARMUP_S = 180.0      # 3m startup banner warm-up grace for multimodal metric+log models
+STALE_SERIES_S = 180.0           # suppress scoring if a service stream has had no samples for > 3m
+MULTIMODAL_WARMUP_S = 180.0      # 3m startup banner warm-up grace for newly started containers
 BASELINE_SETTLE_GRACE_S = 600.0  # 10m settle grace after topology change / new service deploy
 NEW_SERVICE_LEAD_S = 1800.0      # service starting >= 30m after host's earliest history = newly added
 
@@ -119,21 +109,13 @@ class MetricFamilyBuffer:
         return "\n".join(lines) + "\n"
 
 
-def _gpu_dag_labels(raw: Mapping[str, str]) -> dict[str, str]:
-    """Normalize GPU labels so Engine.node_of() resolves directly to DAG node gpu-<n>."""
-    host = raw.get("host", "workload-vm2")
-    gpu = raw.get("gpu", "0")
-    svc = "gpu-sim" if gpu == "0" else raw.get("service", f"gpu-{gpu}")
-    return {"host": host, "gpu": gpu, "service": svc}
-
-
 def _multimodal_dag_labels(host: str, log_service: str) -> dict[str, str]:
-    """Build DAG-safe labels for Step 2 multimodal models across VM1, VM2, and EC2.
+    """Build DAG-safe labels for Isolation Forest models across VM1, VM2, and EC2.
 
-    Always exposes ``host`` and ``log_service`` (used to filter Dashboard 07 ``moni-logs``),
-    and attaches ``service`` strictly when ``(host, log_service)`` maps to a service/exporter
-    node in ``dag.json`` (``workload-db``, ``node-exporter``, ``cadvisor`` on VM2; ``cloud-ingress``
-    via ``caddy`` on EC2) so ``Engine.node_of()`` never emits unmapped-service warnings.
+    Exposes ``host`` and ``log_service`` (matching Dashboard 07 ``moni-logs``), and attaches
+    ``service`` strictly when ``(host, log_service)`` maps to a service/exporter node in
+    ``dag.json`` (``workload-db``, ``node-exporter``, ``cadvisor`` on VM2; ``cloud-ingress``
+    via ``caddy`` on EC2) so ``Engine.node_of()`` attaches E3 precursors without unmapped warnings.
     """
     lbl: dict[str, str] = {"host": host, "log_service": log_service}
     if host == "workload-vm2" and log_service in ("postgres", "postgres-exporter", "node-exporter", "cadvisor"):
@@ -144,7 +126,7 @@ def _multimodal_dag_labels(host: str, log_service: str) -> dict[str, str]:
 
 
 class MlService:
-    """Core stateful ML pipeline decoupling fit/score cycles from HTTP scrapes."""
+    """Single-model Multi-Modal Isolation Forest pipeline."""
 
     def __init__(
         self,
@@ -154,7 +136,6 @@ class MlService:
         pg_mask: PgMaskReader | None = None,
         clock: Callable[[], float] = time.time,
         stale_after_s: float = STALE_SERIES_S,
-        container_warmup_s: float = CONTAINER_WARMUP_S,
         multimodal_warmup_s: float = MULTIMODAL_WARMUP_S,
     ):
         self.store = store
@@ -163,26 +144,11 @@ class MlService:
         self.pg_mask = pg_mask or PgMaskReader("")
         self.clock = clock
         self.stale_after_s = float(stale_after_s)
-        self.container_warmup_s = float(container_warmup_s)
         self.multimodal_warmup_s = float(multimodal_warmup_s)
 
         self._lock = threading.RLock()
-        self._gpu_temp_models: dict[str, FirstOrderResidualModel] = {}
-        self._gpu_power_models: dict[str, FirstOrderResidualModel] = {}
-        self._cpu_models: dict[str, FourierSeasonalModel] = {}
-        self._http_models: dict[str, FourierSeasonalModel] = {}
         self._mm_models: dict[tuple[str, str], MultimodalIsolationForest] = {}
         self._host_reset_at: dict[str, float] = {}
-
-        # Exhaustion forecasters tailored to resource floors/targets
-        # ML-06: OLS 15m (predict_linear) measured better on the lab for RAM/disk/container;
-        # slow multi-hour creeps (TSDB, CPU credit) keep the 3h Theil-Sen window.
-        self._disk_fc = make_exhaustion_forecaster(0.30)
-        self._mem_fc = make_exhaustion_forecaster(0.50)
-        self._ctn_fc = make_exhaustion_forecaster(0.45)
-        self._tsdb_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.35))
-        self._credit_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.0, ceiling_value=80.0))
-
         self._dirty_windows: list[tuple[float, float]] = []
         self._topology_changed_at: float = 0.0
         self._last_fit_at: float = 0.0
@@ -198,13 +164,7 @@ class MlService:
         return buf.render()
 
     def _compute_host_baseline_resets(self, topo_changed_at: float) -> dict[str, float]:
-        """Detect newly added services or topology updates per host so old host baselines are reset.
-
-        A service on ``host`` is recognized as *newly added* (rather than pre-existing) when:
-        - its 48h backfill completed (``backfilled == True``), AND
-        - its earliest timestamp in Prometheus (``first_seen_ts``) is at least ``NEW_SERVICE_LEAD_S``
-          (30m) newer than the host's own earliest CPU history ``host_first_ts``.
-        """
+        """Detect newly added services or topology updates per host so baselines reset cleanly."""
         resets: dict[str, float] = {}
         host_earliest: dict[str, float] = {}
         for s in self.store.load_by_kind("host_cpu"):
@@ -262,80 +222,13 @@ class MlService:
         return np.interp(target_ts, src.timestamps, src.values)
 
     def fit_all(self, now: float | None = None) -> None:
-        """Re-fit stateful baseline, residual & Step 2 multimodal Isolation Forest models."""
+        """Fit per-service pure Isolation Forest models on clean post-change history."""
         t_start = time.monotonic()
         cur_now = float(self.clock() if now is None else now)
         ctx = self.pg_mask.fetch_context(cur_now - self.store.retention_s)
         dirty = ctx.dirty_windows
         host_resets = self._compute_host_baseline_resets(ctx.topology_changed_at)
 
-        # 1. Host CPU seasonal models (24h Fourier + Huber, requires >= 18h post-reset span)
-        new_cpu: dict[str, FourierSeasonalModel] = {}
-        for s in self.store.load_by_kind("host_cpu"):
-            h = s.labels.get("host", "")
-            reset_ts = host_resets.get(h, 0.0)
-            mask = build_clean_mask(s.timestamps, dirty)
-            model = FourierSeasonalModel(FourierConfig())
-            model.fit(s.timestamps, s.values, clean_mask=mask, min_timestamp=reset_ts)
-            new_cpu[s.series_key] = model
-
-        # 2. HTTP probe latency models (1h minimum clean span for non-diurnal response latency)
-        new_http: dict[str, FourierSeasonalModel] = {}
-        for s in self.store.load_by_kind("http_latency"):
-            mask = build_clean_mask(s.timestamps, dirty)
-            model = FourierSeasonalModel(
-                FourierConfig(
-                    min_train_samples=60,
-                    min_ready_span_s=3600.0,
-                    sigma_floor=0.015,
-                    min_delta=0.08,
-                    z_threshold=4.0,
-                    for_duration_s=120.0,
-                )
-            )
-            model.fit(s.timestamps, s.values, clean_mask=mask)
-            new_http[s.series_key] = model
-
-        # 3. GPU thermal & power residual models conditioned on GPU_UTIL
-        util_by_id = {
-            (s.labels.get("host", ""), s.labels.get("gpu", "0")): s
-            for s in self.store.load_by_kind("gpu_util")
-        }
-        new_gpu_temp: dict[str, FirstOrderResidualModel] = {}
-        for s in self.store.load_by_kind("gpu_temp"):
-            key = (s.labels.get("host", ""), s.labels.get("gpu", "0"))
-            u_series = util_by_id.get(key)
-            if u_series is None or len(u_series.timestamps) < 10:
-                continue
-            u_aligned = np.interp(s.timestamps, u_series.timestamps, u_series.values)
-            mask = build_clean_mask(s.timestamps, dirty)
-            rm = FirstOrderResidualModel(
-                ResidualConfig(sigma_floor=1.5, z_threshold=4.0, min_abs_residual=6.0, for_duration_s=30.0)
-            )
-            rm.fit(s.timestamps, u_aligned, s.values, clean_mask=mask)
-            new_gpu_temp[s.series_key] = rm
-
-        new_gpu_power: dict[str, FirstOrderResidualModel] = {}
-        for s in self.store.load_by_kind("gpu_power"):
-            key = (s.labels.get("host", ""), s.labels.get("gpu", "0"))
-            u_series = util_by_id.get(key)
-            if u_series is None or len(u_series.timestamps) < 10:
-                continue
-            u_aligned = np.interp(s.timestamps, u_series.timestamps, u_series.values)
-            mask = build_clean_mask(s.timestamps, dirty)
-            pm = FirstOrderResidualModel(
-                ResidualConfig(
-                    tau_candidates_s=(0.0, 15.0, 30.0),
-                    sigma_floor=6.0,
-                    z_threshold=4.0,
-                    min_abs_residual=25.0,
-                    for_duration_s=60.0,
-                )
-            )
-            pm.fit(s.timestamps, u_aligned, s.values, clean_mask=mask)
-            new_gpu_power[s.series_key] = pm
-
-        # 4. Step 2 Multi-Modal Isolation Forest (Metrics + Loki LogQL across VM1, VM2, EC2)
         tot_by_pair, cpu_by_host, mem_by_host, ctn_by_pair, http_by_pair = self._build_metric_lookup_maps()
         new_mm: dict[tuple[str, str], MultimodalIsolationForest] = {}
         for err_s in self.store.load_by_kind("log_error"):
@@ -350,6 +243,9 @@ class MlService:
             aux_vals = self._align_series(ts, aux_src)
 
             mask = build_clean_mask(ts, dirty)
+            reset_cutoff = host_resets.get(h, 0.0)
+            min_ts = max(err_s.first_seen_ts, reset_cutoff) if reset_cutoff > 0.0 else err_s.first_seen_ts
+
             mm_model = MultimodalIsolationForest(MultimodalConfig())
             mm_model.fit(
                 ts,
@@ -358,7 +254,7 @@ class MlService:
                 cpu_vals,
                 aux_vals,
                 clean_mask=mask,
-                min_timestamp=max(err_s.first_seen_ts, host_resets.get(h, 0.0) - BASELINE_SETTLE_GRACE_S),
+                min_timestamp=min_ts,
             )
             new_mm[(h, svc)] = mm_model
 
@@ -367,10 +263,6 @@ class MlService:
             self._dirty_windows = dirty
             self._topology_changed_at = ctx.topology_changed_at
             self._host_reset_at = host_resets
-            self._cpu_models = new_cpu
-            self._http_models = new_http
-            self._gpu_temp_models = new_gpu_temp
-            self._gpu_power_models = new_gpu_power
             self._mm_models = new_mm
             self._last_fit_at = cur_now
             self._last_fit_duration_s = elapsed
@@ -379,7 +271,7 @@ class MlService:
         return len(s.timestamps) > 0 and (now - float(s.timestamps[-1])) <= self.stale_after_s
 
     def score_all(self, now: float | None = None, sync_prom: bool = True) -> str:
-        """Pull delta samples, evaluate all models, and build the Prometheus /metrics payload."""
+        """Pull delta samples, score every service's Isolation Forest, and render /metrics."""
         t_start = time.monotonic()
         cur_now = float(self.clock() if now is None else now)
 
@@ -394,49 +286,23 @@ class MlService:
         buf = MetricFamilyBuffer()
         buf.declare("moni_ml_up", "gauge", "1 when the Moni-ML scorer process is alive.")
         buf.declare("moni_ml_last_score_timestamp_seconds", "gauge", "Unix timestamp of the latest scoring round.")
-        buf.declare("moni_ml_last_fit_timestamp_seconds", "gauge", "Unix timestamp of the latest clean model fit.")
+        buf.declare("moni_ml_last_fit_timestamp_seconds", "gauge", "Unix timestamp of the latest clean Isolation Forest fit.")
         buf.declare("moni_ml_score_duration_seconds", "gauge", "Duration of the latest scoring round in seconds.")
-        buf.declare("moni_ml_fit_duration_seconds", "gauge", "Duration of the latest model fit in seconds.")
+        buf.declare("moni_ml_fit_duration_seconds", "gauge", "Duration of the latest Isolation Forest fit in seconds.")
         buf.declare("moni_ml_dirty_windows_active", "gauge", "Number of masked test/outage windows in 48h history.")
         buf.declare("moni_ml_series_tracked", "gauge", "Number of time series stored in the 48h ring buffer.")
         buf.declare("moni_ml_host_baseline_reset_timestamp_seconds", "gauge", "Epoch timestamp after which host baseline was reset due to service/topology addition.")
-        buf.declare("moni_ml_model_ready", "gauge", "1 when a model has enough clean post-change training data, 0 during cold start or warm-up.")
+        buf.declare("moni_ml_model_ready", "gauge", "1 when a service Isolation Forest has >= 45m of clean post-change training data.")
 
-        # Seasonal CPU & HTTP latency families
-        buf.declare("moni_ml_cpu_expected_ratio", "gauge", "Expected host CPU usage ratio (0..1) from 24h Fourier baseline.")
-        buf.declare("moni_ml_cpu_upper_band_ratio", "gauge", "Upper normal CPU ratio band from 24h Fourier baseline.")
-        buf.declare("moni_ml_cpu_seasonal_zscore", "gauge", "Robust MAD z-score of 5m CPU usage against 24h Fourier baseline.")
-        buf.declare("moni_ml_http_latency_expected_seconds", "gauge", "Expected HTTP probe latency in seconds.")
-        buf.declare("moni_ml_http_latency_zscore", "gauge", "Robust z-score of HTTP probe latency.")
-
-        # GPU thermal & power contextual residual families
-        buf.declare("moni_ml_gpu_temp_expected_celsius", "gauge", "Expected GPU temperature in Celsius given utilization inertia.")
-        buf.declare("moni_ml_gpu_temp_upper_band_celsius", "gauge", "Upper normal GPU temperature band in Celsius.")
-        buf.declare("moni_ml_gpu_temp_residual_celsius", "gauge", "Observed minus expected GPU temperature in Celsius.")
-        buf.declare("moni_ml_gpu_temp_residual_zscore", "gauge", "Robust MAD z-score of GPU thermal residual.")
-        buf.declare("moni_ml_gpu_power_residual_zscore", "gauge", "Robust MAD z-score of GPU power draw residual.")
-
-        # Time-to-Exhaustion (Theil-Sen) families
-        buf.declare("moni_ml_disk_exhaustion_eta_seconds", "gauge", "OLS 15m (predict_linear) ETA in seconds until filesystem reaches 100% (+Inf if safe).")
-        buf.declare("moni_ml_memory_exhaustion_eta_seconds", "gauge", "OLS 15m (predict_linear) ETA in seconds until host RAM reaches 95% (+Inf if safe).")
-        buf.declare("moni_ml_container_memory_exhaustion_eta_seconds", "gauge", "OLS 15m (predict_linear) ETA in seconds until container reaches mem_limit (+Inf if safe).")
-        buf.declare("moni_ml_cloud_credit_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until EC2 CPU credits hit 0 (+Inf if safe).")
-        buf.declare("moni_ml_tsdb_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until Prometheus TSDB hits 5GB cap (+Inf if safe).")
-        buf.declare("moni_ml_growth_rate_per_hour", "gauge", "Robust Theil-Sen hourly change rate of tracked capacity signals.")
-
-        # Step 2 Multi-Modal Isolation Forest (Prometheus Metrics + Loki LogQL) families
-        buf.declare("moni_ml_multimodal_anomaly_score", "gauge", "Bounded [0,1] multi-modal Isolation Forest anomaly severity score per service.")
-        buf.declare("moni_ml_multimodal_zscore", "gauge", "Calibrated multi-modal Isolation Forest z-score combining metrics and Loki logs.")
-        buf.declare("moni_ml_log_subspace_zscore", "gauge", "Log-modality z-score contribution (error rate, error ratio, volume).")
-        buf.declare("moni_ml_metric_subspace_zscore", "gauge", "Metric-modality z-score contribution (CPU, memory or HTTP latency).")
+        # Pure Standard Multi-Modal Isolation Forest metrics
+        buf.declare("moni_ml_iforest_score", "gauge", "Pure Liu-Ting-Zhou Isolation Forest score in (0, 1] (-score_samples).")
+        buf.declare("moni_ml_iforest_zscore", "gauge", "Standardized Isolation Forest excess score above clean service baseline.")
+        buf.declare("moni_ml_log_feature_zscore", "gauge", "Explainability: standardized log-modality displacement (error rate, ratio, volume).")
+        buf.declare("moni_ml_metric_feature_zscore", "gauge", "Explainability: standardized metric-modality displacement (CPU, memory or HTTP latency).")
         buf.declare("moni_ml_log_error_rate_per_minute", "gauge", "Smoothed 2m Loki error/fatal/5xx/auth-failure lines per minute.")
         buf.declare("moni_ml_log_total_rate_per_minute", "gauge", "Smoothed 2m Loki total log lines per minute.")
 
         with self._lock:
-            cpu_models = dict(self._cpu_models)
-            http_models = dict(self._http_models)
-            gpu_temp_models = dict(self._gpu_temp_models)
-            gpu_power_models = dict(self._gpu_power_models)
             mm_models = dict(self._mm_models)
             host_resets = dict(self._host_reset_at)
             dirty_cnt = len(self._dirty_windows)
@@ -446,176 +312,6 @@ class MlService:
         for h, r_ts in sorted(host_resets.items()):
             buf.add("moni_ml_host_baseline_reset_timestamp_seconds", r_ts, {"host": h})
 
-        # 1. Score Host CPU
-        for s in self.store.load_by_kind("host_cpu"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            host_lbl = {"host": s.labels.get("host", "")}
-            model = cpu_models.get(s.series_key)
-            if model is None or not model.ready:
-                buf.add("moni_ml_model_ready", 0.0, {**host_lbl, "model": "cpu_seasonal"})
-                continue
-            sc = model.score_latest(s.timestamps, s.values)
-            buf.add("moni_ml_model_ready", 1.0 if sc.ready else 0.0, {**host_lbl, "model": "cpu_seasonal"})
-            if sc.ready:
-                buf.add("moni_ml_cpu_expected_ratio", sc.expected, host_lbl)
-                buf.add("moni_ml_cpu_upper_band_ratio", sc.upper_band, host_lbl)
-                buf.add("moni_ml_cpu_seasonal_zscore", sc.zscore, host_lbl)
-
-        # 2. Score HTTP Latency
-        for s in self.store.load_by_kind("http_latency"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            lbl = {k: v for k, v in s.labels.items() if k in ("host", "service", "path")}
-            model = http_models.get(s.series_key)
-            if model is None or not model.ready:
-                buf.add("moni_ml_model_ready", 0.0, {**lbl, "model": "http_latency"})
-                continue
-            sc = model.score_latest(s.timestamps, s.values)
-            buf.add("moni_ml_model_ready", 1.0 if sc.ready else 0.0, {**lbl, "model": "http_latency"})
-            if sc.ready:
-                buf.add("moni_ml_http_latency_expected_seconds", sc.expected, lbl)
-                buf.add("moni_ml_http_latency_zscore", sc.zscore, lbl)
-
-        # 3. Score GPU Thermal & Power Residuals
-        util_by_id = {
-            (s.labels.get("host", ""), s.labels.get("gpu", "0")): s
-            for s in self.store.load_by_kind("gpu_util")
-        }
-        for s in self.store.load_by_kind("gpu_temp"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            key = (s.labels.get("host", ""), s.labels.get("gpu", "0"))
-            u_series = util_by_id.get(key)
-            dag_lbl = _gpu_dag_labels(s.labels)
-            model = gpu_temp_models.get(s.series_key)
-            if model is None or not model.ready or u_series is None or not self._is_fresh(u_series, cur_now):
-                buf.add("moni_ml_model_ready", 0.0, {**dag_lbl, "model": "gpu_thermal"})
-                continue
-            tail_n = min(len(s.timestamps), 60)
-            t_tail = s.timestamps[-tail_n:]
-            y_tail = s.values[-tail_n:]
-            u_tail = np.interp(t_tail, u_series.timestamps, u_series.values)
-            sc = model.score_latest(t_tail, u_tail, y_tail)
-            buf.add("moni_ml_model_ready", 1.0 if sc.ready else 0.0, {**dag_lbl, "model": "gpu_thermal"})
-            if sc.ready:
-                buf.add("moni_ml_gpu_temp_expected_celsius", sc.expected, dag_lbl)
-                buf.add("moni_ml_gpu_temp_upper_band_celsius", sc.upper_band, dag_lbl)
-                buf.add("moni_ml_gpu_temp_residual_celsius", sc.residual, dag_lbl)
-                buf.add("moni_ml_gpu_temp_residual_zscore", sc.zscore, dag_lbl)
-
-        for s in self.store.load_by_kind("gpu_power"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            key = (s.labels.get("host", ""), s.labels.get("gpu", "0"))
-            u_series = util_by_id.get(key)
-            dag_lbl = _gpu_dag_labels(s.labels)
-            model = gpu_power_models.get(s.series_key)
-            if model is None or not model.ready or u_series is None or not self._is_fresh(u_series, cur_now):
-                continue
-            tail_n = min(len(s.timestamps), 30)
-            t_tail = s.timestamps[-tail_n:]
-            y_tail = s.values[-tail_n:]
-            u_tail = np.interp(t_tail, u_series.timestamps, u_series.values)
-            sc = model.score_latest(t_tail, u_tail, y_tail)
-            if sc.ready:
-                buf.add("moni_ml_gpu_power_residual_zscore", sc.zscore, dag_lbl)
-
-        # 4. Score Time-to-Exhaustion Forecasts (Theil-Sen with step-change & warm-up immunity)
-        for s in self.store.load_by_kind("disk_usage"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            lbl = {k: v for k, v in s.labels.items() if k in ("host", "mountpoint", "device", "fstype")}
-            fc = self._disk_fc.predict_at(s.timestamps, s.values, target=1.0)
-            buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "disk_exhaustion"})
-            if fc.ready:
-                buf.add("moni_ml_disk_exhaustion_eta_seconds", fc.eta_seconds, lbl)
-                buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "disk"})
-
-        for s in self.store.load_by_kind("host_mem"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            h = s.labels.get("host", "")
-            lbl = {"host": h}
-            # If a new service was just deployed on this host, pause host memory trend during 10m settle grace
-            reset_ts = host_resets.get(h, 0.0)
-            if reset_ts > 0.0 and cur_now < reset_ts:
-                buf.add("moni_ml_model_ready", 0.0, {**lbl, "model": "memory_exhaustion"})
-                continue
-            ts_use = s.timestamps[s.timestamps >= reset_ts] if reset_ts > 0.0 else s.timestamps
-            ys_use = s.values[s.timestamps >= reset_ts] if reset_ts > 0.0 else s.values
-            fc = self._mem_fc.predict_at(ts_use, ys_use, target=0.95)
-            buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "memory_exhaustion"})
-            if fc.ready:
-                buf.add("moni_ml_memory_exhaustion_eta_seconds", fc.eta_seconds, lbl)
-                buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "host_memory"})
-
-        ctn_starts = {
-            (
-                s.labels.get("host", ""),
-                s.labels.get("container_label_com_docker_compose_project", ""),
-                s.labels.get("container_label_com_docker_compose_service", ""),
-            ): float(s.values[-1])
-            for s in self.store.load_by_kind("container_start")
-            if len(s.values) > 0
-        }
-        for s in self.store.load_by_kind("container_mem"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            lbl = {
-                k: v
-                for k, v in s.labels.items()
-                if k in (
-                    "host",
-                    "container_label_com_docker_compose_project",
-                    "container_label_com_docker_compose_service",
-                )
-            }
-            ctn_id = (
-                lbl.get("host", ""),
-                lbl.get("container_label_com_docker_compose_project", ""),
-                lbl.get("container_label_com_docker_compose_service", ""),
-            )
-            started_at = ctn_starts.get(ctn_id, s.first_seen_ts)
-            # Suppress startup warm-up ramp (e.g. JVM/DB cache allocation) during first 15m of container uptime
-            if cur_now - started_at < self.container_warmup_s:
-                buf.add("moni_ml_model_ready", 0.0, {**lbl, "model": "container_memory_exhaustion"})
-                continue
-            ts_post = s.timestamps[s.timestamps >= started_at]
-            ys_post = s.values[s.timestamps >= started_at]
-            fc = self._ctn_fc.predict_at(ts_post, ys_post, target=1.0)
-            buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "container_memory_exhaustion"})
-            if fc.ready:
-                buf.add("moni_ml_container_memory_exhaustion_eta_seconds", fc.eta_seconds, lbl)
-                buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "container_memory"})
-
-        for s in self.store.load_by_kind("ec2_credits"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            lbl = {
-                "host": s.labels.get("host", "cloud-workload"),
-                "node": "cloud-workload",
-                "path": s.labels.get("path", "public_api"),
-            }
-            if s.labels.get("dimension_InstanceId"):
-                lbl["dimension_InstanceId"] = s.labels["dimension_InstanceId"]
-            fc = self._credit_fc.predict_at(s.timestamps, s.values, target=0.0)
-            buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "cloud_credit_exhaustion"})
-            if fc.ready:
-                buf.add("moni_ml_cloud_credit_exhaustion_eta_seconds", fc.eta_seconds, lbl)
-                buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "cloud_credits"})
-
-        for s in self.store.load_by_kind("tsdb_ratio"):
-            if not self._is_fresh(s, cur_now):
-                continue
-            lbl = {"host": s.labels.get("host", "monitoring-vm1")}
-            fc = self._tsdb_fc.predict_at(s.timestamps, s.values, target=1.0)
-            buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "tsdb_exhaustion"})
-            if fc.ready:
-                buf.add("moni_ml_tsdb_exhaustion_eta_seconds", fc.eta_seconds, lbl)
-                buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "tsdb"})
-
-        # 5. Score Step 2 Multi-Modal Isolation Forest (Metrics + Loki Logs across VM1, VM2, EC2)
         ctn_start_by_svc = {
             (
                 s.labels.get("host", ""),
@@ -625,6 +321,7 @@ class MlService:
             if len(s.values) > 0
         }
         tot_by_pair, cpu_by_host, mem_by_host, ctn_by_pair, http_by_pair = self._build_metric_lookup_maps()
+
         for err_s in self.store.load_by_kind("log_error"):
             if not self._is_fresh(err_s, cur_now):
                 continue
@@ -634,9 +331,11 @@ class MlService:
                 continue
             dag_lbl = _multimodal_dag_labels(h, svc)
             started_at = ctn_start_by_svc.get((h, svc), err_s.first_seen_ts)
-            if cur_now - started_at < self.multimodal_warmup_s:
+            reset_ts = host_resets.get(h, 0.0)
+            if (cur_now - started_at < self.multimodal_warmup_s) or (reset_ts > 0.0 and cur_now < reset_ts):
                 buf.add("moni_ml_model_ready", 0.0, {**dag_lbl, "model": "multimodal_iforest"})
                 continue
+
             mm_model = mm_models.get((h, svc))
             if mm_model is None or not mm_model.ready:
                 buf.add("moni_ml_model_ready", 0.0, {**dag_lbl, "model": "multimodal_iforest"})
@@ -653,10 +352,10 @@ class MlService:
             sc = mm_model.score_latest(t_tail, e_tail, tot_tail, cpu_tail, aux_tail)
             buf.add("moni_ml_model_ready", 1.0 if sc.ready else 0.0, {**dag_lbl, "model": "multimodal_iforest"})
             if sc.ready:
-                buf.add("moni_ml_multimodal_anomaly_score", sc.anomaly_score, dag_lbl)
-                buf.add("moni_ml_multimodal_zscore", sc.multimodal_zscore, dag_lbl)
-                buf.add("moni_ml_log_subspace_zscore", sc.log_subspace_zscore, dag_lbl)
-                buf.add("moni_ml_metric_subspace_zscore", sc.metric_subspace_zscore, dag_lbl)
+                buf.add("moni_ml_iforest_score", sc.iforest_score, dag_lbl)
+                buf.add("moni_ml_iforest_zscore", sc.iforest_zscore, dag_lbl)
+                buf.add("moni_ml_log_feature_zscore", sc.log_feature_zscore, dag_lbl)
+                buf.add("moni_ml_metric_feature_zscore", sc.metric_feature_zscore, dag_lbl)
                 buf.add("moni_ml_log_error_rate_per_minute", sc.err_lines_per_min, dag_lbl)
                 buf.add("moni_ml_log_total_rate_per_minute", sc.total_lines_per_min, dag_lbl)
 
@@ -721,7 +420,7 @@ class MlService:
 
 def make_http_handler(service: MlService):
     class Handler(BaseHTTPRequestHandler):
-        timeout = 5.0  # SEC: bound per-connection socket read time against thread exhaustion
+        timeout = 5.0
 
         def log_message(self, *args):
             pass

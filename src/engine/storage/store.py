@@ -66,14 +66,22 @@ def init_db(target: str) -> None:
     conn = _open_sqlite(target)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
+        # Ensure legacy SQLite DBs have NOC columns before schema.sql creates incidents_labeled view
+        existing_tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "incidents" in existing_tables:
+            pre_inc_cols = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
+            for col_name in ("recovering_since", "acked_at", "acked_by", "op_closed_at", "op_closed_by", "op_note"):
+                if col_name not in pre_inc_cols:
+                    conn.execute(f"ALTER TABLE incidents ADD COLUMN {col_name} TEXT")
         conn.executescript(SCHEMA_SQLITE.read_text(encoding="utf-8"))
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         ep_columns = {row[1] for row in conn.execute("PRAGMA table_info(episodes)")}
         if "forced_unknown" not in ep_columns:
             conn.execute("ALTER TABLE episodes ADD COLUMN forced_unknown INTEGER NOT NULL DEFAULT 0")
         inc_columns = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
-        if "recovering_since" not in inc_columns:  # ENG-07
-            conn.execute("ALTER TABLE incidents ADD COLUMN recovering_since TEXT")
+        for col_name in ("recovering_since", "acked_at", "acked_by", "op_closed_at", "op_closed_by", "op_note"):
+            if col_name not in inc_columns:
+                conn.execute(f"ALTER TABLE incidents ADD COLUMN {col_name} TEXT")
         log_columns = {row[1] for row in conn.execute("PRAGMA table_info(notification_log)")}
         for col_name, col_ddl in (("kind", "TEXT"), ("ring", "INTEGER"), ("root_cause", "TEXT"),
                                   ("root_locked", "INTEGER"), ("severity", "TEXT"), ("body", "TEXT")):
@@ -323,6 +331,7 @@ def record_alerts(conn, group_key, alerts, received_at=None):
 _INCIDENT_FIELDS = {
     "status", "severity", "root_locked_at", "impact_locked_at",
     "stabilized_by_timeout", "blast_radius_json", "resolved_at",
+    "acked_at", "acked_by", "op_closed_at", "op_closed_by", "op_note",
 }
 
 
@@ -435,15 +444,17 @@ def get_incident(conn, incident_id) -> dict | None:
     row = _run(conn,
                "SELECT id, root_cause, dag_version, status, severity, t0, root_locked_at,"
                " impact_locked_at, stabilized_by_timeout, blast_radius_json, resolved_at,"
-               " recovering_since FROM incidents WHERE id = ?",
+               " recovering_since, acked_at, acked_by, op_closed_at, op_closed_by, op_note"
+               " FROM incidents WHERE id = ?",
                (incident_id,), fetch="one")
     if row is None:
         return None
     keys = ("id", "root_cause", "dag_version", "status", "severity", "t0", "root_locked_at",
             "impact_locked_at", "stabilized_by_timeout", "blast_radius", "resolved_at",
-            "recovering_since")
+            "recovering_since", "acked_at", "acked_by", "op_closed_at", "op_closed_by", "op_note")
     record = dict(zip(keys, row))
-    for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at", "recovering_since"):
+    for name in ("t0", "root_locked_at", "impact_locked_at", "resolved_at", "recovering_since",
+                 "acked_at", "op_closed_at"):
         record[name] = _as_text_time(record[name])
     if isinstance(record["blast_radius"], str):
         record["blast_radius"] = json.loads(record["blast_radius"])
@@ -469,15 +480,68 @@ def mark_recovering(conn, incident_id, ts) -> None:
 
 
 def clear_recovering(conn, incident_id, updated_at=None) -> None:
-    """ENG-07: the root failed again; the incident is a live outage once more."""
-    _run(conn, "UPDATE incidents SET recovering_since = NULL, updated_at = ? WHERE id = ?",
+    """ENG-07 & NOC-01: the root failed again; clear recovering_since and reopen NOC ticket if closed."""
+    _run(conn,
+         "UPDATE incidents SET recovering_since = NULL, op_closed_at = NULL, op_closed_by = NULL,"
+         " updated_at = ? WHERE id = ?",
          (updated_at or utc_now(), incident_id))
 
 
 def reopen_incident(conn, incident_id, updated_at=None) -> None:
-    """ENG-07: a recovering incident closed early takes a late consequence back in."""
-    _run(conn, "UPDATE incidents SET status = 'open', resolved_at = NULL, updated_at = ? WHERE id = ?",
+    """ENG-07 & NOC-01: reopening an incident automatically reopens its NOC operational ticket."""
+    _run(conn,
+         "UPDATE incidents SET status = 'open', resolved_at = NULL, op_closed_at = NULL,"
+         " op_closed_by = NULL, updated_at = ? WHERE id = ?",
          (updated_at or utc_now(), incident_id))
+
+
+def ack_incident(conn, incident_id: int, actor: str, at_iso: str | None = None, note: str | None = None) -> dict | None:
+    """NOC-01: record operator acknowledgement (idempotent timestamp if already acked)."""
+    when = at_iso or utc_now()
+    cur = get_incident(conn, incident_id)
+    if cur is None:
+        return None
+    acked_at = cur.get("acked_at") or when
+    acked_by = cur.get("acked_by") or actor
+    new_note = note.strip() if note and note.strip() else cur.get("op_note")
+    update_incident(conn, incident_id, updated_at=when, acked_at=acked_at, acked_by=acked_by, op_note=new_note)
+    return get_incident(conn, incident_id)
+
+
+def close_incident_ticket(conn, incident_id: int, actor: str, at_iso: str | None = None, note: str | None = None) -> dict | None:
+    """NOC-01: record explicit human operational closure (auto-populates ACK if unacked)."""
+    when = at_iso or utc_now()
+    cur = get_incident(conn, incident_id)
+    if cur is None:
+        return None
+    acked_at = cur.get("acked_at") or when
+    acked_by = cur.get("acked_by") or actor
+    new_note = note.strip() if note and note.strip() else cur.get("op_note")
+    update_incident(
+        conn,
+        incident_id,
+        updated_at=when,
+        acked_at=acked_at,
+        acked_by=acked_by,
+        op_closed_at=when,
+        op_closed_by=actor,
+        op_note=new_note,
+    )
+    return get_incident(conn, incident_id)
+
+
+def noc_backlog_counts(conn) -> tuple[int, int]:
+    """Return (unacked_count, awaiting_close_count) across non-seed incidents."""
+    row = _run(
+        conn,
+        "SELECT COALESCE(SUM(CASE WHEN acked_at IS NULL AND op_closed_at IS NULL THEN 1 ELSE 0 END), 0),"
+        "       COALESCE(SUM(CASE WHEN op_closed_at IS NULL THEN 1 ELSE 0 END), 0)"
+        f" FROM incidents WHERE {NOT_SEED_INCIDENT}",
+        fetch="one",
+    )
+    if not row:
+        return 0, 0
+    return int(row[0] or 0), int(row[1] or 0)
 
 
 def recently_recovered_incidents(conn, since) -> list[dict]:

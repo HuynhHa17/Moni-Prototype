@@ -240,8 +240,7 @@ services:
     command:
       - /config/config.yml
 
-  # ML-01 & ML-02: incremental 48h@1m ring store + Residual, Theil-Sen/Fourier & Multi-Modal
-  # Metric + Loki LogQL Isolation Forest scorer (:8082).
+  # ML-01: incremental 48h@1m ring store + pure Multi-Modal Isolation Forest (Prometheus + Loki, :8082).
   # Hardened: read-only rootfs, all Linux capabilities dropped, keyword PG auth (no DSN URL injection).
   moni-ml:
     build: ../../src/ml

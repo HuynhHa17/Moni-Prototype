@@ -18,6 +18,8 @@ class Metrics:
         self.last_processed = 0.0
         self.ready = 1
         self.incidents_recovering = 0
+        self.incidents_unacked = 0
+        self.incidents_awaiting_close = 0
         self.residual_suppressed = 0
 
     def inc_request(self, path: str, code: int) -> None:
@@ -52,6 +54,11 @@ class Metrics:
     def set_recovering(self, count: int) -> None:
         with self._lock:
             self.incidents_recovering = int(count)
+
+    def set_noc_backlog(self, unacked: int, awaiting_close: int) -> None:
+        with self._lock:
+            self.incidents_unacked = int(unacked)
+            self.incidents_awaiting_close = int(awaiting_close)
 
     def inc_residual_suppressed(self, count: int = 1) -> None:
         if count > 0:
@@ -98,6 +105,12 @@ class Metrics:
                 "# HELP moni_engine_incidents_recovering Open incidents whose root is healthy again (ENG-07).",
                 "# TYPE moni_engine_incidents_recovering gauge",
                 f"moni_engine_incidents_recovering {self.incidents_recovering}",
+                "# HELP moni_engine_incidents_unacked Incidents not yet acknowledged by any NOC operator (NOC-01).",
+                "# TYPE moni_engine_incidents_unacked gauge",
+                f"moni_engine_incidents_unacked {self.incidents_unacked}",
+                "# HELP moni_engine_incidents_awaiting_close Incidents not yet operationally closed by NOC (NOC-01).",
+                "# TYPE moni_engine_incidents_awaiting_close gauge",
+                f"moni_engine_incidents_awaiting_close {self.incidents_awaiting_close}",
                 "# HELP moni_engine_residual_suppressed_total Residual episodes kept off new cards after a recovery hold (ENG-07).",
                 "# TYPE moni_engine_residual_suppressed_total counter",
                 f"moni_engine_residual_suppressed_total {self.residual_suppressed}",

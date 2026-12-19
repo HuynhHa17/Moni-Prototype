@@ -150,10 +150,7 @@ class EngineStateLabelTests(unittest.TestCase):
                  "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap",
                  # L19
                  "HostNetworkDegraded", "TlsCertExpiringSoon", "HostOomKill", "ContainerRestarting",
-                 # ML-01 & ML-02 (Step 1 + Step 2)
-                 "GpuThermalAnomaly", "HostCpuSeasonalAnomaly", "DiskExhaustionForecast",
-                 "MemoryExhaustionForecast", "ContainerMemoryExhaustionForecast",
-                 "CloudCreditExhaustionForecast", "HttpLatencyAnomaly",
+                 # ML-01: single pure Multi-Modal Isolation Forest
                  "ServiceMultimodalAnomaly"}
 
     def test_every_correlated_rule_declares_a_valid_state(self):

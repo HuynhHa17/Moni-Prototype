@@ -37,7 +37,7 @@ class QuerySpec:
     live_expr: str = ""  # optional low-latency instant expression for current minute bucket
 
 
-STEP1_QUERIES: tuple[QuerySpec, ...] = (
+MULTIMODAL_QUERIES: tuple[QuerySpec, ...] = (
     QuerySpec(
         kind="host_cpu",
         expr="avg_over_time(node:cpu_usage_ratio:rate2m[1m])",
@@ -49,11 +49,6 @@ STEP1_QUERIES: tuple[QuerySpec, ...] = (
         expr="avg_over_time(node:memory_usage_ratio[1m])",
         live_expr="node:memory_usage_ratio",
         keep_labels=("host", "environment"),
-    ),
-    QuerySpec(
-        kind="disk_usage",
-        expr="node:filesystem_usage_ratio",
-        keep_labels=("host", "mountpoint", "device", "fstype"),
     ),
     QuerySpec(
         kind="container_mem",
@@ -88,39 +83,12 @@ STEP1_QUERIES: tuple[QuerySpec, ...] = (
         backfill=False,
     ),
     QuerySpec(
-        kind="gpu_temp",
-        expr='avg_over_time(DCGM_FI_DEV_GPU_TEMP{job="gpu"}[1m])',
-        live_expr='DCGM_FI_DEV_GPU_TEMP{job="gpu"}',
-        keep_labels=("host", "gpu", "service"),
-    ),
-    QuerySpec(
-        kind="gpu_util",
-        expr='avg_over_time(DCGM_FI_DEV_GPU_UTIL{job="gpu"}[1m])',
-        live_expr='DCGM_FI_DEV_GPU_UTIL{job="gpu"}',
-        keep_labels=("host", "gpu", "service"),
-    ),
-    QuerySpec(
-        kind="gpu_power",
-        expr='avg_over_time(DCGM_FI_DEV_POWER_USAGE{job="gpu"}[1m])',
-        live_expr='DCGM_FI_DEV_POWER_USAGE{job="gpu"}',
-        keep_labels=("host", "gpu", "service"),
-    ),
-    QuerySpec(
         kind="http_latency",
         expr='probe_duration_seconds{job="http"} and on(job, instance, host) (probe_success{job="http"} == 1)',
         keep_labels=("host", "service", "instance", "path"),
     ),
-    QuerySpec(
-        kind="ec2_credits",
-        expr='aws_ec2_cpucredit_balance_minimum{job="cloud-api"}',
-        keep_labels=("host", "dimension_InstanceId", "path"),
-    ),
-    QuerySpec(
-        kind="tsdb_ratio",
-        expr='(prometheus_tsdb_storage_blocks_bytes{job="prometheus"} + prometheus_tsdb_wal_storage_size_bytes{job="prometheus"}) / (5 * 1024 * 1024 * 1024)',
-        keep_labels=("host",),
-    ),
 )
+STEP1_QUERIES = MULTIMODAL_QUERIES
 
 
 def _filter_labels(raw: Mapping[str, str], keep: Sequence[str]) -> dict[str, str]:

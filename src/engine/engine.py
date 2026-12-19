@@ -17,7 +17,7 @@ from core.watermark import (
 from delivery.metrics import METRICS
 from delivery.notifier import (
     CHANNEL, LogOnlyTelegram, Notifier, NotifierStoreError, RateLimitedTelegram, TelegramClient,
-    TelegramError, log_telegram_error, render_card,
+    TelegramError, card_reply_markup, log_telegram_error, noc_stage_of, render_card,
 )
 from delivery.payload import normalize_alert
 from storage import store
@@ -134,6 +134,12 @@ class IncidentView:
     evidence_note: str = ""   # L32 · E1: what the raw-metric snapshot showed
     precursors: list = field(default_factory=list)   # L34 · E3: "alert@node HH:MM:SS"
     flaps: int = 0   # L60: times this anomaly card was reopened by the same signal
+    acked_at: str | None = None
+    acked_by: str | None = None
+    op_closed_at: str | None = None
+    op_closed_by: str | None = None
+    op_note: str | None = None
+    show_noc_warning: bool = False
 
     @property
     def kind(self) -> str:
@@ -158,7 +164,18 @@ class IncidentView:
             "precursors": list(self.precursors),
             "flapping": self.flaps > 0,
             "flaps": self.flaps,
+            "acked_at": self.acked_at,
+            "acked_by": self.acked_by,
+            "op_closed_at": self.op_closed_at,
+            "op_closed_by": self.op_closed_by,
+            "op_note": self.op_note,
+            "show_noc_warning": self.show_noc_warning,
         }
+
+    def reply_markup(self) -> dict | None:
+        if self.superseded_by is not None or self.merged_into is not None:
+            return {"inline_keyboard": []}
+        return card_reply_markup(self.card())
 
     def text(self) -> str:
         if self.superseded_by is not None:
@@ -223,10 +240,18 @@ class Engine:
                  metrics=None, recovery_grace=RECOVERY_GRACE,
                  anomaly_chain_window=ANOMALY_CHAIN_WINDOW,
                  anomaly_chain_skew=ANOMALY_CHAIN_SKEW,
-                 recovery_hold=RECOVERY_HOLD):
+                 recovery_hold=RECOVERY_HOLD,
+                 dag_path: str | None = None):
         self.db_target = db_target
         self.clock = clock or RealClock()
         self.dag = dag or _empty_dag()
+        self.dag_path = dag_path or ""
+        self._dag_mtime_ns: int | None = None
+        if self.dag_path and pathlib.Path(self.dag_path).exists():
+            try:
+                self._dag_mtime_ns = pathlib.Path(self.dag_path).stat().st_mtime_ns
+            except OSError:
+                self._dag_mtime_ns = None
         telegram = RateLimitedTelegram(LogOnlyTelegram(), self.clock)
         self.notifier = notifier or Notifier(telegram, "local", self.clock)
         lags = dict(DEFAULT_LAGS)
@@ -300,7 +325,7 @@ class Engine:
             log.warning("MONI_RECOVERY_HOLD không phải số, dùng mặc định %.0fs", RECOVERY_HOLD)
             recovery_hold = RECOVERY_HOLD
         engine = cls(db_target, clock=clock, dag=dag, notifier=notifier,
-                     metrics=metrics, recovery_hold=recovery_hold)
+                     metrics=metrics, recovery_hold=recovery_hold, dag_path=dag_path)
         if prometheus:
             from storage.prom_evidence import PromEvidence
             engine.evidence_probe = PromEvidence(prometheus)
@@ -308,6 +333,40 @@ class Engine:
                                        alertmanager_url=os.environ.get("ALERTMANAGER_URL", ""),
                                        prometheus_url=prometheus)
         return engine
+
+    def reload_dag_if_changed(self) -> bool:
+        """SCALE-01: zero-downtime atomic hot-reload when ``WEBHOOK_DAG`` (``.runtime/dag.json``) updates."""
+        if not self.dag_path:
+            return False
+        path = pathlib.Path(self.dag_path)
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        if self._dag_mtime_ns is not None and st.st_mtime_ns == self._dag_mtime_ns:
+            return False
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            new_dag = load_dag_json(raw)
+        except Exception as exc:
+            log.warning("không nạp được WEBHOOK_DAG=%s khi hot-reload: %s", self.dag_path, exc)
+            return False
+        with self._lock:
+            self._dag_mtime_ns = st.st_mtime_ns
+            if new_dag.version == self.dag.version:
+                return False
+            old_ver = self.dag.version
+            self.dag = new_dag
+            self._dag_saved = False
+            self._unmapped_warned.clear()
+            from core.watermark import SourceState
+            for node in self.dag.nodes.values():
+                self.watermarks.sources.setdefault(source_of(node), SourceState(lag=DEFAULT_LAGS[PROMETHEUS]))
+            log.info(
+                "hot-reload DAG thành công không cần restart: %s -> %s (%d node) từ %s",
+                old_ver, new_dag.version, len(new_dag.nodes), self.dag_path,
+            )
+            return True
 
     def connect(self):
         return store.connect(self.db_target)
@@ -453,6 +512,7 @@ class Engine:
 
         deferred_sends: list = []
         with self._lock:
+            self.reload_dag_if_changed()
             stage = "ingest"
             try:
                 conn = self.connect()
@@ -499,6 +559,7 @@ class Engine:
         """
         deferred_sends: list = []
         with self._lock:
+            self.reload_dag_if_changed()
             now = self.clock.now()
             try:
                 conn = self.connect()
@@ -1081,6 +1142,11 @@ class Engine:
                 impact_locked=inc["impact_locked_at"] is not None,
                 stabilized_by_timeout=inc["stabilized_by_timeout"],
                 dag_version=inc["dag_version"],
+                acked_at=inc.get("acked_at"),
+                acked_by=inc.get("acked_by"),
+                op_closed_at=inc.get("op_closed_at"),
+                op_closed_by=inc.get("op_closed_by"),
+                op_note=inc.get("op_note"),
             )
             view.evidence_note = self._evidence_notes.get(root, "")
             if root == node:
@@ -1264,6 +1330,11 @@ class Engine:
                         dag_version=inc["dag_version"],
                         recovering_since=since, consequences=consequences,
                         precursors=self._precursors(conn, root, inc["t0"]),
+                        acked_at=inc.get("acked_at"),
+                        acked_by=inc.get("acked_by"),
+                        op_closed_at=inc.get("op_closed_at"),
+                        op_closed_by=inc.get("op_closed_by"),
+                        op_note=inc.get("op_note"),
                     )
                     claimed.add(inc["id"])
                     continue
@@ -1297,6 +1368,13 @@ class Engine:
                 recovering_since=since, residual=residual_names, closed_at=stamp,
                 close_note=close_note,
                 precursors=[] if still_abnormal else self._precursors(conn, root, inc["t0"]),
+                acked_at=inc.get("acked_at"),
+                acked_by=inc.get("acked_by"),
+                op_closed_at=inc.get("op_closed_at"),
+                op_closed_by=inc.get("op_closed_by"),
+                op_note=inc.get("op_note"),
+                show_noc_warning=bool(getattr(self.notifier.telegram, "supports_markup", False)
+                                      and getattr(self.notifier.telegram, "real", False)),
             )
             views[inc["id"]] = view
         simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))
@@ -1304,6 +1382,8 @@ class Engine:
             view.simulated = simulated
         self.metrics.set_recovering(sum(1 for v in views.values()
                                         if v.status == "open" and v.recovering_since))
+        unacked_cnt, awaiting_cnt = store.noc_backlog_counts(conn)
+        self.metrics.set_noc_backlog(unacked_cnt, awaiting_cnt)
         return list(views.values()), created
 
     # -- 3. Notifier ----------------------------------------------------------------------------
@@ -1352,7 +1432,8 @@ class Engine:
                                       resolved=view.status == "resolved", kind=view.kind,
                                       deferred_sends=deferred_sends,
                                       root=view.root_cause, root_locked=bool(view.root_locked),
-                                      ring_on_critical=not turns_outage)
+                                      ring_on_critical=not turns_outage,
+                                      reply_markup=view.reply_markup())
                 if turns_outage:
                     # L35 · E4: Telegram does not ring on an edit; an anomaly card that turns
                     # into an outage card is a new alert.
@@ -1426,8 +1507,258 @@ class Engine:
                 self.notifier.publish(conn, view.incident_id, view.text(), view.severity,
                                       resolved=view.status == "resolved", kind=view.kind,
                                       deferred_sends=deferred_sends,
-                                      root=view.root_cause, root_locked=bool(view.root_locked))
+                                      root=view.root_cause, root_locked=bool(view.root_locked),
+                                      reply_markup=view.reply_markup())
         except Exception as exc:
             # Alerts are already out: a watermark failure is retried on the next tick.
             log.warning("watermark chưa cập nhật được: %s: %s", type(exc).__name__, exc)
+
+    # -- NOC-01: Operational ACK & CLOSE Lifecycle + Telegram Bot Poller -------------------
+
+    def _build_view_from_db(self, conn, inc: dict) -> IncidentView:
+        root = inc["root_cause"]
+        linked = store.linked_episodes(conn, inc["id"])
+        firing_by_id = {ep["id"]: ep for ep in store.firing_episodes(conn)}
+        live_eps = [firing_by_id[eid] for eid, _ in store.episodes_of_incident(conn, inc["id"])
+                    if eid in firing_by_id]
+        consequences = sorted({_alert_name(ep) for ep in live_eps}) if inc.get("recovering_since") else []
+        close_note = next(
+            (ep.get("annotations", {}).get("close_note")
+             for ep in linked if (ep.get("annotations") or {}).get("close_note")),
+            None,
+        )
+        simulated = tuple(sorted(nid for nid, node in self.dag.nodes.items() if node.simulated))
+        return IncidentView(
+            incident_id=inc["id"],
+            root_cause=root,
+            root_node=root if root in self.dag.nodes else None,
+            t0=inc["t0"],
+            status=inc["status"],
+            severity=inc.get("severity") or "warning",
+            blast_radius=inc.get("blast_radius") or {},
+            alerts=sorted({_alert_name(ep) for ep in linked}),
+            root_locked=inc.get("root_locked_at") is not None,
+            impact_locked=inc.get("impact_locked_at") is not None,
+            stabilized_by_timeout=bool(inc.get("stabilized_by_timeout")),
+            dag_version=inc.get("dag_version") or self.dag.version,
+            simulated=simulated,
+            recovering_since=inc.get("recovering_since"),
+            consequences=consequences,
+            closed_at=inc.get("resolved_at"),
+            close_note=close_note,
+            evidence_note=self._evidence_notes.get(root, ""),
+            precursors=self._precursors(conn, root, inc["t0"]),
+            flaps=self._flaps.get(inc["id"], 0),
+            acked_at=inc.get("acked_at"),
+            acked_by=inc.get("acked_by"),
+            op_closed_at=inc.get("op_closed_at"),
+            op_closed_by=inc.get("op_closed_by"),
+            op_note=inc.get("op_note"),
+            show_noc_warning=True,
+        )
+
+    def apply_operator_action(
+        self,
+        incident_id: int,
+        action: str,
+        actor: str,
+        note: str = "",
+    ) -> tuple[bool, int, str, dict | None]:
+        """Execute NOC operator ``ack`` or ``close`` transition on ``incident_id``.
+
+        Returns ``(ok, http_status, message, updated_incident_dict)``.
+        State guard: ``close`` is rejected (409) while ``status == 'open'`` and
+        ``recovering_since`` is empty — an active unrecovered outage can be ACKed,
+        never operationally closed until telemetry recovers.
+        """
+        act = (action or "").strip().lower()
+        who = (actor or "").strip() or "noc-operator"
+        clean_note = (note or "").strip()
+        if act not in ("ack", "close"):
+            return False, 400, f"Hành động không hợp lệ: {action!r} (chỉ hỗ trợ 'ack' hoặc 'close')", None
+
+        with self._lock:
+            now_iso = self._now_text()
+            conn = self.connect()
+            try:
+                self._ensure_hydrated(conn)
+                inc = store.get_incident(conn, int(incident_id))
+                if inc is None:
+                    return False, 404, f"Không tìm thấy sự cố #{incident_id}", None
+
+                if act == "close" and inc["status"] == "open" and not inc.get("recovering_since"):
+                    return (
+                        False,
+                        409,
+                        f"Sự cố #{incident_id} vẫn đang lỗi (chưa hồi phục tín hiệu); "
+                        "chỉ được Nhận xử lý (ACK), chưa thể Đóng ca (CLOSE)",
+                        inc,
+                    )
+
+                if act == "ack":
+                    updated = store.ack_incident(conn, int(incident_id), who, at_iso=now_iso, note=clean_note)
+                    msg = f"Đã ghi nhận {who} nhận xử lý (ACK) sự cố #{incident_id}"
+                else:
+                    updated = store.close_incident_ticket(conn, int(incident_id), who, at_iso=now_iso, note=clean_note)
+                    msg = f"Đã đóng ca (CLOSE) sự cố #{incident_id} bởi {who}"
+
+                unacked_cnt, awaiting_cnt = store.noc_backlog_counts(conn)
+                self.metrics.set_noc_backlog(unacked_cnt, awaiting_cnt)
+
+                if updated is not None and self.notifier.card(conn, int(incident_id)) is not None:
+                    view = self._build_view_from_db(conn, updated)
+                    try:
+                        self.notifier.publish(
+                            conn,
+                            view.incident_id,
+                            view.text(),
+                            view.severity,
+                            resolved=view.status == "resolved",
+                            kind=view.kind,
+                            root=view.root_cause,
+                            root_locked=bool(view.root_locked),
+                            ring_on_critical=False,
+                            reply_markup=view.reply_markup(),
+                        )
+                    except TelegramError as exc:
+                        self.metrics.inc_telegram_error(exc.reason)
+                        log_telegram_error(view.incident_id, exc)
+            finally:
+                conn.close()
+
+        self.notifier.flush(self.connect, force=True)
+        stage = noc_stage_of(updated) if updated else ""
+        if updated is not None:
+            updated = dict(updated, noc_stage=stage)
+        return True, 200, msg, updated
+
+    @staticmethod
+    def _telegram_actor(user: dict | None) -> str:
+        if not user:
+            return "telegram"
+        uname = str(user.get("username") or "").strip()
+        if uname:
+            return f"@{uname}"
+        full = " ".join(
+            p for p in (str(user.get("first_name") or "").strip(), str(user.get("last_name") or "").strip()) if p
+        )
+        return full or f"tg:{user.get('id', '?')}"
+
+    def handle_telegram_update(self, update: dict) -> bool:
+        """Process one Telegram ``callback_query`` or ``/ack`` / ``/close`` command securely.
+
+        Security boundary: ignores any update whose ``chat.id`` does not match ``notifier.chat_id``.
+        """
+        expected_chat = str(self.notifier.chat_id or "").strip()
+        if not expected_chat or expected_chat == "local":
+            return False
+
+        cb = update.get("callback_query")
+        if isinstance(cb, dict):
+            msg = cb.get("message") or {}
+            chat_id = str((msg.get("chat") or {}).get("id", ""))
+            cb_id = str(cb.get("id") or "")
+            if chat_id != expected_chat:
+                log.warning("bỏ qua callback_query từ chat lạ chat_id=%s", chat_id)
+                return False
+            data = str(cb.get("data") or "")
+            act, sep, raw_id = data.partition(":")
+            if not sep or act not in ("ack", "close") or not raw_id.isdigit():
+                return False
+            actor = self._telegram_actor(cb.get("from"))
+            ok, _, reply_msg, _ = self.apply_operator_action(int(raw_id), act, actor)
+            try:
+                self.notifier.telegram.answer_callback(cb_id, text=reply_msg, show_alert=not ok)
+            except TelegramError:
+                pass
+            return ok
+
+        msg = update.get("message")
+        if isinstance(msg, dict):
+            chat_id = str((msg.get("chat") or {}).get("id", ""))
+            if chat_id != expected_chat:
+                return False
+            text = str(msg.get("text") or "").strip()
+            if not text.startswith("/"):
+                return False
+            parts = text.split(None, 2)
+            cmd = parts[0].split("@", 1)[0].lower()
+            if cmd not in ("/ack", "/close") or len(parts) < 2:
+                return False
+            raw_id = parts[1].lstrip("#")
+            if not raw_id.isdigit():
+                return False
+            note = parts[2] if len(parts) >= 3 else ""
+            actor = self._telegram_actor(msg.get("from"))
+            ok, _, reply_msg, _ = self.apply_operator_action(int(raw_id), cmd[1:], actor, note=note)
+            msg_id = msg.get("message_id")
+            try:
+                self.notifier.telegram.send(
+                    self.notifier.chat_id,
+                    f"{'✅' if ok else '⚠️'} {reply_msg}",
+                    reply_to=str(msg_id) if msg_id else None,
+                )
+            except TelegramError:
+                pass
+            return ok
+        return False
+
+    def poll_telegram_once(self, timeout: int = 2) -> int:
+        """Fetch and apply pending Telegram Bot updates, persisting ``telegram_update_offset``."""
+        if not getattr(self.notifier.telegram, "real", False):
+            return 0
+        offset: int | None = None
+        try:
+            conn = self.connect()
+            try:
+                raw_off = store.get_meta(conn, "telegram_update_offset")
+                if raw_off and raw_off.isdigit():
+                    offset = int(raw_off)
+            finally:
+                conn.close()
+        except Exception:
+            offset = None
+
+        updates = self.notifier.telegram.get_updates(offset=offset, timeout=timeout)
+        if not updates:
+            return 0
+        handled = 0
+        next_offset = offset
+        for upd in updates:
+            upd_id = upd.get("update_id")
+            if isinstance(upd_id, int):
+                next_offset = max(next_offset or 0, upd_id + 1)
+            try:
+                if self.handle_telegram_update(upd):
+                    handled += 1
+            except Exception:
+                log.exception("lỗi xử lý Telegram update %s", upd_id)
+
+        if next_offset is not None:
+            try:
+                conn = self.connect()
+                try:
+                    store.set_meta(conn, "telegram_update_offset", str(next_offset), self._now_text())
+                finally:
+                    conn.close()
+            except Exception as exc:
+                log.warning("không lưu được telegram_update_offset: %s", exc)
+        return handled
+
+    def start_telegram_poller(self, poll_timeout: int = 5):
+        """Run outbound Telegram Bot long-polling in a background daemon thread (NAT/Tailscale safe)."""
+        stop = threading.Event()
+        if not getattr(self.notifier.telegram, "real", False):
+            return stop
+
+        def loop():
+            while not stop.is_set():
+                try:
+                    self.poll_telegram_once(timeout=poll_timeout)
+                except Exception as exc:
+                    log.debug("telegram poller tạm nghỉ sau lỗi: %s", exc)
+                    stop.wait(5.0)
+
+        threading.Thread(target=loop, name="telegram-noc-poller", daemon=True).start()
+        return stop
 

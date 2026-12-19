@@ -133,9 +133,10 @@ def log_telegram_error(incident_id, exc: TelegramError) -> None:
 
 
 class TelegramClient:
-    """``sendMessage`` / ``editMessageText`` over the Bot HTTP API (plain text)."""
+    """``sendMessage`` / ``editMessageText`` / ``getUpdates`` over the Bot HTTP API."""
 
     real = True
+    supports_markup = True
 
     def __init__(self, token: str, api_base: str = "https://api.telegram.org",
                  timeout: float = 5.0, opener=None):
@@ -145,7 +146,7 @@ class TelegramClient:
         self.timeout = timeout
         self._open = opener or urllib.request.urlopen
 
-    def _call(self, method: str, payload: dict) -> dict:
+    def _call(self, method: str, payload: dict, timeout: float | None = None) -> dict | list:
         request = urllib.request.Request(
             f"{self._base}/{method}",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -153,7 +154,7 @@ class TelegramClient:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with self._open(request, timeout=self.timeout) as response:
+            with self._open(request, timeout=self.timeout if timeout is None else timeout) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             try:
@@ -164,7 +165,8 @@ class TelegramClient:
             # The token is part of the URL: never put the request URL in the error.
             raise TelegramNetworkError(f"{method} failed: {type(exc).__name__}") from None
         if body.get("ok"):
-            return body.get("result") or {}
+            res = body.get("result")
+            return res if res is not None else {}
         description = str(body.get("description", ""))
         parameters = body.get("parameters") or {}
         if body.get("error_code") == 429:
@@ -174,23 +176,28 @@ class TelegramClient:
         code = body.get("error_code")
         raise TelegramError(f"{method}: {code} {description}", code=code if isinstance(code, int) else None)
 
-    def send(self, chat_id: str, text: str, reply_to: str | None = None) -> str:
-        payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    def send(self, chat_id: str, text: str, reply_to: str | None = None, reply_markup: dict | None = None) -> str:
+        payload: dict = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
         if reply_to is not None:
             payload["reply_to_message_id"] = _as_message_id(reply_to, "reply_to")
             payload["allow_sending_without_reply"] = True
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         result = self._call("sendMessage", payload)
-        if "message_id" not in result:
+        if not isinstance(result, dict) or "message_id" not in result:
             raise TelegramError("sendMessage: answer without message_id")
         return str(result["message_id"])
 
-    def edit(self, chat_id: str, message_id: str, text: str) -> None:
+    def edit(self, chat_id: str, message_id: str, text: str, reply_markup: dict | None = None) -> None:
         message_id = _as_message_id(message_id, "message_id")
+        payload: dict = {
+            "chat_id": chat_id, "message_id": message_id, "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         try:
-            self._call("editMessageText", {
-                "chat_id": chat_id, "message_id": message_id, "text": text,
-                "disable_web_page_preview": True,
-            })
+            self._call("editMessageText", payload)
         except TelegramRetryAfter:
             raise
         except TelegramError as exc:
@@ -198,24 +205,45 @@ class TelegramClient:
                 return
             raise
 
+    def get_updates(self, offset: int | None = None, timeout: int = 2) -> list[dict]:
+        """Outbound long-polling for Inline Keyboard button presses & /ack /close commands."""
+        payload: dict = {
+            "timeout": int(timeout),
+            "allowed_updates": ["callback_query", "message"],
+        }
+        if offset is not None:
+            payload["offset"] = int(offset)
+        result = self._call("getUpdates", payload, timeout=max(self.timeout, float(timeout) + 5.0))
+        return list(result) if isinstance(result, list) else []
+
+    def answer_callback(self, callback_query_id: str, text: str = "", show_alert: bool = False) -> None:
+        if not callback_query_id:
+            return
+        self._call("answerCallbackQuery", {
+            "callback_query_id": str(callback_query_id),
+            "text": text[:190],
+            "show_alert": bool(show_alert),
+        })
+
 
 class LogOnlyTelegram:
     """Stand-in when no bot token is configured: logs instead of sending."""
 
     real = False
+    supports_markup = True
 
     def __init__(self):
         self._next = 0
         self._lock = threading.Lock()
 
-    def send(self, chat_id, text, reply_to=None) -> str:
+    def send(self, chat_id, text, reply_to=None, reply_markup=None) -> str:
         with self._lock:
             self._next += 1
             message_id = f"local-{self._next}"
         log.info("telegram (not configured) send message_id=%s chars=%d", message_id, len(text))
         return message_id
 
-    def edit(self, chat_id, message_id, text) -> None:
+    def edit(self, chat_id, message_id, text, reply_markup=None) -> None:
         log.info("telegram (not configured) edit message_id=%s chars=%d", message_id, len(text))
 
 
@@ -278,6 +306,10 @@ class RateLimitedTelegram:
         """False while only logging (no bot token): ``local-N`` ids are then expected."""
         return getattr(self.client, "real", True)
 
+    @property
+    def supports_markup(self) -> bool:
+        return bool(getattr(self.client, "supports_markup", False))
+
     def bucket(self, chat_id: str) -> TokenBucket:
         with self._lock:
             if chat_id not in self._buckets:
@@ -298,11 +330,25 @@ class RateLimitedTelegram:
                 if attempt == self.max_attempts:
                     raise
 
-    def send(self, chat_id, text, reply_to=None) -> str:
+    def send(self, chat_id, text, reply_to=None, reply_markup=None) -> str:
+        if reply_markup is not None and self.supports_markup:
+            return self._with_limit(chat_id, lambda: self.client.send(chat_id, text, reply_to, reply_markup=reply_markup))
         return self._with_limit(chat_id, lambda: self.client.send(chat_id, text, reply_to))
 
-    def edit(self, chat_id, message_id, text) -> None:
+    def edit(self, chat_id, message_id, text, reply_markup=None) -> None:
+        if reply_markup is not None and self.supports_markup:
+            self._with_limit(chat_id, lambda: self.client.edit(chat_id, message_id, text, reply_markup=reply_markup))
+            return
         self._with_limit(chat_id, lambda: self.client.edit(chat_id, message_id, text))
+
+    def get_updates(self, offset: int | None = None, timeout: int = 2) -> list[dict]:
+        fn = getattr(self.client, "get_updates", None)
+        return fn(offset=offset, timeout=timeout) if fn is not None else []
+
+    def answer_callback(self, callback_query_id: str, text: str = "", show_alert: bool = False) -> None:
+        fn = getattr(self.client, "answer_callback", None)
+        if fn is not None:
+            fn(callback_query_id, text=text, show_alert=show_alert)
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +451,62 @@ def _label_signal(label, name: str) -> str:
     return f"{alert}@{label(node)}" if sep else name
 
 
+def noc_stage_of(card: dict) -> str:
+    """NOC-01: 5-state operational lifecycle orthogonal to telemetry status."""
+    if card.get("op_closed_at"):
+        return "CLOSED"
+    resolved = card.get("status") == "resolved"
+    if card.get("acked_at"):
+        return "INVESTIGATING" if resolved else "ACKNOWLEDGED"
+    return "UNACKED_RECOVERED" if resolved else "DETECTED"
+
+
+def card_reply_markup(card: dict) -> dict | None:
+    """Inline Keyboard buttons on Telegram incident cards for 1-click NOC ACK & CLOSE."""
+    inc_id = card.get("incident_id")
+    if inc_id is None:
+        return None
+    if card.get("op_closed_at"):
+        return {"inline_keyboard": []}
+    resolved = card.get("status") == "resolved"
+    recovering = bool(card.get("recovering_since"))
+    acked = bool(card.get("acked_at"))
+    buttons: list[dict] = []
+    if not acked:
+        buttons.append({"text": "👁 Nhận xử lý (ACK)", "callback_data": f"ack:{inc_id}"})
+    if resolved or recovering:
+        buttons.append({"text": "🔒 Đóng ca (CLOSE)", "callback_data": f"close:{inc_id}"})
+    elif acked:
+        buttons.append({"text": "⏳ Chờ hết lỗi để Đóng ca", "callback_data": f"close:{inc_id}"})
+    return {"inline_keyboard": [buttons]} if buttons else {"inline_keyboard": []}
+
+
+def _noc_lines(card: dict) -> list[str]:
+    """Render NOC accountability lines once acknowledged/closed, or warn on unacked auto-recovery."""
+    lines: list[str] = []
+    stage = noc_stage_of(card)
+    if stage == "CLOSED":
+        who = card.get("op_closed_by") or card.get("acked_by") or "operator"
+        ack_part = ""
+        if card.get("acked_by") and card.get("acked_at"):
+            ack_part = f" (nhận: {card['acked_by']} {_format_clock(card.get('acked_at'))})"
+        lines.append(f"• Trực ca NOC: [CLOSED] đã đóng ca bởi {who} lúc {_format_clock(card.get('op_closed_at'))}{ack_part}")
+    elif stage == "INVESTIGATING":
+        who = card.get("acked_by") or "operator"
+        lines.append(
+            f"• Trực ca NOC: [INVESTIGATING] {who} đã nhận lúc {_format_clock(card.get('acked_at'))}"
+            " · tín hiệu đã hồi phục, chờ bấm Đóng ca (CLOSE)"
+        )
+    elif stage == "ACKNOWLEDGED":
+        who = card.get("acked_by") or "operator"
+        lines.append(f"• Trực ca NOC: [ACKNOWLEDGED] {who} đang xử lý (nhận lúc {_format_clock(card.get('acked_at'))})")
+    elif stage == "UNACKED_RECOVERED" and card.get("show_noc_warning"):
+        lines.append("• Trực ca NOC: [UNACKED_RECOVERED] ⚠️ Tín hiệu tự hồi phục khi CHƯA AI NHẬN CA — cần kiểm tra RCA & Đóng ca!")
+    if card.get("op_note"):
+        lines.append(f"• Ghi chú RCA: {card['op_note']}")
+    return lines
+
+
 def render_card(card: dict) -> str:
     """Plain text of an incident card (compact SRE layout, no empty-row noise)."""
     severity = (card.get("severity") or "warning").lower()
@@ -480,6 +582,7 @@ def render_card(card: dict) -> str:
             state_txt += " (hết giờ chờ)"
         lines.append(f"• Trạng thái: {state_txt}")
 
+    lines.extend(_noc_lines(card))
     lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
     link = log_link(card)
     if link:
@@ -510,6 +613,7 @@ def _render_anomaly(card: dict, severity: str) -> str:
         lines.append(f"• Chập chờn: mở lại {card['flaps']} lần trong 30 phút sau khi đóng (sửa thẻ, không reo)")
     if card.get("status") == "resolved" and card.get("close_note"):
         lines.append(f"• Ghi chú: {card['close_note']}")
+    lines.extend(_noc_lines(card))
     lines.append(f"• Bắt đầu: {_format_vn_time(card.get('t0'))} · DAG {card.get('dag_version', '?')}")
     link = log_link(card)
     if link:
@@ -545,6 +649,7 @@ class PendingEdit:
     first: float
     due: float
     severity: str = "warning"
+    reply_markup: dict | None = None
 
 
 @dataclass
@@ -563,6 +668,7 @@ class Notifier:
     def __post_init__(self):
         self._lock = threading.RLock()
         self._inflight_new: dict[int, tuple[str, str]] = {}
+        self._markups: dict[int, dict | None] = {}
         self._send_log: deque = deque(maxlen=SEND_LOG_MAX)
         self._backoff: dict = {}  # incident_id -> (retry_at, last_delay), L2
         self._meta: dict = {}  # incident_id -> (root_cause, root_locked), L31 · E0 ledger
@@ -749,7 +855,8 @@ class Notifier:
                 kind: str = "incident",
                 deferred_sends: list | None = None,
                 root: str | None = None, root_locked: bool | None = None,
-                ring_on_critical: bool = True) -> str:
+                ring_on_critical: bool = True,
+                reply_markup: dict | None = None) -> str:
         """Bring the incident's card in line with ``text``.
 
         * no card yet: send a new one at once (or append to ``deferred_sends``);
@@ -760,6 +867,8 @@ class Notifier:
         """
         severity = (severity or "warning").lower()
         self._remember(incident_id, root, root_locked)
+        with self._lock:
+            self._markups[incident_id] = reply_markup
         card = self.card(conn, incident_id)
         if card is None:
             if deferred_sends is not None:
@@ -775,10 +884,11 @@ class Notifier:
                             now = self.clock.now()
                             pending = self.pending.get(incident_id)
                             if pending is None:
-                                self.pending[incident_id] = PendingEdit(text, now, now + self.quiet, severity)
+                                self.pending[incident_id] = PendingEdit(text, now, now + self.quiet, severity, reply_markup)
                             else:
                                 pending.text = text
                                 pending.severity = severity
+                                pending.reply_markup = reply_markup
                                 pending.due = min(now + self.quiet, pending.first + self.max_wait)
                             return "queued"
                         return "unchanged"
@@ -787,7 +897,7 @@ class Notifier:
                 return "deferred"
             try:
                 message_id = self._tg("send", incident_id, text,
-                                      lambda: self.telegram.send(self.chat_id, text),
+                                      lambda: self._send_card(text, reply_markup),
                                       kind="card", severity=severity)
             finally:
                 self.save_send_log(conn)
@@ -828,14 +938,26 @@ class Notifier:
                 return "unchanged"
             pending = self.pending.get(incident_id)
             if pending is None:
-                pending = PendingEdit(text, now, now + self.quiet, severity)
+                pending = PendingEdit(text, now, now + self.quiet, severity, reply_markup)
                 self.pending[incident_id] = pending
             else:
                 pending.text = text
                 pending.severity = severity
+                pending.reply_markup = reply_markup
                 pending.due = min(now + self.quiet, pending.first + self.max_wait)
         self._persist_pending(conn, incident_id, card, pending)
         return "queued"
+
+    def _send_card(self, text: str, reply_markup: dict | None) -> str:
+        if reply_markup is not None and getattr(self.telegram, "supports_markup", False):
+            return self.telegram.send(self.chat_id, text, reply_markup=reply_markup)
+        return self.telegram.send(self.chat_id, text)
+
+    def _edit_card(self, message_id: str, text: str, reply_markup: dict | None) -> None:
+        if reply_markup is not None and getattr(self.telegram, "supports_markup", False):
+            self.telegram.edit(self.chat_id, message_id, text, reply_markup=reply_markup)
+            return
+        self.telegram.edit(self.chat_id, message_id, text)
 
     def announce(self, conn, incident_id, text: str, severity: str = "warning",
                  deferred_sends: list | None = None,
@@ -864,8 +986,10 @@ class Notifier:
         for kind, incident_id, text, severity, reply_to in sends:
             try:
                 if kind == "new":
+                    with self._lock:
+                        markup = self._markups.get(incident_id)
                     message_id = self._tg("send", incident_id, text,
-                                          lambda: self.telegram.send(self.chat_id, text),
+                                          lambda m=markup, t=text: self._send_card(t, m),
                                           kind="card", severity=severity)
                     self.sent += 1
                     card = Card(message_id=message_id, sent_hash=text_hash(text), severity=severity, persisted=False)
@@ -901,9 +1025,12 @@ class Notifier:
         else:
             self._save_send_log_with(conn_factory)
 
-    def _edit_now(self, card: Card, text: str, incident_id=None) -> None:
+    def _edit_now(self, card: Card, text: str, incident_id=None, reply_markup: dict | None = None) -> None:
+        if reply_markup is None and incident_id is not None:
+            with self._lock:
+                reply_markup = self._markups.get(incident_id)
         self._tg("edit", incident_id, text,
-                 lambda: self.telegram.edit(self.chat_id, card.message_id, text),
+                 lambda: self._edit_card(card.message_id, text, reply_markup),
                  kind="edit", severity=card.severity)
         self.edits += 1
         card.sent_hash = text_hash(text)
@@ -928,14 +1055,14 @@ class Notifier:
             if text_hash(edit.text) == card.sent_hash:
                 continue
             try:
-                self._edit_now(card, edit.text, incident_id)
+                self._edit_now(card, edit.text, incident_id, reply_markup=edit.reply_markup)
                 card.persisted = False
                 done += 1
             except TelegramError as exc:
                 log.warning("edit of incident %s failed, will retry: %s", incident_id, exc)
                 with self._lock:
                     self.pending.setdefault(incident_id, PendingEdit(edit.text, now, now + self.quiet,
-                                                                     edit.severity))
+                                                                     edit.severity, edit.reply_markup))
         self._save_send_log_with(conn_factory)
         self._save_unpersisted(conn_factory)
         return done

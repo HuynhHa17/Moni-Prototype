@@ -19,6 +19,9 @@ Usage:
   ./demo.sh [options] preflight
   ./demo.sh [options] status
   ./demo.sh [options] reset
+  ./demo.sh [options] ack <incident_id> [actor]
+  ./demo.sh [options] close <incident_id> [rca_note]
+  ./demo.sh [options] scale-check [host_count]
   ./demo.sh [options] <scenario> [start|stop]
 
 Options:
@@ -87,6 +90,7 @@ done
 
 CMD="${1:-}"
 ACTION="${2:-start}"
+EXTRA_ARG="${3:-}"
 
 if [[ -z "$CMD" ]]; then
   usage >&2
@@ -274,7 +278,52 @@ if shown == 0:
     print(" (none)")
 PY
   echo "=== Recent Incidents in Engine PostgreSQL ==="
-  moni_psql <<< "SELECT id, status, severity, root_cause, t0, resolved_at FROM incidents ORDER BY id DESC LIMIT 8;" || true
+  moni_psql <<< "SELECT id, status, noc_stage, severity, root_cause, COALESCE(op_closed_by, acked_by, '-') AS operator, t0 FROM incidents_labeled ORDER BY id DESC LIMIT 8;" || true
+}
+
+do_noc_action() {
+  local act="$1" inc_id="$2" third="$3"
+  if [[ -z "$inc_id" || ! "$inc_id" =~ ^[0-9]+$ ]]; then
+    echo "[ERROR] Cần truyền số thứ tự sự cố hợp lệ (vd: ./demo.sh ${act} 12)" >&2
+    exit 2
+  fi
+  local actor="${NOC_ACTOR:-${USER:-operator}}"
+  local note=""
+  if [[ "$act" == "ack" && -n "$third" ]]; then
+    actor="$third"
+  elif [[ "$act" == "close" && -n "$third" ]]; then
+    note="$third"
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] POST /incidents/action action=%s incident_id=%s actor=%s note=%s\n' "$act" "$inc_id" "$actor" "$note"
+    return 0
+  fi
+  vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T webhook \
+    python - "$inc_id" "$act" "$actor" "$note" <<'PY'
+import json, sys, urllib.error, urllib.request
+inc_id, act, actor, note = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+req = urllib.request.Request(
+    "http://127.0.0.1:8080/incidents/action",
+    data=json.dumps({"incident_id": inc_id, "action": act, "actor": actor, "note": note}).encode("utf-8"),
+    method="POST",
+    headers={"Content-Type": "application/json"},
+)
+try:
+    with urllib.request.urlopen(req, timeout=5) as r:
+        print(r.read().decode("utf-8"))
+except urllib.error.HTTPError as e:
+    print(e.read().decode("utf-8"), file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+do_scale_check() {
+  local n="${1:-500}"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] python3 src/tools/discover_inventory.py --benchmark-scale %s\n' "$n"
+    return 0
+  fi
+  python3 src/tools/discover_inventory.py --benchmark-scale "$n"
 }
 
 do_reset() {
@@ -302,6 +351,14 @@ case "$CMD" in
     ;;
   reset)
     do_reset
+    exit 0
+    ;;
+  ack|close)
+    do_noc_action "$CMD" "${2:-}" "$EXTRA_ARG"
+    exit 0
+    ;;
+  scale-check)
+    do_scale_check "${2:-500}"
     exit 0
     ;;
 esac
