@@ -71,3 +71,33 @@ tests:
               action: "Trên workload-vm2 chạy df -h /mnt/moni-disktest và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
               dashboard: "/d/moni-ml/?var-host=workload-vm2"
               runbook: "docs/alerts.md#diskexhaustionforecast"
+
+  - name: ContainerMemoryExhaustionForecast stays quiet during startup warm-up and fires once ready
+    interval: 15s
+    input_series:
+      - series: 'up{job="cadvisor",host="workload-vm2",instance="vm2:8081"}'
+        values: '1+0x20'
+      - series: 'moni_ml_model_ready{model="container_memory_exhaustion",host="workload-vm2",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
+        values: '0x4 1+0x16'
+      - series: 'moni_ml_container_memory_exhaustion_eta_seconds{host="workload-vm2",container_label_com_docker_compose_project="moni-workload",container_label_com_docker_compose_service="postgres"}'
+        values: '1800+0x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: ContainerMemoryExhaustionForecast
+        exp_alerts: []
+      - eval_time: 2m15s
+        alertname: ContainerMemoryExhaustionForecast
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              host: workload-vm2
+              container_label_com_docker_compose_project: moni-workload
+              container_label_com_docker_compose_service: postgres
+            exp_annotations:
+              summary: "Dự báo container postgres trên workload-vm2 chạm mem_limit trong dưới 1 giờ"
+              description: "Working set của moni-workload/postgres đang tăng đơn điệu sau pha khởi động và dự kiến chạm giới hạn OOM sau khoảng 30m."
+              action: "Trên workload-vm2 chạy docker stats --no-stream, kiểm tra log của service trên dashboard moni-logs và xem xét xử lý rò rỉ RAM trước khi kernel kích hoạt OOM killer."
+              dashboard: "/d/moni-ml/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#containermemoryexhaustionforecast"

@@ -30,7 +30,7 @@ Mọi credential đều **riêng cho lab**, không có credential sản xuất. 
 | Token deadman (`DEADMAN_TOKEN_FILE`) | EC2 `/etc/moni-deadman/token`, VM1 `deploy/vm1-monitoring/alertmanager/deadman_token` | Chỉ để Alertmanager gửi nhịp `POST /ping`; Caddy chặn mọi method khác và body quá 16 KB | root |
 | URL ping healthchecks (`hb-url`, `hb-b.curl`) | VM1 `/etc/moni-hb/hb-a.curl`, EC2 `/etc/moni-deadman/hb-b.curl` (0600) | Chỉ báo "còn sống" cho một check | root |
 | `GPU_FAULT_TOKEN` | VM1 `.env` (0600) | Chỉ cho phép `POST /fault` vào `gpu-sim`; `demo.sh` truyền qua file header 0600, không đặt trên dòng lệnh | root, chủ repo |
-| `POSTGRES_PASSWORD` (Engine), `GRAFANA_PG_PASSWORD` | VM1 `.env` (0600) | Grafana dùng vai trò `grafana_ro`: **chỉ đọc**, phiên mặc định read-only, không `COPY ... PROGRAM` | root, chủ repo |
+| `POSTGRES_PASSWORD` (Engine), `GRAFANA_PG_PASSWORD` | VM1 `.env` (0600) | Grafana và `moni-ml` dùng vai trò `grafana_ro`: **chỉ đọc**, phiên mặc định read-only (`statement_timeout=5s`), không `COPY ... PROGRAM` | root, chủ repo, container Grafana và `moni-ml` |
 | `WORKLOAD_PG_PASSWORD`, `WORKLOAD_PG_EXPORTER_PASSWORD` | VM2 `.env` (0600) | Exporter dùng vai trò `exporter` chỉ có `pg_monitor`, tối đa 2 kết nối | root, chủ repo |
 | `GF_SECURITY_ADMIN_PASSWORD` | VM1 `.env` (0600) | Quản trị Grafana; Grafana chỉ nghe trên địa chỉ lab | root, chủ repo |
 | SSH key `moni_lab` | VM1 `~/.ssh` của chủ repo | Khoá dùng cho VM2 và EC2 với ràng buộc `from=` IP Tailscale của VM1; trên VM2, sudo không mật khẩu chỉ cho `docker`, `tc`, `disktest.sh` và `netcut.sh` (L36, chỉ thêm/xoá chain riêng `MONI_NETCUT_*`, luôn cho qua tcp/22, tự gỡ sau tối đa 600 s) | chủ repo, root của VM1 |

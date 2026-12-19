@@ -274,7 +274,7 @@ do_reset() {
     run_ec2 "pkill -f '[m]oni_vpn_cut_guard' 2>/dev/null || true; sudo tailscale up >/dev/null 2>&1 || true; cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/ec2-cloud/compose.yaml start node-exporter >/dev/null 2>&1 || true; sudo systemctl start caddy 2>/dev/null || true"
   fi
   run_local "if command -v tailscale >/dev/null 2>&1; then sudo tailscale up >/dev/null 2>&1 || true; fi"
-  run_local "if [ -f deploy/vm1-monitoring/compose.yaml ]; then sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres webhook alertmanager prometheus >/dev/null 2>&1 || true; fi"
+  run_local "if [ -f deploy/vm1-monitoring/compose.yaml ]; then sudo docker compose --env-file '$ENV_FILE' -f deploy/vm1-monitoring/compose.yaml start postgres webhook alertmanager prometheus moni-ml >/dev/null 2>&1 || true; fi"
   echo "Reset complete."
 }
 

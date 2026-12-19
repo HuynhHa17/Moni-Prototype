@@ -127,11 +127,15 @@ cmd_fill() {
 
 stop_slow_writer() {
   if [[ -f "$PID_FILE" ]]; then
-    local pid
+    local pid i
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[0-9]+$ ]] && [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "disktest.sh"; then
-      kill "$pid" 2>/dev/null || true
-      sleep 0.2
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$pid" != "$$" ]] && [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "disktest.sh"; then
+      kill -TERM "$pid" 2>/dev/null || true
+      for ((i = 0; i < 25; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL "$pid" 2>/dev/null || true
     fi
     rm -f "$PID_FILE"
   fi
@@ -162,7 +166,8 @@ cmd_fill_slow() {
 
   mkdir -p "$FILL_DIR"
   echo "$$" > "$PID_FILE"
-  trap 'rm -f "$PID_FILE"' EXIT INT TERM
+  trap 'rm -f "$PID_FILE"; exit 130' INT TERM
+  trap 'rm -f "$PID_FILE"' EXIT
 
   local steps=$(( need_mb < 30 ? need_mb : 30 ))
   (( steps >= 1 )) || steps=1
@@ -171,7 +176,7 @@ cmd_fill_slow() {
   (( pause_s >= 1 )) || pause_s=1
 
   log "GHI CHẬM BẮT ĐẦU target=${target}% before=${before}% total=${need_mb}MiB duration=${duration_s}s step=${chunk_mb}MiB/${pause_s}s"
-  local written=0 idx=0 rem file
+  local written=0 idx=0 rem file s
   while (( written < need_mb )); do
     require_test_mount
     rem=$(( need_mb - written ))
@@ -182,7 +187,9 @@ cmd_fill_slow() {
     written=$(( written + rem ))
     log "GHI CHẬM TIẾN ĐỘ written=${written}/${need_mb}MiB use=$(usage_pct)%"
     if (( written < need_mb )); then
-      sleep "$pause_s"
+      for ((s = 0; s < pause_s; s++)); do
+        sleep 1
+      done
     fi
   done
   log "GHI CHẬM XONG use=$(usage_pct)%"

@@ -1,12 +1,16 @@
 """Moni-ML HTTP scorer & forecaster service (:8082, Step 1: Residual + Theil-Sen + Fourier).
 
-Two asynchronous responsibilities on a modest CPU/RAM footprint:
-1. **Score loop (every 30s)**: pulls only incremental delta samples into ``/data/series.sqlite``
-   (capped at 48h @ 1m), evaluates fitted models + robust Theil-Sen Time-to-Exhaustion,
+Hardened responsibilities:
+1. **Score loop (every 30s)**: pulls 60s-aligned incremental delta samples into ``/data/series.sqlite``
+   (with automatic one-time backfill for late-joining hosts), evaluates fitted models + step-change
+   immune Theil-Sen Time-to-Exhaustion (suppressing startup warm-up for containers < 15m old),
    and updates the thread-safe ``/metrics`` snapshot.
-2. **Clean-fit loop (every 15m)**: queries ``test_window_ranges`` and ``incidents`` from
-   PostgreSQL (read-only ``grafana_ro``) to mask out ``demo.sh`` trials and outages before
-   re-fitting ``FirstOrderResidualModel`` and ``FourierSeasonalModel``.
+2. **Clean-fit & Service-Addition Adaptation loop (every 15m)**:
+   - Queries ``test_window_ranges`` and ``incidents`` from PostgreSQL (read-only ``grafana_ro``)
+     to mask out ``demo.sh`` trials and outages.
+   - Detects planned service additions / topology changes (from ``dag_snapshots`` updates or newly
+     created services on an established host) and automatically resets pre-change host baselines so
+     legitimate capacity additions are re-learned instead of triggering false anomaly alerts.
 """
 
 from __future__ import annotations
@@ -16,6 +20,8 @@ import json
 import logging
 import math
 import os
+import re
+import sqlite3
 import threading
 import time
 from typing import Callable, Mapping
@@ -35,11 +41,30 @@ from storage.ring_store import DEFAULT_RETENTION_S, RingStore, StoredSeries
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("moni_ml")
 
-STALE_SERIES_S = 180.0  # suppress predictions when a target has had no samples for > 3m
+STALE_SERIES_S = 180.0           # suppress predictions when a target has had no samples for > 3m
+CONTAINER_WARMUP_S = 900.0       # 15m startup warm-up grace for newly started/recreated containers
+BASELINE_SETTLE_GRACE_S = 600.0  # 10m settle grace after topology change / new service deploy
+NEW_SERVICE_LEAD_S = 1800.0      # service starting >= 30m after host's earliest history = newly added
+
+_VALID_METRIC_RE = re.compile(r"^moni_ml_[a-z0-9_]+$")
+_VALID_LABEL_KEY_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_FORBIDDEN_LABELS = frozenset({"job", "instance"})
 
 
 def _esc_label(val: str) -> str:
     return str(val).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _sanitize_labels(labels: Mapping[str, str] | None) -> dict[str, str]:
+    if not labels:
+        return {}
+    clean: dict[str, str] = {}
+    for k, v in labels.items():
+        ks = str(k)
+        if ks in _FORBIDDEN_LABELS or ks.startswith("__") or not _VALID_LABEL_KEY_RE.match(ks):
+            continue
+        clean[ks] = str(v)
+    return clean
 
 
 def _fmt_labels(labels: Mapping[str, str]) -> str:
@@ -58,21 +83,25 @@ def _fmt_prom_float(val: float) -> str | None:
 
 
 class MetricFamilyBuffer:
-    """Builds valid Prometheus text exposition format (0.0.4)."""
+    """Builds strictly validated Prometheus text exposition format (0.0.4) restricted to moni_ml_*."""
 
     def __init__(self) -> None:
         self._meta: dict[str, tuple[str, str]] = {}
         self._samples: dict[str, list[tuple[dict[str, str], str]]] = {}
 
     def declare(self, name: str, mtype: str, help_text: str) -> None:
+        if not _VALID_METRIC_RE.match(name):
+            raise ValueError(f"Metric name {name!r} violates moni_ml_* namespace policy")
         self._meta.setdefault(name, (mtype, help_text))
         self._samples.setdefault(name, [])
 
     def add(self, name: str, value: float, labels: Mapping[str, str] | None = None) -> None:
+        if not _VALID_METRIC_RE.match(name):
+            raise ValueError(f"Metric name {name!r} violates moni_ml_* namespace policy")
         rendered = _fmt_prom_float(float(value))
         if rendered is None:
             return
-        self._samples.setdefault(name, []).append((dict(labels or {}), rendered))
+        self._samples.setdefault(name, []).append((_sanitize_labels(labels), rendered))
 
     def render(self) -> str:
         lines: list[str] = []
@@ -88,7 +117,6 @@ def _gpu_dag_labels(raw: Mapping[str, str]) -> dict[str, str]:
     """Normalize GPU labels so Engine.node_of() resolves directly to DAG node gpu-<n>."""
     host = raw.get("host", "workload-vm2")
     gpu = raw.get("gpu", "0")
-    # Default GPU 0 carries service="gpu-sim" (alias of DAG node gpu-0 in inventory.yml & COMPONENTS.md)
     svc = "gpu-sim" if gpu == "0" else raw.get("service", f"gpu-{gpu}")
     return {"host": host, "gpu": gpu, "service": svc}
 
@@ -103,18 +131,21 @@ class MlService:
         pg_mask: PgMaskReader | None = None,
         clock: Callable[[], float] = time.time,
         stale_after_s: float = STALE_SERIES_S,
+        container_warmup_s: float = CONTAINER_WARMUP_S,
     ):
         self.store = store
         self.prom = prom
         self.pg_mask = pg_mask or PgMaskReader("")
         self.clock = clock
         self.stale_after_s = float(stale_after_s)
+        self.container_warmup_s = float(container_warmup_s)
 
         self._lock = threading.RLock()
         self._gpu_temp_models: dict[str, FirstOrderResidualModel] = {}
         self._gpu_power_models: dict[str, FirstOrderResidualModel] = {}
         self._cpu_models: dict[str, FourierSeasonalModel] = {}
         self._http_models: dict[str, FourierSeasonalModel] = {}
+        self._host_reset_at: dict[str, float] = {}
 
         # Exhaustion forecasters tailored to resource floors/targets
         self._disk_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.30))
@@ -124,6 +155,7 @@ class MlService:
         self._credit_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.0, ceiling_value=80.0))
 
         self._dirty_windows: list[tuple[float, float]] = []
+        self._topology_changed_at: float = 0.0
         self._last_fit_at: float = 0.0
         self._last_score_at: float = 0.0
         self._last_fit_duration_s: float = 0.0
@@ -136,18 +168,53 @@ class MlService:
         buf.add("moni_ml_up", 1.0)
         return buf.render()
 
+    def _compute_host_baseline_resets(self, topo_changed_at: float) -> dict[str, float]:
+        """Detect newly added services or topology updates per host so old host baselines are reset.
+
+        A service on ``host`` is recognized as *newly added* (rather than pre-existing) when:
+        - its 48h backfill completed (``backfilled == True``), AND
+        - its earliest timestamp in Prometheus (``first_seen_ts``) is at least ``NEW_SERVICE_LEAD_S``
+          (30m) newer than the host's own earliest CPU history ``host_first_ts``.
+        """
+        resets: dict[str, float] = {}
+        host_earliest: dict[str, float] = {}
+        for s in self.store.load_by_kind("host_cpu"):
+            h = s.labels.get("host", "")
+            if h:
+                host_earliest[h] = min(host_earliest.get(h, s.first_seen_ts), s.first_seen_ts)
+
+        if topo_changed_at > 0.0:
+            for h, h_first in host_earliest.items():
+                if topo_changed_at > h_first + 60.0:
+                    resets[h] = max(resets.get(h, 0.0), topo_changed_at + BASELINE_SETTLE_GRACE_S)
+
+        for kind in ("container_mem", "http_latency"):
+            for s in self.store.load_by_kind(kind):
+                if not s.backfilled:
+                    continue
+                h = s.labels.get("host", "")
+                h_first = host_earliest.get(h)
+                if h and h_first is not None and s.first_seen_ts >= h_first + NEW_SERVICE_LEAD_S:
+                    resets[h] = max(resets.get(h, 0.0), s.first_seen_ts + BASELINE_SETTLE_GRACE_S)
+
+        return resets
+
     def fit_all(self, now: float | None = None) -> None:
-        """Re-fit stateful baseline & residual models on clean history (excluding test_windows)."""
+        """Re-fit stateful baseline & residual models on clean, post-change history."""
         t_start = time.monotonic()
         cur_now = float(self.clock() if now is None else now)
-        dirty = self.pg_mask.fetch_dirty_windows(cur_now - self.store.retention_s)
+        ctx = self.pg_mask.fetch_context(cur_now - self.store.retention_s)
+        dirty = ctx.dirty_windows
+        host_resets = self._compute_host_baseline_resets(ctx.topology_changed_at)
 
-        # 1. Host CPU seasonal models (24h Fourier + Huber)
+        # 1. Host CPU seasonal models (24h Fourier + Huber, requires >= 18h post-reset span)
         new_cpu: dict[str, FourierSeasonalModel] = {}
         for s in self.store.load_by_kind("host_cpu"):
+            h = s.labels.get("host", "")
+            reset_ts = host_resets.get(h, 0.0)
             mask = build_clean_mask(s.timestamps, dirty)
             model = FourierSeasonalModel(FourierConfig())
-            model.fit(s.timestamps, s.values, clean_mask=mask)
+            model.fit(s.timestamps, s.values, clean_mask=mask, min_timestamp=reset_ts)
             new_cpu[s.series_key] = model
 
         # 2. HTTP probe latency seasonal models
@@ -202,6 +269,8 @@ class MlService:
         elapsed = time.monotonic() - t_start
         with self._lock:
             self._dirty_windows = dirty
+            self._topology_changed_at = ctx.topology_changed_at
+            self._host_reset_at = host_resets
             self._cpu_models = new_cpu
             self._http_models = new_http
             self._gpu_temp_models = new_gpu_temp
@@ -219,7 +288,6 @@ class MlService:
 
         if sync_prom and self.prom is not None:
             self.prom.sync_incremental(self.store, cur_now)
-            # Trigger initial fit immediately once cold backfill populates RingStore
             if self._last_fit_at == 0.0 and self.store.series_count() > 0:
                 self.fit_all(cur_now)
 
@@ -231,7 +299,8 @@ class MlService:
         buf.declare("moni_ml_fit_duration_seconds", "gauge", "Duration of the latest model fit in seconds.")
         buf.declare("moni_ml_dirty_windows_active", "gauge", "Number of masked test/outage windows in 48h history.")
         buf.declare("moni_ml_series_tracked", "gauge", "Number of time series stored in the 48h ring buffer.")
-        buf.declare("moni_ml_model_ready", "gauge", "1 when a model has enough clean training data, 0 during cold start.")
+        buf.declare("moni_ml_host_baseline_reset_timestamp_seconds", "gauge", "Epoch timestamp after which host baseline was reset due to service/topology addition.")
+        buf.declare("moni_ml_model_ready", "gauge", "1 when a model has enough clean post-change training data, 0 during cold start or warm-up.")
 
         # Seasonal CPU & HTTP latency families
         buf.declare("moni_ml_cpu_expected_ratio", "gauge", "Expected host CPU usage ratio (0..1) from 24h Fourier baseline.")
@@ -260,9 +329,13 @@ class MlService:
             http_models = dict(self._http_models)
             gpu_temp_models = dict(self._gpu_temp_models)
             gpu_power_models = dict(self._gpu_power_models)
+            host_resets = dict(self._host_reset_at)
             dirty_cnt = len(self._dirty_windows)
             last_fit = self._last_fit_at
             fit_dur = self._last_fit_duration_s
+
+        for h, r_ts in sorted(host_resets.items()):
+            buf.add("moni_ml_host_baseline_reset_timestamp_seconds", r_ts, {"host": h})
 
         # 1. Score Host CPU
         for s in self.store.load_by_kind("host_cpu"):
@@ -284,7 +357,7 @@ class MlService:
         for s in self.store.load_by_kind("http_latency"):
             if not self._is_fresh(s, cur_now):
                 continue
-            lbl = {k: v for k, v in s.labels.items() if k in ("host", "service", "instance", "path")}
+            lbl = {k: v for k, v in s.labels.items() if k in ("host", "service", "path")}
             model = http_models.get(s.series_key)
             if model is None or not model.ready:
                 buf.add("moni_ml_model_ready", 0.0, {**lbl, "model": "http_latency"})
@@ -339,7 +412,7 @@ class MlService:
             if sc.ready:
                 buf.add("moni_ml_gpu_power_residual_zscore", sc.zscore, dag_lbl)
 
-        # 4. Score Time-to-Exhaustion Forecasts (Theil-Sen)
+        # 4. Score Time-to-Exhaustion Forecasts (Theil-Sen with step-change & warm-up immunity)
         for s in self.store.load_by_kind("disk_usage"):
             if not self._is_fresh(s, cur_now):
                 continue
@@ -353,13 +426,30 @@ class MlService:
         for s in self.store.load_by_kind("host_mem"):
             if not self._is_fresh(s, cur_now):
                 continue
-            lbl = {"host": s.labels.get("host", "")}
-            fc = self._mem_fc.predict_at(s.timestamps, s.values, target=0.95)
+            h = s.labels.get("host", "")
+            lbl = {"host": h}
+            # If a new service was just deployed on this host, pause host memory trend during 10m settle grace
+            reset_ts = host_resets.get(h, 0.0)
+            if reset_ts > 0.0 and cur_now < reset_ts:
+                buf.add("moni_ml_model_ready", 0.0, {**lbl, "model": "memory_exhaustion"})
+                continue
+            ts_use = s.timestamps[s.timestamps >= reset_ts] if reset_ts > 0.0 else s.timestamps
+            ys_use = s.values[s.timestamps >= reset_ts] if reset_ts > 0.0 else s.values
+            fc = self._mem_fc.predict_at(ts_use, ys_use, target=0.95)
             buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "memory_exhaustion"})
             if fc.ready:
                 buf.add("moni_ml_memory_exhaustion_eta_seconds", fc.eta_seconds, lbl)
                 buf.add("moni_ml_growth_rate_per_hour", fc.slope_per_sec * 3600.0, {**lbl, "resource": "host_memory"})
 
+        ctn_starts = {
+            (
+                s.labels.get("host", ""),
+                s.labels.get("container_label_com_docker_compose_project", ""),
+                s.labels.get("container_label_com_docker_compose_service", ""),
+            ): float(s.values[-1])
+            for s in self.store.load_by_kind("container_start")
+            if len(s.values) > 0
+        }
         for s in self.store.load_by_kind("container_mem"):
             if not self._is_fresh(s, cur_now):
                 continue
@@ -370,10 +460,21 @@ class MlService:
                     "host",
                     "container_label_com_docker_compose_project",
                     "container_label_com_docker_compose_service",
-                    "name",
                 )
             }
-            fc = self._ctn_fc.predict_at(s.timestamps, s.values, target=1.0)
+            ctn_id = (
+                lbl.get("host", ""),
+                lbl.get("container_label_com_docker_compose_project", ""),
+                lbl.get("container_label_com_docker_compose_service", ""),
+            )
+            started_at = ctn_starts.get(ctn_id, s.first_seen_ts)
+            # Suppress startup warm-up ramp (e.g. JVM/DB cache allocation) during first 15m of container uptime
+            if cur_now - started_at < self.container_warmup_s:
+                buf.add("moni_ml_model_ready", 0.0, {**lbl, "model": "container_memory_exhaustion"})
+                continue
+            ts_post = s.timestamps[s.timestamps >= started_at]
+            ys_post = s.values[s.timestamps >= started_at]
+            fc = self._ctn_fc.predict_at(ts_post, ys_post, target=1.0)
             buf.add("moni_ml_model_ready", 1.0 if fc.ready else 0.0, {**lbl, "model": "container_memory_exhaustion"})
             if fc.ready:
                 buf.add("moni_ml_container_memory_exhaustion_eta_seconds", fc.eta_seconds, lbl)
@@ -425,14 +526,20 @@ class MlService:
         with self._lock:
             return self._metrics_text
 
-    def health_snapshot(self) -> dict:
+    def health_snapshot(self) -> tuple[int, dict]:
+        try:
+            self.store.check_health()
+        except sqlite3.Error:
+            return 503, {"status": "error", "store": "sqlite_unavailable"}
         with self._lock:
-            return {
+            return 200, {
                 "status": "ok",
+                "store": "ok",
                 "series_tracked": self.store.series_count(),
                 "last_score_at": self._last_score_at,
                 "last_fit_at": self._last_fit_at,
                 "dirty_windows": len(self._dirty_windows),
+                "host_resets": len(self._host_reset_at),
             }
 
     def start_background(self, score_interval_s: float = 30.0, fit_interval_s: float = 900.0) -> threading.Event:
@@ -446,7 +553,6 @@ class MlService:
                     self.score_all(sync_prom=True)
                     if time.monotonic() >= next_fit:
                         self.fit_all()
-                        # Refresh snapshot right after refitting so new model_ready states appear promptly
                         self.score_all(sync_prom=False)
                         next_fit = time.monotonic() + fit_interval_s
                 except Exception:
@@ -460,6 +566,8 @@ class MlService:
 
 def make_http_handler(service: MlService):
     class Handler(BaseHTTPRequestHandler):
+        timeout = 5.0  # SEC: bound per-connection socket read time against thread exhaustion
+
         def log_message(self, *args):
             pass
 
@@ -471,9 +579,12 @@ def make_http_handler(service: MlService):
             self.wfile.write(body)
 
         def do_GET(self):
+            if len(self.path) > 256:
+                self._send(414, b"uri too long\n", "text/plain; charset=utf-8")
+                return
             if self.path == "/health":
-                payload = json.dumps(service.health_snapshot()).encode("utf-8")
-                self._send(200, payload, "application/json; charset=utf-8")
+                code, snap = service.health_snapshot()
+                self._send(code, json.dumps(snap).encode("utf-8"), "application/json; charset=utf-8")
             elif self.path == "/metrics":
                 payload = service.metrics_snapshot().encode("utf-8")
                 self._send(200, payload, "text/plain; version=0.0.4; charset=utf-8")
@@ -488,13 +599,12 @@ def main() -> int:
     store_path = os.environ.get("MONI_ML_STORE", "/data/series.sqlite")
     retention_h = float(os.environ.get("MONI_ML_RETENTION_HOURS", "48"))
     prom_url = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090")
-    pg_dsn = os.environ.get("MONI_ML_PG_DSN", "")
     score_every = float(os.environ.get("MONI_ML_SCORE_INTERVAL", "30"))
     fit_every = float(os.environ.get("MONI_ML_FIT_INTERVAL", "900"))
 
     store = RingStore(store_path, retention_s=retention_h * 3600.0 if retention_h > 0 else DEFAULT_RETENTION_S)
     prom = PromClient(prom_url, max_backfill_s=store.retention_s) if prom_url else None
-    pg_mask = PgMaskReader(pg_dsn)
+    pg_mask = PgMaskReader.from_env()
     svc = MlService(store=store, prom=prom, pg_mask=pg_mask)
     svc.start_background(score_interval_s=score_every, fit_interval_s=fit_every)
 

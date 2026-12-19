@@ -91,7 +91,7 @@ groups:
       - alert: ContainerMemoryExhaustionForecast
         expr: |
           (moni_ml_container_memory_exhaustion_eta_seconds < 3600)
-          and on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service, name)
+          and on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service)
             (moni_ml_model_ready{model="container_memory_exhaustion"} == 1)
           and on(host) (max by(host) (up{job="cadvisor"} == 1))
         for: 1m
@@ -101,8 +101,8 @@ groups:
           moni_state: anomaly
           type: noise
         annotations:
-          summary: "Dự báo container {{ $labels.name }} trên {{ $labels.host }} chạm mem_limit trong dưới 1 giờ"
-          description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} đang tăng đơn điệu và dự kiến chạm giới hạn OOM sau khoảng {{ $value | humanizeDuration }}."
+          summary: "Dự báo container {{ $labels.container_label_com_docker_compose_service }} trên {{ $labels.host }} chạm mem_limit trong dưới 1 giờ"
+          description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} đang tăng đơn điệu sau pha khởi động và dự kiến chạm giới hạn OOM sau khoảng {{ $value | humanizeDuration }}."
           action: "Trên {{ $labels.host }} chạy docker stats --no-stream, kiểm tra log của service trên dashboard moni-logs và xem xét xử lý rò rỉ RAM trước khi kernel kích hoạt OOM killer."
           dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#containermemoryexhaustionforecast"

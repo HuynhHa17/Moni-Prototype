@@ -1,14 +1,19 @@
 """Robust resource exhaustion forecaster (Theil-Sen) and 24h seasonal baseline (Fourier + Huber).
 
 1. ``TheilSenForecaster``:
-   Computes the median of all pairwise slopes (29.3% breakdown point) on two windows
-   (default 15m short + 3h long) with a lower-quantile monotonicity gate (``slope_p25 > 0``)
-   so temporary write-then-delete bursts or GC spikes do not trigger false exhaustion alerts.
+   - Computes the median of all pairwise slopes (29.3% breakdown point) on two windows
+     (15m short + 3h long) with a lower-quantile monotonicity gate (``slope_p25 > 0``).
+   - **Step-change immunity**: verifies the most recent tail sub-window (last 5m for 15m,
+     last 45m for 3h) is *still actively moving toward exhaustion* (``tail_p50 >= 0.25 * p50``).
+     A one-time step jump from deploying a new service / ``docker pull`` / DB allocation that
+     subsequently flattens out will NOT trigger a false exhaustion alert.
 
 2. ``FourierSeasonalModel``:
-   Models diurnal (24h) periodicity using K Fourier harmonics fitted via Ridge-regularized
-   Huber IRLS + MAD scale. Gracefully degrades to a robust Huber local baseline when
-   clean history is shorter than 18h, and captures full day/night cycles at 24-48h.
+   - Models diurnal (24h) periodicity using K Fourier harmonics fitted via Ridge-regularized
+     Huber IRLS + MAD scale.
+   - Requires at least ``min_span_s`` (default 20h) of clean clock span before unlocking
+     diurnal anomaly alerts so day-1 night-to-morning transitions never false-alarm, and
+     supports ``baseline_reset_at`` when new services are added on a host.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ def theil_sen_fit(
 ) -> tuple[float, float, float, float]:
     """Vectorized Theil-Sen estimator returning ``(slope_p50, intercept_at_end, slope_p25, slope_p75)``.
 
-    Subsamples evenly to at most ``max_points`` (<= 4005 pairs -> <1 ms in numpy).
+    Subsamples evenly across *time* (rather than raw array index) up to ``max_points``.
     """
     ts = np.asarray(timestamps, dtype=np.float64)
     ys = np.asarray(values, dtype=np.float64)
@@ -42,10 +47,16 @@ def theil_sen_fit(
     if n < 4:
         return math.nan, math.nan, math.nan, math.nan
 
-    if n > max_points:
-        idx = np.linspace(0, n - 1, max_points, dtype=int)
-        ts, ys = ts[idx], ys[idx]
-        n = len(ts)
+    order = np.argsort(ts)
+    ts, ys = ts[order], ys[order]
+
+    if n > max_points and ts[-1] > ts[0]:
+        target_grid = np.linspace(ts[0], ts[-1], max_points)
+        idx = np.unique(np.searchsorted(ts, target_grid, side="left"))
+        idx = idx[idx < n]
+        if len(idx) >= 4:
+            ts, ys = ts[idx], ys[idx]
+            n = len(ts)
 
     t_end = float(ts[-1])
     dt_rel = ts - t_end
@@ -71,6 +82,7 @@ class TheilSenConfig:
     floor_value: float = 0.25           # ignore empty disks/RAM below 25% when growing toward 1.0
     ceiling_value: float = 1e18         # for depleting metrics (CPU credits), only forecast below ceiling
     max_eta_s: float = 172800.0         # cap reported finite ETA at 48h (above = inf / safe)
+    tail_continuation_ratio: float = 0.25  # recent 1/3 tail must keep >= 25% of window slope (blocks step-ups)
 
 
 @dataclass(frozen=True)
@@ -78,15 +90,59 @@ class ExhaustionForecast:
     ready: bool
     current_est: float
     slope_per_sec: float
-    eta_seconds: float                  # math.inf when stable or moving away from limit
+    eta_seconds: float                  # math.inf when stable, stepped-then-flat, or moving away
     window_used: str                    # "short", "long", or "none"
 
 
 class TheilSenForecaster:
-    """Dual-window robust Time-to-Exhaustion forecaster."""
+    """Dual-window robust Time-to-Exhaustion forecaster with step-change immunity."""
 
     def __init__(self, config: TheilSenConfig | None = None):
         self.cfg = config or TheilSenConfig()
+
+    def _window_eta(
+        self,
+        ts: np.ndarray,
+        ys: np.ndarray,
+        now: float,
+        window_s: float,
+        min_pts: int,
+        target: float,
+        growing: bool,
+        min_slope: float,
+    ) -> tuple[float, float, float]:
+        """Evaluate one window + recent tail continuation check. Returns ``(eta, slope, est)``."""
+        y_latest = float(ys[-1])
+        w_mask = ts >= now - window_s
+        if int(np.sum(w_mask)) < min_pts:
+            return math.inf, 0.0, y_latest
+
+        tw, yw = ts[w_mask], ys[w_mask]
+        p50, est, p25, p75 = theil_sen_fit(tw, yw)
+        if not math.isfinite(p50):
+            return math.inf, 0.0, y_latest
+
+        # Check recent tail (last 1/3 of window, at least 300s) to block one-time step changes
+        # such as `docker pull` or initial service memory allocation that already flattened out.
+        tail_span = max(300.0, window_s / 3.0)
+        t_mask = tw >= now - tail_span
+        tail_ok = True
+        if int(np.sum(t_mask)) >= 4 and self.cfg.tail_continuation_ratio > 0.0:
+            tp50, _, _, _ = theil_sen_fit(tw[t_mask], yw[t_mask])
+            if math.isfinite(tp50):
+                if growing:
+                    tail_ok = tp50 >= self.cfg.tail_continuation_ratio * p50
+                else:
+                    tail_ok = tp50 <= self.cfg.tail_continuation_ratio * p50
+
+        if growing:
+            if p25 > min_slope and p50 > min_slope and tail_ok:
+                return max(0.0, (target - max(y_latest, est)) / p50), p50, est
+        else:
+            if p75 < -min_slope and p50 < -min_slope and tail_ok:
+                return max(0.0, (min(y_latest, est) - target) / (-p50)), p50, est
+
+        return math.inf, p50, est
 
     def predict_at(
         self,
@@ -117,37 +173,13 @@ class TheilSenForecaster:
         if (not growing) and y_latest > self.cfg.ceiling_value:
             return ExhaustionForecast(True, y_latest, 0.0, math.inf, "none")
 
-        # Short window evaluation (15m): requires stricter monotonicity (p25 > 0 for growth, p75 < 0 for drain).
-        short_mask = ts >= now - self.cfg.short_window_s
-        short_eta = math.inf
-        short_slope = 0.0
-        short_est = y_latest
-        has_short = int(np.sum(short_mask)) >= self.cfg.min_short_points
-        if has_short:
-            s_p50, s_est, s_p25, s_p75 = theil_sen_fit(ts[short_mask], ys[short_mask])
-            if math.isfinite(s_p50):
-                short_slope, short_est = s_p50, s_est
-                if growing and s_p25 > 1e-9 and s_p50 > 1e-9:
-                    short_eta = max(0.0, (target - max(y_latest, s_est)) / s_p50)
-                elif (not growing) and s_p75 < -1e-9 and s_p50 < -1e-9:
-                    short_eta = max(0.0, (min(y_latest, s_est) - target) / (-s_p50))
+        short_eta, short_slope, short_est = self._window_eta(
+            ts, ys, now, self.cfg.short_window_s, self.cfg.min_short_points, target, growing, 1e-9
+        )
+        long_eta, long_slope, long_est = self._window_eta(
+            ts, ys, now, self.cfg.long_window_s, self.cfg.min_long_points, target, growing, 1e-10
+        )
 
-        # Long window evaluation (3h): catches slow steady drift.
-        long_mask = ts >= now - self.cfg.long_window_s
-        long_eta = math.inf
-        long_slope = 0.0
-        long_est = y_latest
-        if int(np.sum(long_mask)) >= self.cfg.min_long_points:
-            l_p50, l_est, l_p25, l_p75 = theil_sen_fit(ts[long_mask], ys[long_mask])
-            if math.isfinite(l_p50):
-                long_slope, long_est = l_p50, l_est
-                if growing and l_p25 > 1e-10 and l_p50 > 1e-10:
-                    long_eta = max(0.0, (target - max(y_latest, l_est)) / l_p50)
-                elif (not growing) and l_p75 < -1e-10 and l_p50 < -1e-10:
-                    long_eta = max(0.0, (min(y_latest, l_est) - target) / (-l_p50))
-
-        # Choose the active hazard: short monotonic trend takes precedence during acute leaks;
-        # otherwise use long-window steady drift.
         if math.isfinite(short_eta) and short_eta <= self.cfg.max_eta_s:
             return ExhaustionForecast(True, short_est, short_slope, short_eta, "short")
         if math.isfinite(long_eta) and long_eta <= self.cfg.max_eta_s:
@@ -168,13 +200,14 @@ def _fourier_design(timestamps: np.ndarray, order: int) -> np.ndarray:
 @dataclass(frozen=True)
 class FourierConfig:
     harmonics: int = 3
-    min_train_samples: int = 120        # >= 2h at 1m step before model_ready = 1
+    min_train_samples: int = 360        # >= 6h of clean points at 1m resolution
+    min_ready_span_s: float = 64800.0   # >= 18h clock span required so day/night cycle is seen!
     full_day_span_s: float = 64800.0    # >= 18h unlocks low-penalty diurnal harmonics
     short_avg_window_s: float = 300.0   # 5m smoothing of current signal (like avg5m in anomaly.yml)
     sigma_floor: float = 0.02           # 2 percentage points floor for CPU ratio
     z_threshold: float = 3.5
     min_delta: float = 0.15             # +15 percentage points above seasonal baseline
-    for_duration_s: float = 300.0       # 5m (2x faster than ZScore6h's 10m with lower FP)
+    for_duration_s: float = 300.0       # 5m
 
 
 @dataclass(frozen=True)
@@ -199,6 +232,7 @@ class FourierSeasonalModel:
         timestamps: Sequence[float],
         values: Sequence[float],
         clean_mask: Sequence[bool] | None = None,
+        min_timestamp: float = 0.0,
     ) -> bool:
         ts = np.asarray(timestamps, dtype=np.float64)
         ys = np.asarray(values, dtype=np.float64)
@@ -206,7 +240,7 @@ class FourierSeasonalModel:
             self.ready = False
             return False
 
-        valid = np.isfinite(ts) & np.isfinite(ys)
+        valid = np.isfinite(ts) & np.isfinite(ys) & (ts >= float(min_timestamp))
         if clean_mask is not None:
             valid = valid & np.asarray(clean_mask, dtype=bool)
         if int(np.sum(valid)) < self.cfg.min_train_samples:
@@ -215,9 +249,13 @@ class FourierSeasonalModel:
 
         tv, yv = ts[valid], ys[valid]
         span = float(tv[-1] - tv[0])
+        if span < self.cfg.min_ready_span_s:
+            # Not enough diurnal span yet (e.g. booted at 4 AM or host baseline just reset after
+            # adding a new service): stay in cold-start (ready=False) instead of false-alarming.
+            self.ready = False
+            return False
+
         X = _fourier_design(tv, self.cfg.harmonics)
-        # When history covers < 18h, shrink harmonic coefficients strongly toward 0 so the
-        # baseline behaves as a robust Huber constant without extrapolating wild sine waves.
         harm_penalty = 0.05 if span >= self.cfg.full_day_span_s else 50.0 * len(tv)
         penalties = np.array([0.0] + [harm_penalty] * (2 * self.cfg.harmonics))
 

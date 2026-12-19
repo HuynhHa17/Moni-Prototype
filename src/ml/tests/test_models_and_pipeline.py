@@ -1,10 +1,11 @@
-"""Unit tests for Moni-ML Step 1 models, incremental RingStore, HTTP endpoint, and DAG E3 integration."""
+"""Unit tests for Moni-ML Step 1 models, service-addition adaptation, security hardening, and DAG E3."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import math
+import os
 import pathlib
 import sys
 import tempfile
@@ -21,25 +22,25 @@ if str(ML_DIR) not in sys.path:
 if str(ENGINE_DIR) not in sys.path:
     sys.path.append(str(ENGINE_DIR))
 
-from app import MlService, ThreadingHTTPServer, make_http_handler  # noqa: E402
-from collectors.pg_mask import PgMaskReader, build_clean_mask  # noqa: E402
+from app import MetricFamilyBuffer, MlService, ThreadingHTTPServer, make_http_handler  # noqa: E402
+from collectors.pg_mask import PgContextSnapshot, PgMaskReader  # noqa: E402
 from collectors.prom_client import PromClient, QuerySpec  # noqa: E402
 from models.forecaster import FourierSeasonalModel, TheilSenConfig, TheilSenForecaster  # noqa: E402
-from models.residual import FirstOrderResidualModel, ResidualConfig  # noqa: E402
 from storage.ring_store import RingStore  # noqa: E402
 
 
 class FakePgMask(PgMaskReader):
-    def __init__(self, windows: list[tuple[float, float]]):
+    def __init__(self, windows: list[tuple[float, float]], topo_changed_at: float = 0.0):
         super().__init__("")
         self._fixed = windows
+        self._topo = topo_changed_at
 
-    def fetch_dirty_windows(self, since_epoch: float) -> list[tuple[float, float]]:
-        return list(self._fixed)
+    def fetch_context(self, since_epoch: float) -> PgContextSnapshot:
+        return PgContextSnapshot(list(self._fixed), self._topo)
 
 
 class FakePromClient(PromClient):
-    """Records query_range windows so tests can prove incremental delta pulls."""
+    """Records query_range windows and supports late-joining hosts."""
 
     def __init__(self, series_data: dict[str, list[tuple[dict[str, str], np.ndarray, np.ndarray]]]):
         super().__init__("http://fake-prom:9090", step_s=60, max_backfill_s=48 * 3600.0)
@@ -67,28 +68,32 @@ class FakePromClient(PromClient):
 
 class RingStoreAndIncrementalPullTests(unittest.TestCase):
     def test_incremental_pull_fetches_backfill_once_then_only_delta_and_prunes_past_48h(self):
-        t0 = 1_765_100_000.0
-        # 52 hours of 1m samples -> older 4 hours must be pruned by 48h cap
-        ts = t0 + np.arange(0, 52 * 60, dtype=np.float64) * 60.0
+        t0 = 1_765_100_040.0  # intentionally off-minute to verify 60s grid snapping
+        ts = np.floor((t0 + np.arange(0, 52 * 60, dtype=np.float64) * 60.0) / 60.0) * 60.0
         ys = np.linspace(0.2, 0.5, len(ts))
 
-        spec = QuerySpec("host_cpu", "node:cpu_usage_ratio:rate2m", ("host",))
-        fake_prom = FakePromClient({"node:cpu_usage_ratio:rate2m": [({"host": "workload-vm2"}, ts, ys)]})
+        spec = QuerySpec("host_cpu", "avg_over_time(node:cpu_usage_ratio:rate2m[1m])", ("host",))
+        fake_prom = FakePromClient({spec.expr: [({"host": "workload-vm2"}, ts, ys)]})
 
         with tempfile.TemporaryDirectory() as tmp:
             store = RingStore(pathlib.Path(tmp) / "series.sqlite", retention_s=48 * 3600.0)
             try:
-                # 1. Cold boot at hour 50: pulls [hour 2 .. hour 50]
                 t_boot = float(ts[50 * 60])
                 fake_prom.sync_incremental(store, now=t_boot, queries=(spec,))
-                initial_calls = len(fake_prom.range_calls)
-                self.assertGreaterEqual(initial_calls, 1)
+                self.assertGreaterEqual(len(fake_prom.range_calls), 1)
 
                 stored = store.load_by_kind("host_cpu")
                 self.assertEqual(len(stored), 1)
+                self.assertTrue(stored[0].backfilled)
                 self.assertLessEqual(t_boot - float(stored[0].timestamps[0]), 48 * 3600.0 + 1.0)
 
-                # 2. Next tick 2 minutes later: pulls ONLY the 2-minute delta [t_boot + 60s .. t_boot + 120s]
+                # Mid-minute 30s tick must NOT insert an extra 30s sample or distort 60s grid spacing
+                fake_prom.sync_incremental(store, now=t_boot + 30.0, queries=(spec,))
+                after_30s = store.load_by_kind("host_cpu")[0].timestamps
+                self.assertTrue(np.all(np.diff(after_30s) == 60.0))
+                self.assertAlmostEqual(float(after_30s[-1]), t_boot)
+
+                # Next 2-minute tick pulls ONLY [t_boot + 60s .. t_boot + 120s]
                 fake_prom.range_calls.clear()
                 t_next = t_boot + 120.0
                 fake_prom.sync_incremental(store, now=t_next, queries=(spec,))
@@ -99,36 +104,151 @@ class RingStoreAndIncrementalPullTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_late_joining_host_after_vpn_cut_gets_full_48h_backfill(self):
+        t0 = 1_765_100_040.0
+        ts = np.floor((t0 + np.arange(0, 30 * 60, dtype=np.float64) * 60.0) / 60.0) * 60.0
+        vm1_ys = np.full(len(ts), 0.15)
+        ec2_ys = np.full(len(ts), 0.25)
 
-class MlServiceAndHttpTests(unittest.TestCase):
-    def test_cold_start_emits_model_ready_zero_then_unlocks_and_masks_test_windows(self):
+        spec = QuerySpec("host_cpu", "cpu_expr", ("host",))
+        # At boot, VPN is cut so only monitoring-vm1 is returned
+        fake_prom = FakePromClient({"cpu_expr": [({"host": "monitoring-vm1"}, ts, vm1_ys)]})
+
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        t_boot = float(ts[-3])
+        fake_prom.sync_incremental(store, now=t_boot, queries=(spec,))
+        self.assertEqual([s.labels["host"] for s in store.load_by_kind("host_cpu")], ["monitoring-vm1"])
+
+        # 2 minutes later, VPN reconnects and cloud-workload appears with 30h history in Prometheus
+        fake_prom.series_data["cpu_expr"].append(({"host": "cloud-workload"}, ts, ec2_ys))
+        fake_prom.sync_incremental(store, now=float(ts[-1]), queries=(spec,))
+
+        by_host = {s.labels["host"]: s for s in store.load_by_kind("host_cpu")}
+        self.assertIn("cloud-workload", by_host)
+        self.assertTrue(by_host["cloud-workload"].backfilled)
+        # Full 30h history recovered (1800 points), not just the 2 delta points!
+        self.assertEqual(len(by_host["cloud-workload"].timestamps), len(ts))
+
+
+class ServiceAdditionAndStepChangeTests(unittest.TestCase):
+    def test_diurnal_model_stays_locked_under_18h_span_preventing_day1_morning_false_alarm(self):
+        t0 = 1_765_200_000.0
+        # 6 hours from 3 AM (5% CPU) to 9 AM (30% CPU): < 18h span -> must stay ready=False
+        ts_6h = t0 + np.arange(360, dtype=np.float64) * 60.0
+        ys_6h = np.where(np.arange(360) < 240, 0.05, 0.30)
+        fm = FourierSeasonalModel()
+        self.assertFalse(fm.fit(ts_6h, ys_6h))
+        self.assertFalse(fm.ready)
+
+    def test_new_service_addition_resets_host_baseline_instead_of_firing_false_anomaly(self):
+        t0 = 1_765_200_000.0
+        # 30 hours of host CPU history: 20% before hour 28, then jumps permanently to 50% when a new service is deployed
+        ts = t0 + np.arange(30 * 60, dtype=np.float64) * 60.0
+        deploy_idx = 28 * 60
+        deploy_ts = float(ts[deploy_idx])
+        cpu_vals = np.where(np.arange(len(ts)) < deploy_idx, 0.20, 0.50)
+
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        store.append("host_cpu", {"host": "workload-vm2"}, ts, cpu_vals, now=float(ts[-1]), backfilled=True)
+        # Pre-existing container (started at t0)
+        store.append(
+            "container_mem",
+            {
+                "host": "workload-vm2",
+                "container_label_com_docker_compose_project": "moni-workload",
+                "container_label_com_docker_compose_service": "postgres",
+            },
+            ts,
+            np.full(len(ts), 0.35),
+            now=float(ts[-1]),
+            backfilled=True,
+        )
+        # Brand-new container service added at hour 28 (backfilled=True, but first_seen_ts = deploy_ts)
+        store.append(
+            "container_mem",
+            {
+                "host": "workload-vm2",
+                "container_label_com_docker_compose_project": "moni-workload",
+                "container_label_com_docker_compose_service": "new-worker",
+            },
+            ts[deploy_idx:],
+            np.full(len(ts) - deploy_idx, 0.40),
+            now=float(ts[-1]),
+            backfilled=True,
+        )
+
+        svc = MlService(store=store, clock=lambda: float(ts[-1]))
+        svc.fit_all(float(ts[-1]))
+        metrics_txt = svc.score_all(float(ts[-1]), sync_prom=False)
+
+        # Host baseline was automatically reset at deploy_ts + 600s -> enters re-learning (model_ready=0), NO false alarm!
+        self.assertIn("moni_ml_host_baseline_reset_timestamp_seconds{host=\"workload-vm2\"}", metrics_txt)
+        self.assertIn('moni_ml_model_ready{host="workload-vm2",model="cpu_seasonal"} 0', metrics_txt)
+        self.assertNotIn("moni_ml_cpu_seasonal_zscore{", metrics_txt)
+
+    def test_step_change_docker_pull_and_container_startup_warmup_do_not_fire_false_eta(self):
+        t0 = 1_765_200_000.0
+        # 1. Disk step-change: sits at 40% for 8m, jumps to 58% when pulling a Docker image, then stays ~58% (+tiny log write) for 7m
+        ts_16m = t0 + np.arange(16, dtype=np.float64) * 60.0
+        disk_step = np.array(
+            [0.400, 0.4001, 0.4002, 0.4003, 0.4004, 0.4005, 0.4006, 0.4007,
+             0.580, 0.5801, 0.5801, 0.5802, 0.5802, 0.5803, 0.5803, 0.5804],
+            dtype=np.float64,
+        )
+        fc = TheilSenForecaster(TheilSenConfig(floor_value=0.30))
+        res_step = fc.predict_at(ts_16m, disk_step, target=1.0)
+        self.assertTrue(math.isinf(res_step.eta_seconds), f"step-then-flat produced false ETA: {res_step}")
+
+        # By contrast, an active continuous disk fill across the whole 16m window gives a finite accurate ETA
+        disk_ramp = 0.40 + 0.025 * np.arange(16, dtype=np.float64)
+        res_ramp = fc.predict_at(ts_16m, disk_ramp, target=1.0)
+        self.assertTrue(math.isfinite(res_ramp.eta_seconds))
+
+        # 2. Container startup warm-up (< 15m uptime): steep RAM rise during JVM/DB boot must hold model_ready=0
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        ts_10m = t0 + np.arange(10, dtype=np.float64) * 60.0
+        ctn_lbl = {
+            "host": "workload-vm2",
+            "container_label_com_docker_compose_project": "moni-workload",
+            "container_label_com_docker_compose_service": "postgres",
+        }
+        store.append("container_mem", ctn_lbl, ts_10m, np.linspace(0.20, 0.72, 10), now=float(ts_10m[-1]), backfilled=True)
+        store.append("container_start", ctn_lbl, [float(ts_10m[-1])], [float(ts_10m[0])], now=float(ts_10m[-1]), backfilled=True)
+
+        svc = MlService(store=store, clock=lambda: float(ts_10m[-1]))
+        metrics_warmup = svc.score_all(float(ts_10m[-1]), sync_prom=False)
+        self.assertIn(
+            'moni_ml_model_ready{container_label_com_docker_compose_project="moni-workload",'
+            'container_label_com_docker_compose_service="postgres",host="workload-vm2",'
+            'model="container_memory_exhaustion"} 0',
+            metrics_warmup,
+        )
+        self.assertNotIn("moni_ml_container_memory_exhaustion_eta_seconds{", metrics_warmup)
+
+
+class MlServiceAndSecurityHardeningTests(unittest.TestCase):
+    def test_cold_start_emits_model_ready_zero_then_unlocks_at_24h_and_masks_test_windows(self):
         t0 = 1_765_200_000.0
         store = RingStore(":memory:")
         self.addCleanup(store.close)
 
-        # Only 10 samples (< min_train_samples): cold start must emit moni_ml_model_ready=0
-        short_ts = t0 + np.arange(10, dtype=np.float64) * 60.0
-        store.append("host_cpu", {"host": "workload-vm2"}, short_ts, np.full(10, 0.25), now=float(short_ts[-1]))
-        svc = MlService(store=store, clock=lambda: float(short_ts[-1]))
-        svc.fit_all(float(short_ts[-1]))
-        cold_metrics = svc.score_all(float(short_ts[-1]), sync_prom=False)
-        self.assertIn('moni_ml_model_ready{host="workload-vm2",model="cpu_seasonal"} 0', cold_metrics)
-        self.assertNotIn("moni_ml_cpu_seasonal_zscore{", cold_metrics)
+        # Populate 26 hours (> 18h diurnal requirement) with a 98% demo.sh spike at [10h, 11h]
+        full_ts = t0 + np.arange(26 * 60, dtype=np.float64) * 60.0
+        vals = np.full(len(full_ts), 0.22, dtype=np.float64)
+        spike_lo, spike_hi = float(full_ts[10 * 60]), float(full_ts[11 * 60])
+        vals[10 * 60 : 11 * 60 + 1] = 0.98
+        store.append("host_cpu", {"host": "workload-vm2"}, full_ts, vals, now=float(full_ts[-1]), backfilled=True)
 
-        # Populate 6 hours with a huge 98% demo.sh spike at [2h, 3h], masked by PgMaskReader
-        full_ts = t0 + np.arange(360, dtype=np.float64) * 60.0
-        vals = np.full(360, 0.22, dtype=np.float64)
-        spike_lo, spike_hi = float(full_ts[120]), float(full_ts[180])
-        vals[120:181] = 0.98
-        store.append("host_cpu", {"host": "workload-vm2"}, full_ts, vals, now=float(full_ts[-1]))
-
-        # Also populate GPU idle fan fault at tail after 3h of normal operation
-        u_vals = np.where((np.arange(360) // 30) % 2 == 0, 80.0, 2.0)
+        # Populate GPU idle fan fault at tail
+        u_vals = np.where((np.arange(len(full_ts)) // 30) % 2 == 0, 80.0, 2.0)
         g_temp = 32.0 + 0.5 * u_vals
-        g_temp[-3:] = [52.0, 56.0, 60.0]  # fan broken while util=2% (expected ~33C)
+        g_temp[-3:] = [52.0, 56.0, 60.0]
         u_vals[-3:] = 2.0
-        store.append("gpu_util", {"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}, full_ts, u_vals, now=float(full_ts[-1]))
-        store.append("gpu_temp", {"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}, full_ts, g_temp, now=float(full_ts[-1]))
+        store.append("gpu_util", {"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}, full_ts, u_vals, now=float(full_ts[-1]), backfilled=True)
+        store.append("gpu_temp", {"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}, full_ts, g_temp, now=float(full_ts[-1]), backfilled=True)
 
         svc_masked = MlService(
             store=store,
@@ -139,13 +259,11 @@ class MlServiceAndHttpTests(unittest.TestCase):
         metrics_txt = svc_masked.score_all(float(full_ts[-1]), sync_prom=False)
 
         self.assertIn('moni_ml_model_ready{host="workload-vm2",model="cpu_seasonal"} 1', metrics_txt)
-        # Expected CPU baseline stays near 0.22 (uncorrupted by the 0.98 test spike)
         cpu_model = next(iter(svc_masked._cpu_models.values()))
         self.assertAlmostEqual(float(cpu_model.expected_at(np.array([float(full_ts[-1])]))[0]), 0.22, delta=0.03)
-        # GPU thermal residual carries service="gpu-sim" and strongly positive z-score
         self.assertIn('moni_ml_gpu_temp_residual_zscore{gpu="0",host="workload-vm2",service="gpu-sim"}', metrics_txt)
 
-        # Verify HTTP /health and /metrics endpoints
+        # Verify HTTP /health (including SQLite check) and /metrics endpoints
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_http_handler(svc_masked))
         port = server.server_address[1]
         th = threading.Thread(target=server.serve_forever, daemon=True)
@@ -153,12 +271,45 @@ class MlServiceAndHttpTests(unittest.TestCase):
         try:
             health = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3).read().decode())
             self.assertEqual(health["status"], "ok")
+            self.assertEqual(health["store"], "ok")
             self.assertEqual(health["dirty_windows"], 1)
             body = urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=3).read().decode()
             self.assertIn("moni_ml_up 1", body)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_exporter_security_rejects_namespace_spoofing_and_strips_reserved_labels(self):
+        buf = MetricFamilyBuffer()
+        with self.assertRaises(ValueError):
+            buf.declare("up", "gauge", "spoofed up")
+        with self.assertRaises(ValueError):
+            buf.declare("moni_engine_ready", "gauge", "spoofed engine ready")
+
+        buf.declare("moni_ml_up", "gauge", "ok")
+        buf.add("moni_ml_up", 1.0, {"host": "workload-vm2", "job": "spoofed", "instance": "evil:1", "__name__": "up"})
+        rendered = buf.render()
+        self.assertIn('moni_ml_up{host="workload-vm2"} 1', rendered)
+        self.assertNotIn("spoofed", rendered)
+        self.assertNotIn("evil", rendered)
+
+    def test_pg_mask_from_env_uses_keyword_parameters_safe_for_special_char_passwords(self):
+        saved = {k: os.environ.get(k) for k in ("MONI_ML_PG_HOST", "MONI_ML_PG_PASSWORD", "MONI_ML_PG_DB", "MONI_ML_PG_USER")}
+        try:
+            os.environ["MONI_ML_PG_HOST"] = "postgres"
+            os.environ["MONI_ML_PG_DB"] = "moni_history"
+            os.environ["MONI_ML_PG_USER"] = "grafana_ro"
+            os.environ["MONI_ML_PG_PASSWORD"] = "p@ss:w/rd?with#special%chars"
+            reader = PgMaskReader.from_env()
+            self.assertEqual(reader._host, "postgres")
+            self.assertEqual(reader._password, "p@ss:w/rd?with#special%chars")
+            self.assertEqual(reader._dsn, "")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 class DagNodeAndPrecursorIntegrationTests(unittest.TestCase):
@@ -192,7 +343,6 @@ class DagNodeAndPrecursorIntegrationTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 eng = Engine(str(pathlib.Path(tmp) / "eng.db"), clock=clock, dag=self.dag)
 
-                # 1. Verify exact DAG node mapping for every Step 1 ML alert family
                 cases = [
                     ({"alertname": "GpuThermalAnomaly", "host": "workload-vm2", "gpu": "0", "service": "gpu-sim"}, "gpu-0"),
                     ({"alertname": "DiskExhaustionForecast", "host": "workload-vm2", "mountpoint": "/mnt/moni-disktest"}, "workload-vm2"),
@@ -205,7 +355,6 @@ class DagNodeAndPrecursorIntegrationTests(unittest.TestCase):
                     with self.subTest(alert=labels["alertname"], expected=expected_node):
                         self.assertEqual(eng.node_of(labels), expected_node)
 
-                # 2. Verify E3 Precursor folding: GpuThermalAnomaly fires 2 minutes before GpuLost
                 t_anom = clock.now()
                 _, code1 = eng.process("g1", [{
                     "fingerprint": "fp-gpu-ml-anom",

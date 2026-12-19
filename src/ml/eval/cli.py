@@ -50,9 +50,9 @@ def _fetch_prom_range(prom_url: str, expr: str, start_s: float, end_s: float, st
     return out
 
 
-def run_live_evaluation(prom_url: str, pg_dsn: str, hours: float = 48.0) -> dict:
+def run_live_evaluation(prom_url: str, pg_dsn: str = "", hours: float = 48.0) -> dict:
     """Evaluate Moni-NAB, lead-time and quiet-period FP/24h directly against VM1 Postgres & Prometheus."""
-    import psycopg
+    from collectors.pg_mask import PgMaskReader
 
     now = time.time()
     start_s = now - hours * 3600.0
@@ -62,7 +62,8 @@ def run_live_evaluation(prom_url: str, pg_dsn: str, hours: float = 48.0) -> dict
     episodes: list[EpisodeRecord] = []
     episodes_by_rule: dict[str, list[float]] = {}
 
-    with psycopg.connect(pg_dsn) as conn:
+    reader = PgMaskReader(dsn=pg_dsn) if pg_dsn else PgMaskReader.from_env()
+    with reader._connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -189,8 +190,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.live:
-        if not args.pg_dsn:
-            parser.error("--live requires --pg-dsn")
+        import os
+        if not args.pg_dsn and not os.environ.get("MONI_ML_PG_HOST") and not os.environ.get("MONI_ML_PG_DSN"):
+            parser.error("--live requires --pg-dsn or MONI_ML_PG_HOST environment variables")
         print(json.dumps(run_live_evaluation(args.prom_url, args.pg_dsn, args.hours), indent=2, ensure_ascii=False))
         return 0
 

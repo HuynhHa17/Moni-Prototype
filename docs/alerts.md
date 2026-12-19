@@ -62,7 +62,7 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | HostCpuSeasonalAnomaly | `noise` | warning | `moni_ml_cpu_seasonal_zscore > 3.5`, vượt nền Fourier 24h > 15 điểm %, `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 5m | host |
 | DiskExhaustionForecast | `noise` | warning | `moni_ml_disk_exhaustion_eta_seconds < 14400` (< 4 giờ, Theil-Sen), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 2m | host, mountpoint, device, fstype |
 | MemoryExhaustionForecast | `noise` | warning | `moni_ml_memory_exhaustion_eta_seconds < 7200` (< 2 giờ chạm 95% RAM, Theil-Sen), `moni_ml_model_ready == 1` | 2m | host |
-| ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, Theil-Sen), `moni_ml_model_ready == 1` | 1m | host, project, service Compose, name |
+| ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, Theil-Sen), `moni_ml_model_ready == 1` | 1m | host, project, service Compose |
 | CloudCreditExhaustionForecast | `noise` | warning | `moni_ml_cloud_credit_exhaustion_eta_seconds < 7200` (< 2 giờ cạn về 0, Theil-Sen), `moni_ml_model_ready == 1` | 3m | host, node=`cloud-workload`, path=`public_api` |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
