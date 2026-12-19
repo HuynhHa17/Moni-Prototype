@@ -219,3 +219,39 @@ class TrialExplainTests(unittest.TestCase):
         cli = (Path(__file__).resolve().parents[1] / "eval" / "cli.py").read_text(encoding="utf-8")
         self.assertIn('"step2_predict_linear"', cli)
         self.assertIn('"trial_details"', cli)
+
+
+class FixedWindowAndTrialRulesTests(unittest.TestCase):
+    """ML-05: two runs 6 minutes apart gave z-score 9.9 vs 20.1; trials 1.6 s long, overlapping
+    (disk-full-slow and mem-leak 10 s apart) or run while model_ready=0 were scored as misses."""
+
+    def test_invalid_trials_are_excluded_with_a_reason(self):
+        import eval.cli as cli
+        from eval.moni_nab import TestWindow
+        windows = [
+            TestWindow("db-degrade", 0.0, 1.6, "short"),
+            TestWindow("db-degrade", 600.0, 1066.0, "cold"),
+            TestWindow("disk-full-slow", 1500.0, 1805.0, "a"),
+            TestWindow("mem-leak", 1510.0, 1812.0, "b"),
+            TestWindow("db-degrade", 3000.0, 3276.0, "ok"),
+        ]
+        details = [{"model_ready_max": 0.0}, {"model_ready_max": 0.0}, {"model_ready_max": 1.0},
+                   {"model_ready_max": 1.0}, {"model_ready_max": 1.0}]
+        why = cli.trial_exclusion_reasons(windows, details)
+        self.assertIn("ngắn hơn", why[0])
+        self.assertIn("chưa sẵn sàng", why[1])
+        self.assertIn("chồng", why[2])
+        self.assertIn("chồng", why[3])
+        self.assertEqual(why[4], "")
+
+    def test_when_parses_utc_iso_and_epoch(self):
+        import eval.cli as cli
+        self.assertEqual(cli._parse_when("2026-12-19T09:00:00Z"), 1797670800.0)
+        self.assertEqual(cli._parse_when("1797670800"), 1797670800.0)
+        self.assertIsNone(cli._parse_when(None))
+
+    def test_cli_exposes_fixed_window_and_walk_forward_flags(self):
+        from pathlib import Path
+        cli = (Path(__file__).resolve().parents[1] / "eval" / "cli.py").read_text(encoding="utf-8")
+        for flag in ('"--start"', '"--end"', '"--train-until"'):
+            self.assertIn(flag, cli)
