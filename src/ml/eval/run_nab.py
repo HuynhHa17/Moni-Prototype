@@ -60,11 +60,77 @@ def load_nab_csv(csv_path: Path) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(ts_list, dtype=np.float64), np.asarray(val_list, dtype=np.float64)
 
 
+def _score_walk_forward_nab_iforest(ts: np.ndarray, vals: np.ndarray) -> np.ndarray:
+    """Walk-forward causal 48h sliding IsolationForest on univariate NAB telemetry.
+
+    Extracts two strictly causal trailing features matching ``ZScore6hDetector``'s 6h horizon:
+      - ``dev_6h``:  ``|avg_5m(t) - median_6h(t - 10m)|`` (captures both surges and drops to zero)
+      - ``jump_15m``: ``|avg_5m(t) - median_30m(t - 10m)|`` (captures sudden regime steps)
+    Re-fits ``MultimodalIsolationForest`` on the causal trailing 48h window every 12h (matching
+    ``moni-ml``'s 48h ring buffer) with the same ``for_duration_s = 600s`` persistence as ``zscore_6h``.
+    """
+    n = len(ts)
+    dt = float(np.median(np.diff(ts))) if n >= 2 else 300.0
+    min_pts = max(12, int(round(0.5 * 21600.0 / max(dt, 1.0))))
+    ret_pts = max(min_pts + 30, int(round(48 * 3600.0 / max(dt, 1.0))))
+    refit_step = max(24, int(round(12 * 3600.0 / max(dt, 1.0))))
+
+    short_lo = np.searchsorted(ts, ts - 300.0, side="left")
+    mid_hi = np.searchsorted(ts, ts - 600.0, side="right")
+    mid_lo = np.searchsorted(ts, ts - 2400.0, side="left")
+    base_hi = mid_hi
+    base_lo = np.searchsorted(ts, ts - 22200.0, side="left")
+
+    dev_6h = np.zeros(n, dtype=np.float64)
+    jump_15m = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        b0, b1 = int(base_lo[i]), int(base_hi[i])
+        if b1 - b0 < min_pts:
+            continue
+        cur = float(np.mean(vals[int(short_lo[i]) : i + 1]))
+        med6 = float(np.median(vals[b0:b1]))
+        m0 = int(mid_lo[i])
+        med30 = float(np.median(vals[m0:b1])) if b1 > m0 else med6
+        dev_6h[i] = abs(cur - med6)
+        jump_15m[i] = abs(cur - med30)
+
+    zeros = np.zeros(n, dtype=np.float64)
+    cond = np.zeros(n, dtype=bool)
+    cfg = MultimodalConfig(
+        min_train_samples=max(30, min_pts),
+        smooth_window_s=0.0,
+        for_duration_s=0.0,
+    )
+    start_idx = min_pts + cfg.min_train_samples
+    for chunk_lo in range(start_idx, n, refit_step):
+        chunk_hi = min(n, chunk_lo + refit_step)
+        fit_lo = max(min_pts, chunk_lo - ret_pts)
+        model = MultimodalIsolationForest(cfg, active_cols=(3, 4))
+        if not model.fit(
+            ts[fit_lo:chunk_lo],
+            zeros[fit_lo:chunk_lo],
+            zeros[fit_lo:chunk_lo],
+            dev_6h[fit_lo:chunk_lo],
+            jump_15m[fit_lo:chunk_lo],
+        ):
+            continue
+        _, _, _, _, f_chunk = model.score_series(
+            ts[chunk_lo:chunk_hi],
+            zeros[chunk_lo:chunk_hi],
+            zeros[chunk_lo:chunk_hi],
+            dev_6h[chunk_lo:chunk_hi],
+            jump_15m[chunk_lo:chunk_hi],
+        )
+        cond[chunk_lo:chunk_hi] = f_chunk
+
+    return apply_for_duration(ts, cond, for_s=600.0)
+
+
 def evaluate_nab_directory(
     nab_root: Path,
     categories: Sequence[str] = ("realAWSCloudwatch", "realKnownCause"),
 ) -> dict[str, dict[str, NabReport]]:
-    """Score ``zscore_6h`` vs pure ``isolation_forest`` on an official NAB repository directory."""
+    """Score ``zscore_6h`` vs walk-forward 48h ``isolation_forest`` on an official NAB directory."""
     data_dir = nab_root / "data"
     win_file = nab_root / "labels" / "combined_windows.json"
     lbl_file = nab_root / "labels" / "combined_labels.json"
@@ -99,8 +165,6 @@ def evaluate_nab_directory(
             p5, p95 = np.quantile(raw_vals[:prob_n], [0.05, 0.95])
             scale = max(float(p95 - p5), 1e-3)
             vals = (raw_vals - float(p5)) / scale
-            diffs = np.abs(np.diff(vals, prepend=vals[0]))
-            zeros = np.zeros_like(vals)
 
             if use_windows:
                 gt_wins = [(_parse_iso_ts(a), _parse_iso_ts(b)) for a, b in raw_windows[rel_key]]
@@ -110,13 +174,7 @@ def evaluate_nab_directory(
 
             z6 = ZScore6hDetector()
             _, f_z6 = z6.score_series(ts, vals)
-
-            if_model = MultimodalIsolationForest(
-                MultimodalConfig(min_train_samples=min(45, prob_n), for_duration_s=0.0),
-                active_cols=(3, 4),
-            )
-            if_model.fit(ts[:prob_n], zeros[:prob_n], zeros[:prob_n], vals[:prob_n], diffs[:prob_n])
-            _, _, _, _, f_if = if_model.score_series(ts, zeros, zeros, vals, diffs)
+            f_if = _score_walk_forward_nab_iforest(ts, vals)
 
             for det_name, firing in (("zscore_6h", f_z6), ("isolation_forest", f_if)):
                 dets = rising_edges(ts, firing)
