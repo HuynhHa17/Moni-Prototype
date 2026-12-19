@@ -496,52 +496,21 @@ def reopen_incident(conn, incident_id, updated_at=None) -> None:
 
 
 def ack_incident(conn, incident_id: int, actor: str, at_iso: str | None = None, note: str | None = None) -> dict | None:
-    """NOC-01: record operator acknowledgement (idempotent timestamp if already acked)."""
-    when = at_iso or utc_now()
-    cur = get_incident(conn, incident_id)
-    if cur is None:
-        return None
-    acked_at = cur.get("acked_at") or when
-    acked_by = cur.get("acked_by") or actor
-    new_note = note.strip() if note and note.strip() else cur.get("op_note")
-    update_incident(conn, incident_id, updated_at=when, acked_at=acked_at, acked_by=acked_by, op_note=new_note)
-    return get_incident(conn, incident_id)
+    import sys
+    from storage import noc_store
+    return noc_store.ack_incident(sys.modules[__name__], conn, incident_id, actor, at_iso=at_iso, note=note)
 
 
 def close_incident_ticket(conn, incident_id: int, actor: str, at_iso: str | None = None, note: str | None = None) -> dict | None:
-    """NOC-01: record explicit human operational closure (auto-populates ACK if unacked)."""
-    when = at_iso or utc_now()
-    cur = get_incident(conn, incident_id)
-    if cur is None:
-        return None
-    acked_at = cur.get("acked_at") or when
-    acked_by = cur.get("acked_by") or actor
-    new_note = note.strip() if note and note.strip() else cur.get("op_note")
-    update_incident(
-        conn,
-        incident_id,
-        updated_at=when,
-        acked_at=acked_at,
-        acked_by=acked_by,
-        op_closed_at=when,
-        op_closed_by=actor,
-        op_note=new_note,
-    )
-    return get_incident(conn, incident_id)
+    import sys
+    from storage import noc_store
+    return noc_store.close_incident_ticket(sys.modules[__name__], conn, incident_id, actor, at_iso=at_iso, note=note)
 
 
 def noc_backlog_counts(conn) -> tuple[int, int]:
-    """Return (unacked_count, awaiting_close_count) across non-seed incidents."""
-    row = _run(
-        conn,
-        "SELECT COALESCE(SUM(CASE WHEN acked_at IS NULL AND op_closed_at IS NULL THEN 1 ELSE 0 END), 0),"
-        "       COALESCE(SUM(CASE WHEN op_closed_at IS NULL THEN 1 ELSE 0 END), 0)"
-        f" FROM incidents WHERE {NOT_SEED_INCIDENT}",
-        fetch="one",
-    )
-    if not row:
-        return 0, 0
-    return int(row[0] or 0), int(row[1] or 0)
+    import sys
+    from storage import noc_store
+    return noc_store.noc_backlog_counts(sys.modules[__name__], conn)
 
 
 def recently_recovered_incidents(conn, since) -> list[dict]:
