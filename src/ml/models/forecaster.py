@@ -23,7 +23,7 @@ import math
 from typing import Sequence
 import numpy as np
 
-from models.baseline import apply_for_duration
+from models.baseline import OlsPredictLinear, apply_for_duration
 from models.residual import huber_linear_fit
 
 DAY_SECONDS = 86400.0
@@ -210,6 +210,55 @@ def _fourier_design(timestamps: np.ndarray, order: int) -> np.ndarray:
         cols.append(np.sin(angle))
         cols.append(np.cos(angle))
     return np.column_stack(cols)
+
+
+class OlsExhaustionForecaster:
+    """ML-06: time-to-exhaustion by ordinary least squares over 15 minutes, i.e. PromQL
+    ``predict_linear(v[15m], ...)``, plus a tail check against one-off steps.
+
+    Walk-forward Moni-NAB on the lab (19/12): Step 2 with this forecaster 75.0, with Theil-Sen
+    54.6. The tail check: the last ``tail_s`` must still move toward the target at no less than
+    ``tail_ratio`` of the 15-minute slope, else a jump that already flattened (``docker pull``,
+    a service's first allocation) is not called a fill.
+    """
+
+    def __init__(self, floor_value: float = 0.0, window_s: float = 900.0, tail_s: float = 300.0,
+                 min_points: int = 6, tail_ratio: float = 0.2):
+        self.floor_value = float(floor_value)
+        self.window_s = float(window_s)
+        self.tail_s = float(tail_s)
+        self.min_points = int(min_points)
+        self.tail_ratio = float(tail_ratio)
+        self._full = OlsPredictLinear(window_s=self.window_s, floor_value=self.floor_value)
+        self._tail = OlsPredictLinear(window_s=self.tail_s, floor_value=-math.inf)
+
+    def predict_at(self, timestamps: Sequence[float], values: Sequence[float], target: float = 1.0) -> ExhaustionForecast:
+        ts = np.asarray(timestamps, dtype=np.float64)
+        ys = np.asarray(values, dtype=np.float64)
+        if len(ts) == 0:
+            return ExhaustionForecast(False, math.nan, 0.0, math.inf, "none")
+        now = float(ts[-1])
+        latest = float(ys[-1])
+        if int(np.sum((ts >= now - self.window_s) & np.isfinite(ys))) < self.min_points:
+            return ExhaustionForecast(False, latest, 0.0, math.inf, "none")
+        slope, eta = self._full.predict_at(ts, ys, target=target)
+        if not math.isfinite(slope):
+            slope = 0.0
+        if math.isfinite(eta):
+            tail_slope, _ = self._tail.predict_at(ts, ys, target=target)
+            toward = slope if target >= latest else -slope
+            tail_toward = (tail_slope if target >= latest else -tail_slope) if math.isfinite(tail_slope) else 0.0
+            if tail_toward < self.tail_ratio * toward:
+                eta = math.inf
+        return ExhaustionForecast(True, latest, slope, eta, "ols15m")
+
+
+def make_exhaustion_forecaster(floor_value: float):
+    """RAM, disk and container forecasters: OLS 15m unless MONI_ML_FORECASTER=theil_sen."""
+    import os
+    if os.environ.get("MONI_ML_FORECASTER", "ols").strip().lower() == "theil_sen":
+        return TheilSenForecaster(TheilSenConfig(floor_value=floor_value))
+    return OlsExhaustionForecaster(floor_value=floor_value)
 
 
 @dataclass(frozen=True)

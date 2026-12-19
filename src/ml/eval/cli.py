@@ -44,7 +44,7 @@ from models.baseline import OlsPredictLinear, ZScore6hDetector, apply_for_durati
 # team would write without ML; predict_linear over 15m is PromQL's built-in forecaster.
 LOGQL_ERR_PER_MIN = 5.0
 LOGQL_FOR_S = 120.0
-from models.forecaster import FourierConfig, FourierSeasonalModel, TheilSenConfig, TheilSenForecaster  # noqa: E402
+from models.forecaster import FourierConfig, FourierSeasonalModel, OlsExhaustionForecaster, TheilSenConfig, TheilSenForecaster  # noqa: E402
 from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest  # noqa: E402
 from storage.ring_store import RingStore  # noqa: E402
 
@@ -350,11 +350,12 @@ def run_live_evaluation(
                 mask &= ~((ts_arr >= lo) & (ts_arr <= hi))
             return mask
 
-        def _score_theil_sen_trace(ts_arr: np.ndarray, ys_arr: np.ndarray, fc: TheilSenForecaster, target: float, horizon_s: float, for_s: float) -> np.ndarray:
+        def _score_theil_sen_trace(ts_arr: np.ndarray, ys_arr: np.ndarray, fc, target: float, horizon_s: float, for_s: float) -> np.ndarray:
+            floor = fc.cfg.floor_value if hasattr(fc, "cfg") else fc.floor_value
             cond = np.zeros(len(ts_arr), dtype=bool)
             for i in range(len(ts_arr)):
                 lo_i = max(0, i - 180)
-                if ys_arr[i] >= fc.cfg.floor_value:
+                if ys_arr[i] >= floor:
                     cond[i] = fc.predict_at(ts_arr[lo_i : i + 1], ys_arr[lo_i : i + 1], target=target).eta_seconds < horizon_s
             return apply_for_duration(ts_arr, cond, for_s=for_s)
 
@@ -425,7 +426,15 @@ def run_live_evaluation(
 
             Live 19/12: predict_linear 46.6 vs Theil-Sen Step 1 25.6 on Moni-NAB, so test whether
             Fourier (CPU) + predict_linear (RAM/disk/container) + Isolation Forest beats Step 2."""
-            f = _det_step1(s) if s.key.startswith("host_cpu:") else _det_predict_linear(s)
+            if s.key.startswith("host_cpu:"):
+                f = _det_step1(s)
+            elif s.key.startswith("host_mem:"):
+                f = _score_theil_sen_trace(s.timestamps, s.values, OlsExhaustionForecaster(floor_value=0.50), 0.95, 7200.0, 120.0)
+            elif s.key.startswith("disk_usage:"):
+                f = _score_theil_sen_trace(s.timestamps, s.values, OlsExhaustionForecaster(floor_value=0.30), 1.0, 14400.0, 120.0)
+            else:
+                f = _score_theil_sen_trace(s.timestamps, s.values, OlsExhaustionForecaster(floor_value=0.45), 1.0, 3600.0, 60.0)
+            # ML-06: the same OlsExhaustionForecaster class the service runs, not a copy of it
             return f | _mm_flags(s)
 
         def _mm_flags(s: LabSeries) -> np.ndarray:

@@ -65,7 +65,7 @@ groups:
           type: noise
         annotations:
           summary: "Dự báo filesystem {{ $labels.mountpoint }} trên {{ $labels.host }} đầy trong dưới 4 giờ"
-          description: "Mô hình hồi quy kháng nhiễu Theil-Sen ước tính {{ $labels.mountpoint }} ({{ $labels.device }}) sẽ chạm 100% dung lượng sau khoảng {{ $value | humanizeDuration }} nếu tốc độ tăng hiện tại tiếp diễn."
+          description: "Hồi quy tuyến tính 15 phút (predict_linear, có kiểm tra đuôi) ước tính {{ $labels.mountpoint }} ({{ $labels.device }}) sẽ chạm 100% dung lượng sau khoảng {{ $value | humanizeDuration }} nếu tốc độ tăng hiện tại tiếp diễn."
           action: "Trên {{ $labels.host }} chạy df -h {{ $labels.mountpoint }} và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
           dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#diskexhaustionforecast"
@@ -83,7 +83,7 @@ groups:
           type: noise
         annotations:
           summary: "Dự báo RAM trên {{ $labels.host }} chạm ngưỡng cạn kiệt trong dưới 2 giờ"
-          description: "Xu hướng tăng bộ nhớ bền vững theo Theil-Sen dự báo RAM khả dụng của {{ $labels.host }} sẽ cạn xuống dưới 5% sau khoảng {{ $value | humanizeDuration }}."
+          description: "Xu hướng tăng bộ nhớ bền vững theo hồi quy tuyến tính 15 phút dự báo RAM khả dụng của {{ $labels.host }} sẽ cạn xuống dưới 5% sau khoảng {{ $value | humanizeDuration }}."
           action: "Trên {{ $labels.host }} chạy free -h và ps -eo pid,comm,%mem --sort=-%mem | head hoặc docker stats --no-stream để tìm tiến trình rò rỉ bộ nhớ."
           dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
           runbook: "docs/alerts.md#memoryexhaustionforecast"

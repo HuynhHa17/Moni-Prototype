@@ -35,6 +35,7 @@ from models.forecaster import (
     FourierSeasonalModel,
     TheilSenConfig,
     TheilSenForecaster,
+    make_exhaustion_forecaster,
 )
 from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest
 from models.residual import FirstOrderResidualModel, ResidualConfig
@@ -174,9 +175,11 @@ class MlService:
         self._host_reset_at: dict[str, float] = {}
 
         # Exhaustion forecasters tailored to resource floors/targets
-        self._disk_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.30))
-        self._mem_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.50))
-        self._ctn_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.45))
+        # ML-06: OLS 15m (predict_linear) measured better on the lab for RAM/disk/container;
+        # slow multi-hour creeps (TSDB, CPU credit) keep the 3h Theil-Sen window.
+        self._disk_fc = make_exhaustion_forecaster(0.30)
+        self._mem_fc = make_exhaustion_forecaster(0.50)
+        self._ctn_fc = make_exhaustion_forecaster(0.45)
         self._tsdb_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.35))
         self._credit_fc = TheilSenForecaster(TheilSenConfig(floor_value=0.0, ceiling_value=80.0))
 
@@ -414,9 +417,9 @@ class MlService:
         buf.declare("moni_ml_gpu_power_residual_zscore", "gauge", "Robust MAD z-score of GPU power draw residual.")
 
         # Time-to-Exhaustion (Theil-Sen) families
-        buf.declare("moni_ml_disk_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until filesystem reaches 100% (+Inf if safe).")
-        buf.declare("moni_ml_memory_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until host RAM reaches 95% (+Inf if safe).")
-        buf.declare("moni_ml_container_memory_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until container reaches mem_limit (+Inf if safe).")
+        buf.declare("moni_ml_disk_exhaustion_eta_seconds", "gauge", "OLS 15m (predict_linear) ETA in seconds until filesystem reaches 100% (+Inf if safe).")
+        buf.declare("moni_ml_memory_exhaustion_eta_seconds", "gauge", "OLS 15m (predict_linear) ETA in seconds until host RAM reaches 95% (+Inf if safe).")
+        buf.declare("moni_ml_container_memory_exhaustion_eta_seconds", "gauge", "OLS 15m (predict_linear) ETA in seconds until container reaches mem_limit (+Inf if safe).")
         buf.declare("moni_ml_cloud_credit_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until EC2 CPU credits hit 0 (+Inf if safe).")
         buf.declare("moni_ml_tsdb_exhaustion_eta_seconds", "gauge", "Robust Theil-Sen ETA in seconds until Prometheus TSDB hits 5GB cap (+Inf if safe).")
         buf.declare("moni_ml_growth_rate_per_hour", "gauge", "Robust Theil-Sen hourly change rate of tracked capacity signals.")

@@ -311,7 +311,7 @@
     {
       "id": 103,
       "type": "row",
-      "title": "Dự báo Thời gian Cạn kiệt Tài nguyên (Theil-Sen ETA · VM1, VM2, EC2)",
+      "title": "Dự báo Thời gian Cạn kiệt Tài nguyên (ETA OLS 15m / Theil-Sen · VM1, VM2, EC2)",
       "collapsed": false,
       "gridPos": { "x": 0, "y": 14, "w": 24, "h": 1 }
     },

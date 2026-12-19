@@ -60,9 +60,9 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
 | GpuThermalAnomaly | `service` | warning | `moni_ml_gpu_temp_residual_zscore > 4`, `moni_ml_gpu_temp_residual_celsius > 6`, `moni_ml_model_ready == 1` và `up{job="gpu"} == 1` | 30s | host, gpu, service=`gpu-sim` |
 | HostCpuSeasonalAnomaly | `noise` | warning | `moni_ml_cpu_seasonal_zscore > 3.5`, vượt nền Fourier 24h > 15 điểm %, `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 5m | host |
-| DiskExhaustionForecast | `noise` | warning | `moni_ml_disk_exhaustion_eta_seconds < 14400` (< 4 giờ, Theil-Sen), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 2m | host, mountpoint, device, fstype |
-| MemoryExhaustionForecast | `noise` | warning | `moni_ml_memory_exhaustion_eta_seconds < 7200` (< 2 giờ chạm 95% RAM, Theil-Sen), `moni_ml_model_ready == 1` | 2m | host |
-| ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, Theil-Sen), `moni_ml_model_ready == 1` | 1m | host, project, service Compose |
+| DiskExhaustionForecast | `noise` | warning | `moni_ml_disk_exhaustion_eta_seconds < 14400` (< 4 giờ, OLS 15 phút), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 2m | host, mountpoint, device, fstype |
+| MemoryExhaustionForecast | `noise` | warning | `moni_ml_memory_exhaustion_eta_seconds < 7200` (< 2 giờ chạm 95% RAM, OLS 15 phút), `moni_ml_model_ready == 1` | 2m | host |
+| ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, OLS 15 phút), `moni_ml_model_ready == 1` | 1m | host, project, service Compose |
 | CloudCreditExhaustionForecast | `noise` | warning | `moni_ml_cloud_credit_exhaustion_eta_seconds < 7200` (< 2 giờ cạn về 0, Theil-Sen), `moni_ml_model_ready == 1` | 3m | host, node=`cloud-workload`, path=`public_api` |
 | HttpLatencyAnomaly | `service` | warning | `moni_ml_http_latency_zscore > 4`, vượt nền > 80 ms, `moni_ml_model_ready == 1`, `probe_success == 1` | 2m | host, service, path |
 | ServiceMultimodalAnomaly | `service` | warning | `moni_ml_multimodal_zscore > 4.5` (Isolation Forest kết hợp Prometheus + Loki LogQL), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 1m | host, log_service, service (nếu thuộc nút DAG) |
@@ -603,13 +603,13 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
 
 - **Quan sát:** bộ dự báo kháng nhiễu hai cửa sổ `TheilSenForecaster` (`15m` và `3h`, kèm cổng đơn điệu phân vị độ dốc `p25 > 0` và mức sàn 30%) ước tính filesystem sẽ chạm 100% trong dưới 4 giờ (`14400 s`).
 - **Kiểm tra đầu tiên:** trên host chạy `df -h` và tìm thư mục tăng dung lượng liên tục; đối chiếu đường ETA trên dashboard `moni-ml`.
-- **Không kết luận:** đĩa đã đầy ngay lúc này; các đợt ghi rồi xóa file tạm ngắn hạn được Theil-Sen lọc bỏ để tránh báo giả như `predict_linear` OLS.
+- **Không kết luận:** đĩa đã đầy ngay lúc này; các đợt ghi rồi xóa file tạm ngắn hạn được bước kiểm tra đuôi lọc bỏ để tránh báo giả như `predict_linear` OLS.
 - **Hết cảnh báo:** khi tốc độ tăng đĩa dừng lại hoặc dung lượng trống được giải phóng (`ETA` về `+Inf` hoặc `>= 4h`).
 - **Cơ sở tham số:** `ETA < 14400 s` (4 giờ), sàn `30%`, `for: 2m` — **Đ** — đo sai số MAE/MedAE qua kịch bản `disk-full-slow` và `src/ml/eval/forecast_eval.py`.
 
 ## MemoryExhaustionForecast
 
-- **Quan sát:** mô hình Theil-Sen dự báo tỷ lệ RAM đã dùng của host (đã qua mức sàn 50%) đang tăng đơn điệu và sẽ chạm ngưỡng cạn kiệt 95% trong dưới 2 giờ (`7200 s`).
+- **Quan sát:** hồi quy tuyến tính 15 phút (predict_linear) dự báo tỷ lệ RAM đã dùng của host (đã qua mức sàn 50%) đang tăng đơn điệu và sẽ chạm ngưỡng cạn kiệt 95% trong dưới 2 giờ (`7200 s`).
 - **Kiểm tra đầu tiên:** trên host chạy `free -h`, `ps -eo pid,comm,%mem --sort=-%mem | head` và `docker stats --no-stream` để cô lập tiến trình rò rỉ bộ nhớ trước khi chạm `HostHighMemory` (90%) hoặc `HostOomKill`.
 - **Không kết luận:** đã xảy ra OOM kill ở thời điểm hiện tại.
 - **Hết cảnh báo:** khi xu hướng tăng RAM chấm dứt (`ETA >= 7200 s` hoặc `+Inf`).
@@ -617,7 +617,7 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
 
 ## ContainerMemoryExhaustionForecast
 
-- **Quan sát:** working set của một container có `mem_limit` hữu hạn đang tăng bền vững (trên mức sàn 45% limit) và Theil-Sen dự báo chạm `100% mem_limit` trong dưới 1 giờ (`3600 s`). Giữ nguyên nhãn `container_label_com_docker_compose_service` nên cảnh báo của `postgres` trỏ đúng về nút **`workload-db`** trên DAG.
+- **Quan sát:** working set của một container có `mem_limit` hữu hạn đang tăng bền vững (trên mức sàn 45% limit) và hồi quy tuyến tính 15 phút dự báo chạm `100% mem_limit` trong dưới 1 giờ (`3600 s`). Giữ nguyên nhãn `container_label_com_docker_compose_service` nên cảnh báo của `postgres` trỏ đúng về nút **`workload-db`** trên DAG.
 - **Kiểm tra đầu tiên:** chạy `docker stats --no-stream` trên VM workload và xem log của container trên dashboard `moni-logs` để phát hiện rò rỉ bộ nhớ sớm trước khi container bị kernel giết OOM.
 - **Không kết luận:** container đã dừng hoặc đã vượt `mem_limit`.
 - **Hết cảnh báo:** khi working set ngừng tăng hoặc giảm xuống (`ETA >= 3600 s` hoặc `+Inf`).

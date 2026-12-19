@@ -41,7 +41,7 @@ tests:
               dashboard: "/d/moni-ml/?var-host=workload-vm2"
               runbook: "docs/alerts.md#gputhermalanomaly"
 
-  - name: DiskExhaustionForecast fires when Theil-Sen ETA drops under 4 hours and stays quiet on +Inf
+  - name: DiskExhaustionForecast fires when the forecast ETA drops under 4 hours and stays quiet on +Inf
     interval: 15s
     input_series:
       - series: 'up{job="node",host="workload-vm2",instance="vm2:9100"}'
@@ -68,7 +68,7 @@ tests:
               fstype: ext4
             exp_annotations:
               summary: "Dự báo filesystem /mnt/moni-disktest trên workload-vm2 đầy trong dưới 4 giờ"
-              description: "Mô hình hồi quy kháng nhiễu Theil-Sen ước tính /mnt/moni-disktest (/dev/loop0) sẽ chạm 100% dung lượng sau khoảng 1h 0m 0s nếu tốc độ tăng hiện tại tiếp diễn."
+              description: "Hồi quy tuyến tính 15 phút (predict_linear, có kiểm tra đuôi) ước tính /mnt/moni-disktest (/dev/loop0) sẽ chạm 100% dung lượng sau khoảng 1h 0m 0s nếu tốc độ tăng hiện tại tiếp diễn."
               action: "Trên workload-vm2 chạy df -h /mnt/moni-disktest và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
               dashboard: "/d/moni-ml/?var-host=workload-vm2"
               runbook: "docs/alerts.md#diskexhaustionforecast"
