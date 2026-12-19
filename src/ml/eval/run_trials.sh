@@ -18,7 +18,10 @@ set -euo pipefail
 ROUNDS="${ROUNDS:-5}"
 GAP_S="${GAP_S:-600}"
 READY_TIMEOUT_S="${READY_TIMEOUT_S:-1800}"
-PROM_URL="${PROM_URL:-http://127.0.0.1:9090}"
+# Prometheus listens on MONITORING_BIND_IP only (SEC-01), never on 127.0.0.1.
+_REPO_ENV="$(dirname "${BASH_SOURCE[0]}")/../../../.env"
+_BIND_IP="$(sed -n 's/^MONITORING_BIND_IP=//p' "$_REPO_ENV" 2>/dev/null | tail -n 1)"
+PROM_URL="${PROM_URL:-http://${_BIND_IP:-127.0.0.1}:9090}"
 OUT_DIR="${OUT_DIR:-/home/moni/bench}"
 ONLY_SCENARIO="${ONLY_SCENARIO:-}"
 export VM2_SSH="${VM2_SSH:-vm2}"
@@ -75,7 +78,8 @@ wait_ready() {
   done
 }
 
-echo "[INFO] $(date -u +%FT%TZ) start: ROUNDS=${ROUNDS} GAP_S=${GAP_S} -> ${CSV}"
+echo "[INFO] $(date -u +%FT%TZ) start: ROUNDS=${ROUNDS} GAP_S=${GAP_S} PROM_URL=${PROM_URL} -> ${CSV}"
+curl -s -m 5 -o /dev/null "$PROM_URL/-/ready" || { echo "[ERROR] Prometheus không trả lời tại ${PROM_URL} (đặt PROM_URL=...)" >&2; exit 2; }
 # fd 3: ssh inside demo.sh would otherwise read the plan from stdin
 while read -r -u 3 scenario setting stop_after; do
   if ! wait_ready; then
