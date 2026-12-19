@@ -185,6 +185,17 @@ gpu_fault() {
 # prompting. SQL comes on stdin. Extra psql flags go in "$@".
 # L13: right after `start postgres` the socket is not there yet ("No such file or
 # directory"); wait up to 60 s for pg_isready before any SQL.
+# Use docker directly when the caller already has Docker socket access (e.g. moni in the
+# docker group during unattended nohup/setsid runs on VM1, where sudo would open /dev/tty
+# and freeze the background job with SIGTTIN); fall back to sudo otherwise.
+vm1_docker() {
+  if docker ps >/dev/null 2>&1; then
+    docker "$@"
+  else
+    sudo docker "$@"
+  fi
+}
+
 moni_pg_wait() {
   local i
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -192,7 +203,7 @@ moni_pg_wait() {
     return 0
   fi
   for i in $(seq 60); do
-    sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
+    vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
       sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1 && return 0
     sleep 1
   done
@@ -209,7 +220,7 @@ moni_psql() {
     return 0
   fi
   moni_pg_wait || return 1
-  sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
+  vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"' sh "$@" <<< "$sql"
 }
 
@@ -237,7 +248,7 @@ if firing:
     sys.exit(1)
 print("Preflight OK: all scrape targets UP and 0 non-Watchdog alerts firing.")
 PY
-  sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T webhook \
+  vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T webhook \
     python -c "import json, sys, urllib.request; d = json.loads(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read().decode()); print('Engine /health:', d['status'], 'db:', d['db']); sys.exit(0 if d.get('status')=='ok' and d.get('db')=='ok' else 1)"
 }
 
