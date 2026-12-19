@@ -38,7 +38,12 @@ from eval.lead_time import (  # noqa: E402
 )
 from eval.moni_nab import LabSeries, TestWindow, evaluate_moni_nab  # noqa: E402
 from eval.run_nab import evaluate_nab_directory, run_reference_suite  # noqa: E402
-from models.baseline import ZScore6hDetector, apply_for_duration  # noqa: E402
+from models.baseline import OlsPredictLinear, ZScore6hDetector, apply_for_duration  # noqa: E402
+
+# ML-03: honest baselines. A plain LogQL rule ("ERROR lines per minute >= N for 2m") is what a
+# team would write without ML; predict_linear over 15m is PromQL's built-in forecaster.
+LOGQL_ERR_PER_MIN = 5.0
+LOGQL_FOR_S = 120.0
 from models.forecaster import FourierConfig, FourierSeasonalModel, TheilSenConfig, TheilSenForecaster  # noqa: E402
 from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationForest  # noqa: E402
 from storage.ring_store import RingStore  # noqa: E402
@@ -279,6 +284,43 @@ def run_live_evaluation(
                 return _score_theil_sen_trace(s.timestamps, s.values, disk_fc, target=1.0, horizon_s=14400.0, for_s=120.0)
             return _score_theil_sen_trace(s.timestamps, s.values, ctn_fc, target=1.0, horizon_s=3600.0, for_s=60.0)
 
+        def _score_ols_trace(ts_arr: np.ndarray, ys_arr: np.ndarray, floor: float, target: float, horizon_s: float, for_s: float) -> np.ndarray:
+            ols = OlsPredictLinear(window_s=900.0, floor_value=floor)
+            cond = np.zeros(len(ts_arr), dtype=bool)
+            for i in range(len(ts_arr)):
+                cond[i] = ols.predict_at(ts_arr[: i + 1], ys_arr[: i + 1], target=target)[1] < horizon_s
+            return apply_for_duration(ts_arr, cond, for_s=for_s)
+
+        def _det_predict_linear(s: LabSeries) -> np.ndarray:
+            """ML-03 baseline: same targets, horizons and for: as Step 1, PromQL predict_linear[15m]."""
+            if s.key.startswith("host_cpu:"):
+                return _det_moc0(s)
+            if s.key.startswith("host_mem:"):
+                return _score_ols_trace(s.timestamps, s.values, 0.50, 0.95, 7200.0, 120.0)
+            if s.key.startswith("disk_usage:"):
+                return _score_ols_trace(s.timestamps, s.values, 0.30, 1.0, 14400.0, 120.0)
+            return _score_ols_trace(s.timestamps, s.values, 0.45, 1.0, 3600.0, 60.0)
+
+        def _det_static_plus_logql(s: LabSeries) -> np.ndarray:
+            """ML-03 baseline: Mốc 0 plus a plain LogQL error-rate rule on the service's logs."""
+            f0 = _det_moc0(s)
+            if not s.key.startswith("service:"):
+                return f0
+            _, host, svc = s.key.split(":", 2)
+            err_map = svc_log_err.get((host, svc), {})
+            if not err_map:
+                return f0
+            grid = np.floor(s.timestamps / 60.0) * 60.0
+            err = np.asarray([err_map.get(float(t), 0.0) for t in grid], dtype=np.float64)
+            return f0 | apply_for_duration(s.timestamps, err >= LOGQL_ERR_PER_MIN, for_s=LOGQL_FOR_S)
+
+        def _det_step1_plus_logql(s: LabSeries) -> np.ndarray:
+            """ML-03 ablation: Step 1 plus the plain LogQL rule, no Isolation Forest."""
+            f1 = _det_step1(s)
+            if not s.key.startswith("service:"):
+                return f1
+            return f1 | (_det_static_plus_logql(s) & ~_det_moc0(s))
+
         def _det_step2(s: LabSeries) -> np.ndarray:
             f1 = _det_step1(s)
             if not s.key.startswith("service:"):
@@ -314,7 +356,10 @@ def run_live_evaluation(
             non_sim_windows,
             {
                 "zscore_6h": _det_moc0,
+                "predict_linear_15m": _det_predict_linear,
+                "static_plus_logql": _det_static_plus_logql,
                 "step1_metric_only": _det_step1,
+                "step1_plus_logql": _det_step1_plus_logql,
                 "step2_metric_plus_loki": _det_step2,
             },
         )
@@ -328,6 +373,12 @@ def run_live_evaluation(
         "hosts_evaluated": sorted(cpu_by_host.keys()),
         "loki_hosts_connected": sorted(loki_hosts),
         "test_windows_found": len(test_windows),
+        # ML-03: how many trials each lead-time figure rests on, and how Moni-NAB was fitted.
+        "trials_per_scenario": {
+            sc: sum(1 for tw in eligible_windows if tw.scenario == sc)
+            for sc in sorted({tw.scenario for tw in eligible_windows})
+        },
+        "moni_nab_fit": "in-sample: Fourier/IsolationForest fit and scored on the same lookback window",
         "simulated_trials_excluded": simulated_trials_excluded,
         "pre_ml_trials_excluded": pre_ml_trials_excluded,
         "lead_time": lead_summary,
@@ -350,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--loki-url", default="", help="Loki base URL (defaults to LOKI_URL env or http://loki:3100)")
     parser.add_argument("--pg-dsn", default="", help="PostgreSQL DSN (read-only grafana_ro)")
     parser.add_argument("--hours", type=float, default=48.0, help="Lookback window in hours for --live")
+    parser.add_argument("--out", type=Path, help="ML-03: also write the --live JSON report to this file")
     parser.add_argument(
         "--include-simulated",
         action="store_true",
@@ -381,19 +433,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.live:
         if not args.pg_dsn and not os.environ.get("MONI_ML_PG_HOST") and not os.environ.get("MONI_ML_PG_DSN"):
             parser.error("--live requires --pg-dsn or MONI_ML_PG_HOST environment variables")
-        print(
-            json.dumps(
-                run_live_evaluation(
-                    args.prom_url,
-                    args.pg_dsn,
-                    args.hours,
-                    loki_url=args.loki_url,
-                    include_simulated=args.include_simulated,
-                ),
-                indent=2,
-                ensure_ascii=False,
-            )
+        report = run_live_evaluation(
+            args.prom_url,
+            args.pg_dsn,
+            args.hours,
+            loki_url=args.loki_url,
+            include_simulated=args.include_simulated,
         )
+        report["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        text = json.dumps(report, indent=2, ensure_ascii=False)
+        print(text)
+        if args.out:
+            args.out.write_text(text + "\n", encoding="utf-8")
         return 0
 
     parser.print_help()

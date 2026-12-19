@@ -200,12 +200,28 @@ def run_reference_suite(seed: int = 42) -> dict:
     # Step 1 Metric-only on postgres checks container memory > 70% / Theil-Sen exhaustion -> silent on 56% flat RAM
     f_step1_svc = np.zeros(len(ts_48h), dtype=bool)
     _, _, _, _, f_mm_svc = mm.score_series(ts_48h, log_err_lab, log_tot_lab, cpu_lab, mem_lab)
+    _ols_svc = OlsPredictLinear(window_s=900.0, floor_value=0.45)
+    f_ols_svc = apply_for_duration(
+        ts_48h,
+        np.array([_ols_svc.predict_at(ts_48h[: i + 1], mem_lab[: i + 1], target=1.0)[1] < 3600.0
+                  for i in range(len(ts_48h))], dtype=bool),
+        for_s=60.0,
+    )
 
     moni_nab_scores = evaluate_moni_nab(
         [cpu_series, svc_series],
         tw_targets,
         {
             "zscore_6h": lambda s: _mask_prior_setup(f_z6_cpu if s.key.startswith("host_cpu:") else f_z6_svc),
+            # ML-03 honest baselines: a plain LogQL error-rate rule and PromQL predict_linear[15m]
+            "static_plus_logql": lambda s: _mask_prior_setup(
+                f_z6_cpu if s.key.startswith("host_cpu:")
+                else f_z6_svc | apply_for_duration(ts_48h, log_err_lab >= 5.0, for_s=120.0)),
+            "predict_linear_15m": lambda s: _mask_prior_setup(f_z6_cpu if s.key.startswith("host_cpu:") else f_ols_svc),
+            # Ablation: is Isolation Forest needed, or does Step 1 + a plain LogQL rule do as well?
+            "step1_plus_logql": lambda s: _mask_prior_setup(
+                f_fm_cpu if s.key.startswith("host_cpu:")
+                else apply_for_duration(ts_48h, log_err_lab >= 5.0, for_s=120.0)),
             "step1_metric_only": lambda s: _mask_prior_setup(f_fm_cpu if s.key.startswith("host_cpu:") else f_step1_svc),
             "step2_metric_plus_loki": lambda s: _mask_prior_setup(f_fm_cpu if s.key.startswith("host_cpu:") else f_mm_svc),
         },
