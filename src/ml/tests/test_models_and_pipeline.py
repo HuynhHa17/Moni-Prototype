@@ -612,3 +612,57 @@ class Step2LokiAndMultimodalIForestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OlsForecasterTests(unittest.TestCase):
+    """ML-06: walk-forward Moni-NAB 19/12 (reproducible): Step 2 with predict_linear 75.0 vs
+    Step 2 with Theil-Sen 54.6. RAM, disk and container forecasts switch to OLS over 15m
+    (PromQL predict_linear), keeping a tail check so a one-off step does not forecast a fill."""
+
+    def setUp(self):
+        from models.forecaster import OlsExhaustionForecaster
+        self.fc = OlsExhaustionForecaster(floor_value=0.30)
+        self.t0 = 1_765_200_000.0
+        self.ts = self.t0 + np.arange(16, dtype=np.float64) * 60.0
+
+    def test_steady_ramp_gives_the_predict_linear_eta(self):
+        ramp = 0.40 + 0.025 * np.arange(16, dtype=np.float64)
+        res = self.fc.predict_at(self.ts, ramp, target=1.0)
+        self.assertTrue(res.ready)
+        # 0.775 now, 0.025 per minute -> 9 minutes
+        self.assertAlmostEqual(res.eta_seconds, 540.0, delta=5.0)
+
+    def test_step_then_flat_is_not_a_fill(self):
+        step = np.array([0.400] * 8 + [0.580] * 8, dtype=np.float64) + np.arange(16) * 1e-5
+        res = self.fc.predict_at(self.ts, step, target=1.0)
+        self.assertTrue(math.isinf(res.eta_seconds), res)
+
+    def test_too_few_points_is_not_ready(self):
+        res = self.fc.predict_at(self.ts[:4], 0.5 + 0.02 * np.arange(4), target=1.0)
+        self.assertFalse(res.ready)
+
+    def test_service_uses_ols_for_disk_ram_container_and_theil_sen_for_slow_creeps(self):
+        from models.forecaster import OlsExhaustionForecaster
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        svc = MlService(store=store, clock=lambda: self.t0)
+        for name in ("_disk_fc", "_mem_fc", "_ctn_fc"):
+            self.assertIsInstance(getattr(svc, name), OlsExhaustionForecaster, name)
+        for name in ("_tsdb_fc", "_credit_fc"):
+            self.assertIsInstance(getattr(svc, name), TheilSenForecaster, name)
+
+    def test_env_switch_restores_theil_sen(self):
+        import os
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        os.environ["MONI_ML_FORECASTER"] = "theil_sen"
+        try:
+            svc = MlService(store=store, clock=lambda: self.t0)
+        finally:
+            del os.environ["MONI_ML_FORECASTER"]
+        self.assertIsInstance(svc._disk_fc, TheilSenForecaster)
+
+    def test_eval_variant_scores_the_production_forecaster(self):
+        from pathlib import Path
+        cli = (Path(__file__).resolve().parents[1] / "eval" / "cli.py").read_text(encoding="utf-8")
+        self.assertIn("OlsExhaustionForecaster", cli)
