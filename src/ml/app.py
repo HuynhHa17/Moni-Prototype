@@ -79,6 +79,8 @@ def _fmt_prom_float(val: float) -> str | None:
         return None
     if math.isinf(val):
         return "+Inf" if val > 0 else "-Inf"
+    if abs(val) >= 1e9:
+        return f"{val:.3f}"
     return f"{val:.6g}"
 
 

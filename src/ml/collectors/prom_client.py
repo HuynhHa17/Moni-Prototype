@@ -34,17 +34,20 @@ class QuerySpec:
     expr: str
     keep_labels: tuple[str, ...]
     backfill: bool = True
+    live_expr: str = ""  # optional low-latency instant expression for current minute bucket
 
 
 STEP1_QUERIES: tuple[QuerySpec, ...] = (
     QuerySpec(
         kind="host_cpu",
         expr="avg_over_time(node:cpu_usage_ratio:rate2m[1m])",
+        live_expr="node:cpu_usage_ratio:rate2m",
         keep_labels=("host", "environment"),
     ),
     QuerySpec(
         kind="host_mem",
         expr="avg_over_time(node:memory_usage_ratio[1m])",
+        live_expr="node:memory_usage_ratio",
         keep_labels=("host", "environment"),
     ),
     QuerySpec(
@@ -87,16 +90,19 @@ STEP1_QUERIES: tuple[QuerySpec, ...] = (
     QuerySpec(
         kind="gpu_temp",
         expr='avg_over_time(DCGM_FI_DEV_GPU_TEMP{job="gpu"}[1m])',
+        live_expr='DCGM_FI_DEV_GPU_TEMP{job="gpu"}',
         keep_labels=("host", "gpu", "service"),
     ),
     QuerySpec(
         kind="gpu_util",
         expr='avg_over_time(DCGM_FI_DEV_GPU_UTIL{job="gpu"}[1m])',
+        live_expr='DCGM_FI_DEV_GPU_UTIL{job="gpu"}',
         keep_labels=("host", "gpu", "service"),
     ),
     QuerySpec(
         kind="gpu_power",
         expr='avg_over_time(DCGM_FI_DEV_POWER_USAGE{job="gpu"}[1m])',
+        live_expr='DCGM_FI_DEV_POWER_USAGE{job="gpu"}',
         keep_labels=("host", "gpu", "service"),
     ),
     QuerySpec(
@@ -233,22 +239,23 @@ class PromClient:
         now: float,
         queries: Sequence[QuerySpec] = STEP1_QUERIES,
     ) -> int:
-        """Pull 60s-aligned delta samples and backfill any late-joining series once."""
+        """Pull 60s-aligned completed history + live instant head sample without sawtooth lag."""
         if not self.base_url:
             return 0
 
         grid_now = math.floor(float(now) / self.step_s) * self.step_s
+        last_completed = grid_now - self.step_s
         earliest_allowed = math.ceil((grid_now - self.max_backfill_s) / self.step_s) * self.step_s
         appended_total = 0
 
         for q in queries:
+            instant_expr = q.live_expr or q.expr
             if not q.backfill:
-                # Lightweight instant metadata query (e.g. container_start_time_seconds)
                 try:
-                    for raw_m, t, v in self.query_instant(q.expr, now=now):
+                    for raw_m, _, v in self.query_instant(instant_expr, now=now):
                         labels = _filter_labels(raw_m, q.keep_labels)
                         if labels:
-                            store.append(q.kind, labels, [t], [v], now=now, align_step_s=float(self.step_s), backfilled=True)
+                            store.append(q.kind, labels, [grid_now], [v], now=now, align_step_s=float(self.step_s), backfilled=True)
                             appended_total += 1
                 except Exception as exc:
                     log.warning("instant query lỗi cho %s: %s", q.kind, type(exc).__name__)
@@ -256,45 +263,52 @@ class PromClient:
 
             wm = store.query_watermark(q.kind)
             if wm is None:
-                # Cold boot: full 48h backfill for this query kind
-                cnt, latest = self._pull_chunks(store, q, earliest_allowed, grid_now, now, mark_backfilled=True)
+                # Cold boot: backfill completed minutes [earliest_allowed .. last_completed] on strict 60s grid
+                cnt, latest = self._pull_chunks(store, q, earliest_allowed, last_completed, now, mark_backfilled=True)
                 appended_total += cnt
                 if latest is not None:
-                    store.set_query_watermark(q.kind, latest)
-                continue
+                    wm_aligned = math.floor(latest / self.step_s) * self.step_s
+                    store.set_query_watermark(q.kind, wm_aligned)
+            else:
+                # Snap any legacy off-grid watermark (e.g. ending in :20) onto completed 60s grid
+                wm_aligned = min(math.floor(wm / self.step_s) * self.step_s, last_completed)
+                if wm != wm_aligned:
+                    store.set_query_watermark(q.kind, wm_aligned)
+                start = max(earliest_allowed, wm_aligned + self.step_s)
+                if start <= last_completed:
+                    cnt, latest = self._pull_chunks(store, q, start, last_completed, now, mark_backfilled=False)
+                    appended_total += cnt
+                    if latest is not None:
+                        store.set_query_watermark(q.kind, math.floor(latest / self.step_s) * self.step_s)
 
-            start = max(earliest_allowed, wm + self.step_s)
-            if grid_now < start:
-                # Same 60s minute bucket as last pull: refresh only current minute bucket cleanly
-                try:
-                    for raw_m, _, v in self.query_instant(q.expr, now=now):
-                        labels = _filter_labels(raw_m, q.keep_labels)
-                        if not labels:
-                            continue
-                        _, is_bf = store.series_state(q.kind, labels)
-                        if not is_bf:
-                            # Late-joining host/service discovered mid-minute! Backfill 48h once.
-                            cnt, _ = self._pull_chunks(store, q, earliest_allowed, grid_now, now, mark_backfilled=True)
-                            appended_total += cnt
-                            store.mark_backfilled(q.kind, labels)
-                        else:
-                            store.append(q.kind, labels, [grid_now], [v], now=now, align_step_s=float(self.step_s))
-                            appended_total += 1
-                except Exception as exc:
-                    log.warning("instant refresh lỗi cho %s: %s", q.kind, type(exc).__name__)
-                continue
+            # Always write the current in-progress minute bucket `grid_now` from live query_instant(now)
+            # LAST so the tail sample is strictly real-time and never overwritten by an older range point!
+            try:
+                for raw_m, _, v in self.query_instant(instant_expr, now=now):
+                    labels = _filter_labels(raw_m, q.keep_labels)
+                    if not labels:
+                        continue
+                    _, is_bf = store.series_state(q.kind, labels)
+                    if not is_bf:
+                        bf_cnt, _ = self._pull_chunks(store, q, earliest_allowed, last_completed, now, mark_backfilled=True)
+                        appended_total += bf_cnt
+                    store.append(
+                        q.kind,
+                        labels,
+                        [grid_now],
+                        [v],
+                        now=now,
+                        align_step_s=float(self.step_s),
+                        backfilled=True,
+                    )
+                    appended_total += 1
+            except Exception as exc:
+                log.warning("live instant refresh lỗi cho %s: %s", q.kind, type(exc).__name__)
 
-            # Normal delta pull [wm + 60s .. grid_now]
-            cnt, latest = self._pull_chunks(store, q, start, grid_now, now, mark_backfilled=False)
-            appended_total += cnt
-            if latest is not None:
-                store.set_query_watermark(q.kind, latest)
-
-            # Check if any series in this kind still has backfilled == False (e.g. VPN reconnected
-            # or brand-new service just added): backfill once and mark backfilled = True!
+            # Catch any series discovered during _pull_chunks that still lacks backfilled=True
             unbackfilled = [s for s in store.load_by_kind(q.kind) if not s.backfilled]
             if unbackfilled:
-                bf_cnt, _ = self._pull_chunks(store, q, earliest_allowed, grid_now, now, mark_backfilled=True)
+                bf_cnt, _ = self._pull_chunks(store, q, earliest_allowed, last_completed, now, mark_backfilled=True)
                 appended_total += bf_cnt
                 for s in unbackfilled:
                     store.mark_backfilled(q.kind, s.labels)

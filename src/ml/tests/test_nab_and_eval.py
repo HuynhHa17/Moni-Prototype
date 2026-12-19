@@ -89,6 +89,15 @@ class MoniNabAndMetricsTests(unittest.TestCase):
         summary = summarize_lead_times([tr])
         self.assertEqual(summary["gpu-overheat"]["median_lead_s"], 270.0)
 
+        # Post-trial cooldown/restart alert firing 250s after demo.sh stop must NOT attach to old trial
+        late_restart_ep = [
+            EpisodeRecord("GpuOverheat", starts_at=1227.0, host="workload-vm2", service="gpu-0"),
+            EpisodeRecord("GpuThermalAnomaly", starts_at=1850.0, host="workload-vm2", service="gpu-sim"),
+        ]
+        tr_old = measure_trial_from_episodes("gpu-overheat", 1000.0, 1600.0, late_restart_ep)
+        self.assertIsNone(tr_old.ml_fired_at)
+        self.assertIsNone(tr_old.lead_seconds)
+
     def test_quiet_period_subtracts_test_windows_and_scales_to_24h(self):
         start_s, end_s = 0.0, 48 * 3600.0
         excluded = [(10 * 3600.0, 12 * 3600.0)]  # 2h test window -> 46h quiet

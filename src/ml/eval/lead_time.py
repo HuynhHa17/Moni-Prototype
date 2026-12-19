@@ -82,9 +82,14 @@ def measure_trial_from_episodes(
     episodes: Sequence[EpisodeRecord],
     ml_alerts: Sequence[str] | None = None,
     static_alerts: Sequence[str] | None = None,
-    grace_after_end_s: float = 300.0,
+    grace_after_end_s: float = 15.0,
 ) -> LeadTimeTrial:
-    """Match the earliest ML and static episodes belonging to one ``test_windows`` trial."""
+    """Match the earliest ML and static episodes belonging to one ``test_windows`` trial.
+
+    Only episodes firing while the trial is active (plus at most one 15s scrape cycle after
+    ``trial_end``) belong to the trial; alerts occurring minutes after ``demo.sh stop`` (such
+    as a service restart during post-trial cooldown) are excluded.
+    """
     default_ml, default_static = SCENARIO_ALERT_PAIRS.get(scenario, ((), ()))
     ml_set = set(default_ml if ml_alerts is None else ml_alerts)
     st_set = set(default_static if static_alerts is None else static_alerts)

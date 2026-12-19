@@ -93,16 +93,55 @@ class RingStoreAndIncrementalPullTests(unittest.TestCase):
                 self.assertTrue(np.all(np.diff(after_30s) == 60.0))
                 self.assertAlmostEqual(float(after_30s[-1]), t_boot)
 
-                # Next 2-minute tick pulls ONLY [t_boot + 60s .. t_boot + 120s]
+                # Next 2-minute tick pulls completed minutes [t_boot .. t_boot + 60s] and live head at t_boot + 120s
                 fake_prom.range_calls.clear()
                 t_next = t_boot + 120.0
                 fake_prom.sync_incremental(store, now=t_next, queries=(spec,))
                 self.assertEqual(len(fake_prom.range_calls), 1)
                 _, delta_start, delta_end = fake_prom.range_calls[0]
-                self.assertAlmostEqual(delta_start, t_boot + 60.0)
-                self.assertAlmostEqual(delta_end, t_next)
+                self.assertAlmostEqual(delta_start, t_boot)
+                self.assertAlmostEqual(delta_end, t_boot + 60.0)
+                self.assertAlmostEqual(float(store.load_by_kind("host_cpu")[0].timestamps[-1]), t_next)
             finally:
                 store.close()
+
+    def test_legacy_off_grid_watermark_never_causes_sawtooth_dip_on_30s_ticks(self):
+        t_min = 1_765_100_040.0  # exact 60s multiple (1765100040 % 60 == 0)
+        hist_ts = t_min - np.arange(120, 0, -1, dtype=np.float64) * 60.0
+        hist_temp = np.full(len(hist_ts), 42.0)
+
+        spec = QuerySpec(
+            kind="gpu_temp",
+            expr='avg_over_time(DCGM_FI_DEV_GPU_TEMP{job="gpu"}[1m])',
+            live_expr='DCGM_FI_DEV_GPU_TEMP{job="gpu"}',
+            keep_labels=("host", "gpu", "service"),
+        )
+        # Simulate rising GPU temperature every 15s during overheat ramp
+        live_ts = np.array([t_min - 40.0, t_min + 15.0, t_min + 45.0, t_min + 75.0, t_min + 105.0])
+        live_temp = np.array([50.0, 68.0, 74.0, 80.0, 84.0])
+        range_ts = np.append(hist_ts, [t_min - 40.0, t_min, t_min + 60.0])
+        range_temp = np.append(hist_temp, [48.0, 65.0, 76.0])
+
+        fake_prom = FakePromClient({
+            spec.expr: [({"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}, range_ts, range_temp)],
+            spec.live_expr: [({"host": "workload-vm2", "gpu": "0", "service": "gpu-0"}, live_ts, live_temp)],
+        })
+
+        store = RingStore(":memory:")
+        self.addCleanup(store.close)
+        store.append("gpu_temp", {"host": "workload-vm2", "gpu": "0", "service": "gpu-sim"}, hist_ts, hist_temp, now=t_min, backfilled=True)
+        # Inject legacy off-grid watermark ending in :20 (t_min - 40s)
+        store.set_query_watermark("gpu_temp", t_min - 40.0)
+
+        tail_values = []
+        for tick in (t_min + 15.0, t_min + 45.0, t_min + 75.0, t_min + 105.0):
+            fake_prom.sync_incremental(store, now=tick, queries=(spec,))
+            s = store.load_by_kind("gpu_temp")[0]
+            self.assertEqual(store.query_watermark("gpu_temp") % 60.0, 0.0)
+            tail_values.append(float(s.values[-1]))
+
+        # Tail value must rise monotonically [68, 74, 80, 84] without dipping back to stale range averages
+        self.assertEqual(tail_values, [68.0, 74.0, 80.0, 84.0])
 
     def test_late_joining_host_after_vpn_cut_gets_full_48h_backfill(self):
         t0 = 1_765_100_040.0

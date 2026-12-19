@@ -104,11 +104,30 @@ def run_live_evaluation(prom_url: str, pg_dsn: str = "", hours: float = 48.0) ->
                 episodes.append(EpisodeRecord(str(alertname), t_st, str(host), str(svc)))
                 episodes_by_rule.setdefault(str(alertname), []).append(t_st)
 
-    # 1. Lead-time across recorded trials
+    # Determine earliest timestamp where Prometheus actually scraped job="ml" == 1
+    # so historical test_windows recorded before moni-ml was deployed/wired do not pollute lead-time.
+    first_ml_scrape_ts: float | None = None
+    for _, ts_up, ys_up in _fetch_prom_range(prom_url, 'max(up{job="ml"})', start_s, now, step_s=30):
+        live_pts = ts_up[ys_up >= 1.0]
+        if len(live_pts):
+            t_min = float(live_pts[0])
+            if first_ml_scrape_ts is None or t_min < first_ml_scrape_ts:
+                first_ml_scrape_ts = t_min
+
+    # 1. Lead-time across recorded trials (excluding trials that ended before job="ml" was ever scraped)
+    eligible_windows: list[TestWindow] = []
+    pre_ml_trials_excluded = 0
+    for tw in test_windows:
+        if tw.scenario not in SCENARIO_ALERT_PAIRS:
+            continue
+        if first_ml_scrape_ts is not None and tw.ended_at < first_ml_scrape_ts:
+            pre_ml_trials_excluded += 1
+            continue
+        eligible_windows.append(tw)
+
     trials = [
         measure_trial_from_episodes(tw.scenario, tw.started_at, tw.ended_at, episodes)
-        for tw in test_windows
-        if tw.scenario in SCENARIO_ALERT_PAIRS
+        for tw in eligible_windows
     ]
     lead_summary = summarize_lead_times(trials)
 
@@ -150,6 +169,7 @@ def run_live_evaluation(prom_url: str, pg_dsn: str = "", hours: float = 48.0) ->
     return {
         "hours_evaluated": hours,
         "test_windows_found": len(test_windows),
+        "pre_ml_trials_excluded": pre_ml_trials_excluded,
         "lead_time": lead_summary,
         "quiet_fp": {
             "quiet_hours": quiet_report.quiet_hours,

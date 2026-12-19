@@ -113,7 +113,7 @@ class RingStore:
                 """
                 INSERT INTO query_watermarks (query_kind, last_ts)
                 VALUES (?, ?)
-                ON CONFLICT(query_kind) DO UPDATE SET last_ts = MAX(query_watermarks.last_ts, excluded.last_ts)
+                ON CONFLICT(query_kind) DO UPDATE SET last_ts = excluded.last_ts
                 """,
                 (query_kind, float(last_ts)),
             )
