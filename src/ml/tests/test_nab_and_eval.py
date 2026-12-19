@@ -1,0 +1,148 @@
+"""Unit tests for src/ml/eval/ (NAB, Moni-NAB, lead-time, quiet FP, and ETA accuracy)."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+import numpy as np
+
+ML_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(ML_DIR) not in sys.path:
+    sys.path.insert(0, str(ML_DIR))
+
+from eval.false_positives import compute_quiet_seconds, evaluate_quiet_episodes  # noqa: E402
+from eval.forecast_eval import evaluate_eta_forecasters  # noqa: E402
+from eval.lead_time import EpisodeRecord, measure_trial_from_episodes, summarize_lead_times  # noqa: E402
+from eval.moni_nab import LabSeries, TestWindow, evaluate_moni_nab  # noqa: E402
+from eval.nab import aggregate_nab, rising_edges, score_detections  # noqa: E402
+from eval.run_nab import run_reference_suite  # noqa: E402
+from models.baseline import OlsPredictLinear  # noqa: E402
+from models.forecaster import TheilSenConfig, TheilSenForecaster  # noqa: E402
+
+
+class NabScoringTests(unittest.TestCase):
+    def test_null_and_perfect_detectors_normalize_to_0_and_100(self):
+        windows = [(1000.0, 1600.0), (5000.0, 5600.0)]
+        null_trace = score_detections([], windows, profile="standard")
+        perf_trace = score_detections([1000.0, 5000.0], windows, profile="standard")
+
+        self.assertEqual(aggregate_nab([null_trace], "standard").normalized_score, 0.0)
+        self.assertEqual(aggregate_nab([perf_trace], "standard").normalized_score, 100.0)
+
+    def test_early_detection_scores_strictly_higher_than_late_detection(self):
+        windows = [(1000.0, 2000.0)]
+        early = score_detections([1050.0], windows, "standard")
+        late = score_detections([1900.0], windows, "standard")
+        self.assertGreater(early.raw_score, late.raw_score)
+        self.assertGreater(late.raw_score, 0.0)
+
+    def test_multiple_hits_in_same_window_count_once_without_fp_penalty(self):
+        windows = [(1000.0, 2000.0)]
+        single = score_detections([1100.0], windows, "standard")
+        multi = score_detections([1100.0, 1300.0, 1800.0], windows, "standard")
+        self.assertAlmostEqual(single.raw_score, multi.raw_score, places=6)
+        self.assertEqual(multi.fp_detections, 0)
+
+    def test_profiles_weight_fp_and_fn_as_defined_by_nab(self):
+        windows = [(1000.0, 1600.0)]
+        fp_std = score_detections([500.0], windows, "standard")
+        fp_low = score_detections([500.0], windows, "reward_low_FP")
+        self.assertLess(fp_low.raw_score, fp_std.raw_score)
+
+        fn_std = score_detections([], windows, "standard")
+        fn_low = score_detections([], windows, "reward_low_FN")
+        self.assertAlmostEqual(fn_low.raw_score, 2.0 * fn_std.raw_score, places=6)
+
+    def test_rising_edges_debounces_held_firing_episodes(self):
+        ts = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+        firing = [False, True, True, False, True, True]
+        self.assertEqual(rising_edges(ts, firing), [20.0, 50.0])
+
+
+class MoniNabAndMetricsTests(unittest.TestCase):
+    def test_moni_nab_auto_labels_from_test_windows(self):
+        ts = np.arange(0.0, 3600.0, 60.0)
+        ys = np.zeros_like(ts)
+        ys[20:30] = 1.0
+        series = LabSeries(key="host_cpu:workload-vm2", timestamps=ts, values=ys)
+        tw = [TestWindow(scenario="cpu-anomaly", started_at=20 * 60.0, ended_at=30 * 60.0)]
+
+        res = evaluate_moni_nab(
+            [series],
+            tw,
+            {
+                "oracle": lambda s: s.values > 0.5,
+                "silent": lambda s: np.zeros(len(s.timestamps), dtype=bool),
+            },
+        )
+        self.assertEqual(res["oracle"]["standard"].normalized_score, 100.0)
+        self.assertEqual(res["silent"]["standard"].normalized_score, 0.0)
+
+    def test_lead_time_measures_seconds_before_static_rule(self):
+        episodes = [
+            EpisodeRecord("GpuThermalAnomaly", starts_at=1045.0, host="workload-vm2", service="gpu-sim"),
+            EpisodeRecord("GpuOverheat", starts_at=1315.0, host="workload-vm2", service="gpu-0"),
+        ]
+        tr = measure_trial_from_episodes("gpu-overheat", 1000.0, 1600.0, episodes)
+        self.assertEqual(tr.lead_seconds, 270.0)
+        summary = summarize_lead_times([tr])
+        self.assertEqual(summary["gpu-overheat"]["median_lead_s"], 270.0)
+
+    def test_quiet_period_subtracts_test_windows_and_scales_to_24h(self):
+        start_s, end_s = 0.0, 48 * 3600.0
+        excluded = [(10 * 3600.0, 12 * 3600.0)]  # 2h test window -> 46h quiet
+        self.assertAlmostEqual(compute_quiet_seconds(start_s, end_s, excluded), 46 * 3600.0)
+
+        rep = evaluate_quiet_episodes(
+            start_s,
+            end_s,
+            {
+                "HostCpuSeasonalAnomaly": [11 * 3600.0],   # inside test window -> ignored
+                "CpuUsageAnomaly": [5 * 3600.0, 30 * 3600.0],  # 2 real FPs in 46h
+            },
+            excluded_windows=excluded,
+        )
+        self.assertEqual(rep.by_detector["HostCpuSeasonalAnomaly"]["fp_count"], 0)
+        self.assertEqual(rep.by_detector["CpuUsageAnomaly"]["fp_count"], 2)
+        self.assertAlmostEqual(rep.by_detector["CpuUsageAnomaly"]["fp_per_24h"], round(2 * 24 / 46, 3))
+
+    def test_forecast_eval_shows_theil_sen_beats_ols_on_jittered_ramp_and_burst(self):
+        ts = np.arange(0.0, 50.0, 1.0) * 60.0
+        ramp_start = 15.0 * 60.0
+        # True steady fill from 0.40 to 0.96, plus one mid-ramp cache spike at t=26m
+        ys = np.where(ts < ramp_start, 0.40, 0.40 + 0.02 * ((ts - ramp_start) / 60.0))
+        ys[26] = 0.82  # temporary spike that corrupts OLS slope
+
+        b_ts = np.arange(0.0, 25.0, 1.0) * 60.0
+        b_ys = np.full(25, 0.45)
+        b_ys[12:14] = [0.60, 0.68]
+
+        ols = OlsPredictLinear(window_s=900.0, floor_value=0.30)
+        ts_fc = TheilSenForecaster(TheilSenConfig(short_window_s=900.0, long_window_s=3600.0, floor_value=0.30))
+        out = evaluate_eta_forecasters(
+            ts,
+            ys,
+            ramp_start,
+            {
+                "ols": lambda t, y, now, tgt: ols.predict_at(t, y, now, tgt)[1],
+                "theil_sen": lambda t, y, now, tgt: ts_fc.predict_at(t, y, now, tgt).eta_seconds,
+            },
+            target=0.90,
+            checkpoint_fractions=(0.50, 0.65, 0.80),
+            burst_timestamps=b_ts,
+            burst_values=b_ys,
+            alert_horizon_s=7200.0,
+        )
+        self.assertLess(out["theil_sen"].mae_s, out["ols"].mae_s)
+        self.assertEqual(out["theil_sen"].burst_false_alarms, 0)
+        self.assertGreater(out["ols"].burst_false_alarms, 0)
+
+    def test_reference_suite_self_check_passes(self):
+        rep = run_reference_suite()
+        self.assertGreater(rep["moni_nab"]["fourier_seasonal"]["standard"], 90.0)
+        self.assertGreater(rep["lead_time"]["gpu-overheat"]["median_lead_s"], 180.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

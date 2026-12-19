@@ -35,6 +35,7 @@ Lab scenarios (aliases in parentheses):
   cpu-high            (host_high_cpu)            Sustained CPU > 85% on VM2 for 6 minutes (~4.5-5m to fire)
   cpu-anomaly         (cpu_usage_anomaly)        Moderate CPU ~55-60% (< 85% static) for 20 minutes (~14-15m to fire)
   disk-full           (disk_almost_full)         Fill isolated 256 MiB loopback /mnt/moni-disktest to 95%
+  disk-full-slow      (disk_slow_fill)           Gradually fill /mnt/moni-disktest to 95% over 15 minutes (ETA forecast benchmark)
   exporter-down                                  Stop cAdvisor on VM2 (verifies UNKNOWN vs DOWN)
   caddy-down          (caddy_down)               Stop public Caddy on EC2 (1 card: root=cloud-ingress)
   engine-down                                    Stop Engine webhook on VM1 (triggers EngineFailOpenRelay)
@@ -374,6 +375,16 @@ case "$CMD" in
       # L6: an image left unmounted (VM2 rebooted mid-trial) blocks setup: tear it down first.
       run_vm2 "if [ -e /var/lib/moni-disktest/disk.img ] && ! mountpoint -q /mnt/moni-disktest; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh teardown; fi; sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh setup && sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh fill 95"
       print_eta "FilesystemAlmostFull dự kiến bật sau khoảng 2–2.5 phút (for: 2m trên loopback /mnt/moni-disktest)."
+    else
+      run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean"
+    fi
+    ;;
+
+  disk-full-slow|disk_slow_fill)
+    if [[ "$ACTION" == "start" ]]; then
+      dur_s="${DISK_SLOW_SECONDS:-900}"
+      run_vm2 "if [ -e /var/lib/moni-disktest/disk.img ] && ! mountpoint -q /mnt/moni-disktest; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh teardown; fi; sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh setup && sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean && { nohup sh -c 'sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh fill-slow 95 ${dur_s} 2>&1 | tee -a ~/moni-chaos.log | systemd-cat -t moni-chaos' >/dev/null 2>&1 </dev/null & }"
+      print_eta "DiskExhaustionForecast dự kiến báo sớm ETA chạm trần sau khoảng 6–8 phút; FilesystemAlmostFull (>90%, for: 2m) bật ở cuối chu kỳ ${dur_s}s."
     else
       run_vm2 "sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean"
     fi

@@ -1,8 +1,9 @@
-"""L63: memory caps on VM1 (4 GiB) fit the machine and what each service really uses.
+"""L63 & ML-01: memory caps on VM1 (5+ GiB) fit the machine and what each service really uses.
 
 Measured 18/12 21:00 (docker stats, after 2 days up): cloudwatch-exporter 125.8/128 MiB
-(Java, one burst from an OOM kill), Prometheus 72/1536 MiB, Grafana 205/512, Loki 152/512.
-Caps summed to 3840 MiB on a 3875 MiB machine whose OS, Docker and Tailscale use ~400 MiB.
+(Java, one burst from an OOM kill), Prometheus 72/1024 MiB, Grafana 205/512, Loki 152/512.
+VM1 was raised from 4 GiB to 5+ GiB (~4880 MiB usable in `free -m`, leaving ~400 MiB for OS,
+Docker and Tailscale) so `moni-ml` gets a 256 MiB cap without squeezing Loki or Prometheus.
 """
 
 from pathlib import Path
@@ -11,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = (ROOT / "deploy/vm1-monitoring/compose.yaml").read_text(encoding="utf-8")
-VM1_MIB = 3875
+VM1_MIB = 4880
 OS_RESERVE_MIB = 400
 
 

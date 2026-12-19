@@ -45,6 +45,22 @@ scrape_configs:
           team: infra
           target_id: webhook-monitoring-vm1
 
+  # ML-01: Moni-ML scorer & forecaster on VM1. honor_labels preserves target host/service
+  # labels on predictions so ML alerts resolve to the right DAG node in Correlation Engine.
+  - job_name: ml
+    metrics_path: /metrics
+    honor_labels: true
+    static_configs:
+      - targets:
+          - moni-ml:8082
+        labels:
+          host: monitoring-vm1
+          environment: lab
+          site: onprem-lab
+          rack: rack-01
+          team: infra
+          target_id: ml-monitoring-vm1
+
   # LOG-05: self-monitoring of the log path (Loki and VM1 Alloy, compose network only).
   - job_name: loki
     static_configs:

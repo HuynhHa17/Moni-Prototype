@@ -20,6 +20,8 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 | `alloy` | compose (cả 3 máy), job | Đẩy log container và journald (`deadman`, `caddy` gồm access log, `ssh`, `moni-chaos`; nhãn `service` theo tên unit) vào Loki | `LogIngestionStopped` (tổng), `LogShipperDown` (từng máy) |
 | `cloudwatch-exporter` | compose | Số liệu EC2 từ AWS: status check, credit CPU (IAM user chỉ đọc, key trong file secret) | `ExporterDown` |
 | `cloud-api` | job | Scrape `cloudwatch-exporter` | `ExporterDown` |
+| `moni-ml` | compose | Bộ dự báo Theil-Sen/Fourier 24h và phát hiện bất thường phần dư (lưu vòng 48h, lọc `test_window_ranges` qua `grafana_ro`) | `ExporterDown` |
+| `ml` | job | Scrape `moni-ml` (`:8082/metrics`, `honor_labels: true`) | `ExporterDown` |
 | `moni-hb-a` | systemd timer | Báo healthchecks.io VM1 còn sống | healthchecks.io |
 
 ## VM2 — DB được giám sát + GPU giả lập (`workload-vm2`)

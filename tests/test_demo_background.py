@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BACKGROUND = ("cpu-high", "cpu-anomaly", "mem-high", "container-oom", "net-loss")
+BACKGROUND = ("cpu-high", "cpu-anomaly", "mem-high", "container-oom", "net-loss", "disk-full-slow")
 
 
 def remote_script(scenario: str) -> str:

@@ -1,0 +1,449 @@
+{
+  "uid": "moni-ml",
+  "title": "08 · Dự báo & Phát hiện Bất thường ML",
+  "description": "Bước 1 Moni-ML: phát hiện bất thường phần dư quán tính nhiệt GPU, đường nền chu kỳ Fourier 24 giờ kháng nhiễu demo.sh, và dự báo thời gian cạn kiệt tài nguyên (Theil-Sen ETA).",
+  "tags": [
+    "moni",
+    "ml",
+    "forecast"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "15s",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "01 · Tổng quan",
+      "type": "link",
+      "url": "/d/moni-overview/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "02 · Sự cố",
+      "type": "link",
+      "url": "/d/moni-incidents/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "03 · Cloud & Hybrid",
+      "type": "link",
+      "url": "/d/moni-cloud/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "04 · Máy chủ",
+      "type": "link",
+      "url": "/d/moni-host/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "05 · Container",
+      "type": "link",
+      "url": "/d/moni-container/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "06 · GPU",
+      "type": "link",
+      "url": "/d/moni-gpu/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "07 · Log",
+      "type": "link",
+      "url": "/d/moni-logs/?${__url_time_range}",
+      "keepTime": true,
+      "includeVars": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "host",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(up{job=\"node\"}, host)",
+          "refId": "host"
+        },
+        "definition": "label_values(up{job=\"node\"}, host)",
+        "includeAll": true,
+        "allValue": ".+",
+        "multi": false,
+        "refresh": 2,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Trạng thái Lõi Dự báo & Bất thường ML (moni-ml)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Thu thập · moni-ml",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(up{job=\"ml\"}) or on() vector(-1)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": { "text": "CHƯA XÁC ĐỊNH", "color": "dark-orange" },
+                "0": { "text": "MẤT", "color": "red" },
+                "1": { "text": "ĐANG THU", "color": "green" }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Số chuỗi lưu vòng 48h",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 4, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(moni_ml_series_tracked{job=\"ml\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "0"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Mô hình đã hội tụ",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(moni_ml_model_ready == 1) or on() vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "orange", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Cửa sổ thử nghiệm đã lọc",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(moni_ml_dirty_windows_active)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "0"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "ETA chạm trần sớm nhất",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(({__name__=~\"moni_ml_.*_exhaustion_eta_seconds\",host=~\"$host\"} < 172800))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Ổn định (>48h)",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 3600 },
+              { "color": "green", "value": 14400 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Cảnh báo ML đang nổ",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(ALERTS{alertstate=\"firing\",alertname=~\"GpuThermalAnomaly|HostCpuSeasonalAnomaly|.*ExhaustionForecast\"}) or on() vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Phần dư Quán tính Nhiệt GPU & Đường nền Chu kỳ CPU 24 giờ",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 5, "w": 24, "h": 1 }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "GPU: Nhiệt độ Thực tế vs Kỳ vọng theo Tải & Trần Bất thường (°C)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "DCGM_FI_DEV_GPU_TEMP{job=\"gpu\",host=~\"$host\"}",
+          "legendFormat": "Thực tế GPU {{gpu}} ({{host}})"
+        },
+        {
+          "refId": "B",
+          "expr": "moni_ml_gpu_temp_expected_celsius{host=~\"$host\"}",
+          "legendFormat": "Kỳ vọng theo tải GPU {{gpu}}"
+        },
+        {
+          "refId": "C",
+          "expr": "moni_ml_gpu_temp_upper_band_celsius{host=~\"$host\"}",
+          "legendFormat": "Trần bình thường GPU {{gpu}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": { "spanNulls": false }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "CPU Host: Thực tế (5m) vs Nền Fourier 24 giờ & Trần Bất thường (%)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * avg by(host) (anomaly:node_cpu_usage:avg5m{host=~\"$host\"})",
+          "legendFormat": "Thực tế 5m ({{host}})"
+        },
+        {
+          "refId": "B",
+          "expr": "100 * moni_ml_cpu_expected_ratio{host=~\"$host\"}",
+          "legendFormat": "Nền 24h ({{host}})"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * moni_ml_cpu_upper_band_ratio{host=~\"$host\"}",
+          "legendFormat": "Trần bình thường ({{host}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": { "spanNulls": false }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "Điểm Bất thường Chuẩn hóa bền vững (MAD Z-Score)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 14, "w": 24, "h": 1 }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "GPU Thermal & Power Residual Z-Score",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 15, "w": 12, "h": 7 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "moni_ml_gpu_temp_residual_zscore{host=~\"$host\"}",
+          "legendFormat": "Nhiệt GPU {{gpu}} ({{host}})"
+        },
+        {
+          "refId": "B",
+          "expr": "moni_ml_gpu_power_residual_zscore{host=~\"$host\"}",
+          "legendFormat": "Công suất GPU {{gpu}} ({{host}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": { "spanNulls": false }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Host CPU 24h & HTTP Probe Latency Z-Score",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 15, "w": 12, "h": 7 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "moni_ml_cpu_seasonal_zscore{host=~\"$host\"}",
+          "legendFormat": "CPU {{host}}"
+        },
+        {
+          "refId": "B",
+          "expr": "moni_ml_http_latency_zscore{host=~\"$host\"}",
+          "legendFormat": "Độ trễ HTTP {{service}} ({{host}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": { "spanNulls": false }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 103,
+      "type": "row",
+      "title": "Dự báo Thời gian Cạn kiệt Tài nguyên (Theil-Sen ETA)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 22, "w": 24, "h": 1 }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Thời gian còn lại tới chạm trần (các tài nguyên có xu hướng tăng, < 48h)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 23, "w": 14, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "moni_ml_disk_exhaustion_eta_seconds{host=~\"$host\"} < 172800",
+          "legendFormat": "Disk {{host}}:{{mountpoint}}"
+        },
+        {
+          "refId": "B",
+          "expr": "moni_ml_memory_exhaustion_eta_seconds{host=~\"$host\"} < 172800",
+          "legendFormat": "RAM Host {{host}}"
+        },
+        {
+          "refId": "C",
+          "expr": "moni_ml_container_memory_exhaustion_eta_seconds{host=~\"$host\"} < 172800",
+          "legendFormat": "RAM Container {{host}}/{{container_label_com_docker_compose_service}}"
+        },
+        {
+          "refId": "D",
+          "expr": "moni_ml_cloud_credit_exhaustion_eta_seconds{host=~\"$host\"} < 172800",
+          "legendFormat": "EC2 CPU Credits ({{host}})"
+        },
+        {
+          "refId": "E",
+          "expr": "moni_ml_tsdb_exhaustion_eta_seconds{host=~\"$host\"} < 172800",
+          "legendFormat": "Prometheus TSDB 5GB ({{host}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "spanNulls": false }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 15,
+      "type": "table",
+      "title": "Cảnh báo Dự báo & Bất thường ML đang bật",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 14, "y": 23, "w": 10, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "instant": true,
+          "expr": "ALERTS{alertstate=\"firing\",host=~\"$host\",alertname=~\"GpuThermalAnomaly|HostCpuSeasonalAnomaly|.*ExhaustionForecast\"}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Không có cảnh báo ML đang bật"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

@@ -149,7 +149,11 @@ class EngineStateLabelTests(unittest.TestCase):
                  "PrometheusConfigReloadFailed", "PrometheusRuleEvaluationFailures",
                  "AlertmanagerNotificationFailed", "PrometheusTSDBNearCap",
                  # L19
-                 "HostNetworkDegraded", "TlsCertExpiringSoon", "HostOomKill", "ContainerRestarting"}
+                 "HostNetworkDegraded", "TlsCertExpiringSoon", "HostOomKill", "ContainerRestarting",
+                 # ML-01 (Step 1)
+                 "GpuThermalAnomaly", "HostCpuSeasonalAnomaly", "DiskExhaustionForecast",
+                 "MemoryExhaustionForecast", "ContainerMemoryExhaustionForecast",
+                 "CloudCreditExhaustionForecast"}
 
     def test_every_correlated_rule_declares_a_valid_state(self):
         for name, state in rule_states().items():

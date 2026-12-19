@@ -58,6 +58,12 @@ Rule nào không có nhãn `moni_state` sẽ bị Engine coi là `down`; đồng
 | EngineLagging | `collection` | critical | `(time() - engine_last_processed_timestamp_seconds) > 300` và `up{job="webhook"} == 1` | 2m | job, instance |
 | EngineTelegramSendFailing | `collection` | critical | từ chối: `increase(moni_engine_telegram_errors_total{job="webhook",reason!~"network\|rate_limited"}[10m]) > 0`; mạng/429: `increase(...{reason=~"network\|rate_limited"}[2m]) > 0` | 5m | job, instance, reason |
 | EngineFailOpenRelay | (của alert gốc) | (của alert gốc) | `ALERTS{alertstate="firing"}` (trừ `Watchdog`, `Engine*`) khi Engine không sẵn sàng | 1m | relayed_alert + nhãn của alert gốc |
+| GpuThermalAnomaly | `service` | warning | `moni_ml_gpu_temp_residual_zscore > 4`, `moni_ml_gpu_temp_residual_celsius > 6`, `moni_ml_model_ready == 1` và `up{job="gpu"} == 1` | 30s | host, gpu, service=`gpu-sim` |
+| HostCpuSeasonalAnomaly | `noise` | warning | `moni_ml_cpu_seasonal_zscore > 3.5`, vượt nền Fourier 24h > 15 điểm %, `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 5m | host |
+| DiskExhaustionForecast | `noise` | warning | `moni_ml_disk_exhaustion_eta_seconds < 14400` (< 4 giờ, Theil-Sen), `moni_ml_model_ready == 1`, `up{job="node"} == 1` | 2m | host, mountpoint, device, fstype |
+| MemoryExhaustionForecast | `noise` | warning | `moni_ml_memory_exhaustion_eta_seconds < 7200` (< 2 giờ chạm 95% RAM, Theil-Sen), `moni_ml_model_ready == 1` | 2m | host |
+| ContainerMemoryExhaustionForecast | `noise` | warning | `moni_ml_container_memory_exhaustion_eta_seconds < 3600` (< 1 giờ chạm `mem_limit`, Theil-Sen), `moni_ml_model_ready == 1` | 1m | host, project, service Compose, name |
+| CloudCreditExhaustionForecast | `noise` | warning | `moni_ml_cloud_credit_exhaustion_eta_seconds < 7200` (< 2 giờ cạn về 0, Theil-Sen), `moni_ml_model_ready == 1` | 3m | host, node=`cloud-workload`, path=`public_api` |
 
 Alertmanager chỉ vận chuyển (`group_by: ['...']`, `group_wait: 0s`, không
 `inhibit_rules`): mọi cảnh báo vào Engine, riêng `Watchdog` còn đi deadman
@@ -574,3 +580,51 @@ Sau đợt baseline (máy rảnh, không tiêm lỗi), số tin bắn ra chính 
 - **Không kết luận:** probe HTTP thường (không TLS) không có series này, nên không có cảnh báo không có nghĩa mọi endpoint đều có chứng chỉ tốt.
 - **Hết cảnh báo:** khi Caddy gia hạn xong và chứng chỉ mới còn từ 14 ngày trở lên.
 - **Cơ sở tham số:** `< 14` ngày, `for: 10m` — **C**: Caddy gia hạn khi còn khoảng 1/3 thời hạn (`renewal_window_ratio` mặc định 0.3333 theo tài liệu directive `tls` của Caddy: khoảng 30 ngày với chứng chỉ 90 ngày), nên dưới 14 ngày là gia hạn đã thất bại nhiều lần.
+
+## GpuThermalAnomaly
+
+- **Quan sát:** nhiệt độ thực tế của GPU cao hơn giá trị kỳ vọng theo mô hình quán tính nhiệt bậc 1 (`FirstOrderResidualModel` trong `moni-ml`, học trực tuyến hằng số thời gian `tau` từ `DCGM_FI_DEV_GPU_UTIL`) trên `6 °C` và vượt `4` MAD z-score liên tục 30 giây. Nhãn `service="gpu-sim"` đưa cảnh báo về đúng nút DAG **`gpu-0`**.
+- **Kiểm tra đầu tiên:** tốc độ quạt, luồng gió, SM clock và nhiệt độ GPU trên dashboard `moni-ml` và `moni-gpu`; phát hiện lỗi quạt kẹt ngay cả khi GPU đang rảnh (`~45 °C`, sớm hơn nhiều phút so với ngưỡng tĩnh `GpuOverheat > 85 °C`).
+- **Không kết luận:** GPU đã dừng hoặc giảm xung nếu nhiệt độ tuyệt đối còn thấp; nếu sau đó xảy ra `GpuLost`, Engine tự động gắn cảnh báo này vào dòng **Dấu hiệu từ trước** (khối E3).
+- **Hết cảnh báo:** khi phần dư nhiệt độ quay về dải nền theo mức tải.
+- **Cơ sở tham số:** `z > 4`, phần dư `> 6 °C`, `for: 30s` — **Đ** — đặt tạm, kiểm chứng độ sớm (lead-time) và điểm NAB qua `src/ml/eval/`.
+
+## HostCpuSeasonalAnomaly
+
+- **Quan sát:** CPU trung bình 5 phút của host vượt đường nền chu kỳ Fourier 24 giờ (fit bằng Huber IRLS sau khi đã lọc bỏ các khung giờ thử nghiệm `test_window_ranges` của `demo.sh`) trên 15 điểm phần trăm và `> 3.5` MAD z-score liên tục 5 phút.
+- **Kiểm tra đầu tiên:** chạy `top` hoặc `ps -eo pid,comm,%cpu --sort=-%cpu | head` trên host đích; đối chiếu dải băng nền 24h trên dashboard `moni-ml`.
+- **Không kết luận:** dịch vụ trên host đã lỗi nếu các probe HTTP/DB vẫn đạt.
+- **Hết cảnh báo:** khi CPU 5 phút trở lại trong dải băng chu kỳ của khung giờ hiện tại.
+- **Cơ sở tham số:** `z > 3.5`, chênh `> 0.15`, `for: 5m` — **Đ** — đối chứng trực tiếp với `CpuUsageAnomaly` (z-score 6h) trên bộ đo NAB và Moni-NAB.
+
+## DiskExhaustionForecast
+
+- **Quan sát:** bộ dự báo kháng nhiễu hai cửa sổ `TheilSenForecaster` (`15m` và `3h`, kèm cổng đơn điệu phân vị độ dốc `p25 > 0` và mức sàn 30%) ước tính filesystem sẽ chạm 100% trong dưới 4 giờ (`14400 s`).
+- **Kiểm tra đầu tiên:** trên host chạy `df -h` và tìm thư mục tăng dung lượng liên tục; đối chiếu đường ETA trên dashboard `moni-ml`.
+- **Không kết luận:** đĩa đã đầy ngay lúc này; các đợt ghi rồi xóa file tạm ngắn hạn được Theil-Sen lọc bỏ để tránh báo giả như `predict_linear` OLS.
+- **Hết cảnh báo:** khi tốc độ tăng đĩa dừng lại hoặc dung lượng trống được giải phóng (`ETA` về `+Inf` hoặc `>= 4h`).
+- **Cơ sở tham số:** `ETA < 14400 s` (4 giờ), sàn `30%`, `for: 2m` — **Đ** — đo sai số MAE/MedAE qua kịch bản `disk-full-slow` và `src/ml/eval/forecast_eval.py`.
+
+## MemoryExhaustionForecast
+
+- **Quan sát:** mô hình Theil-Sen dự báo tỷ lệ RAM đã dùng của host (đã qua mức sàn 50%) đang tăng đơn điệu và sẽ chạm ngưỡng cạn kiệt 95% trong dưới 2 giờ (`7200 s`).
+- **Kiểm tra đầu tiên:** trên host chạy `free -h`, `ps -eo pid,comm,%mem --sort=-%mem | head` và `docker stats --no-stream` để cô lập tiến trình rò rỉ bộ nhớ trước khi chạm `HostHighMemory` (90%) hoặc `HostOomKill`.
+- **Không kết luận:** đã xảy ra OOM kill ở thời điểm hiện tại.
+- **Hết cảnh báo:** khi xu hướng tăng RAM chấm dứt (`ETA >= 7200 s` hoặc `+Inf`).
+- **Cơ sở tham số:** `ETA < 7200 s` (2 giờ), sàn `50%`, `for: 2m` — **Đ** — đo độ sớm qua `src/ml/eval/lead_time.py`.
+
+## ContainerMemoryExhaustionForecast
+
+- **Quan sát:** working set của một container có `mem_limit` hữu hạn đang tăng bền vững (trên mức sàn 45% limit) và Theil-Sen dự báo chạm `100% mem_limit` trong dưới 1 giờ (`3600 s`). Giữ nguyên nhãn `container_label_com_docker_compose_service` nên cảnh báo của `postgres` trỏ đúng về nút **`workload-db`** trên DAG.
+- **Kiểm tra đầu tiên:** chạy `docker stats --no-stream` trên VM workload và xem log của container trên dashboard `moni-logs` để phát hiện rò rỉ bộ nhớ sớm trước khi container bị kernel giết OOM.
+- **Không kết luận:** container đã dừng hoặc đã vượt `mem_limit`.
+- **Hết cảnh báo:** khi working set ngừng tăng hoặc giảm xuống (`ETA >= 3600 s` hoặc `+Inf`).
+- **Cơ sở tham số:** `ETA < 3600 s` (1 giờ), sàn `45%`, `for: 1m` — **Đ** — kiểm chứng độ sớm trên kịch bản rò rỉ RAM / `container-oom`.
+
+## CloudCreditExhaustionForecast
+
+- **Quan sát:** quỹ `CPUCreditBalance` của máy AWS EC2 dòng burstable `t4g.micro` (khi đã xuống dưới 80 credit) đang bị đốt âm liên tục theo ước lượng Theil-Sen và dự kiến chạm `0` trong dưới 2 giờ (`7200 s`). Mang nhãn `node="cloud-workload"` nên gắn đúng nút Cloud trên DAG.
+- **Kiểm tra đầu tiên:** kiểm tra tiến trình ngốn CPU trên `cloud-workload` và theo dõi `CloudCpuStealHigh` trước khi máy bị AWS bóp xung nhịp về mức nền.
+- **Không kết luận:** EC2 đã bị bóp xung ngay thời điểm báo; đây là dự báo sớm trước `CloudCpuCreditsLow (< 20)`.
+- **Hết cảnh báo:** khi tải CPU trên EC2 giảm và tốc độ tích lũy credit dương trở lại.
+- **Cơ sở tham số:** `ETA < 7200 s` (2 giờ), trần xét `< 80` credit, `for: 3m` — **Đ** — đặt tạm, chờ đo thực nghiệm trên lab Cloud.

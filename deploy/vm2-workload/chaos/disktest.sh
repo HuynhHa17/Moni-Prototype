@@ -8,6 +8,7 @@ MNT=/mnt/moni-disktest
 MARKER="$MNT/.moni-disktest"
 FILL_DIR="$MNT/fill"
 LOG_FILE="$BASE_DIR/disktest.log"
+PID_FILE="$BASE_DIR/fill-slow.pid"
 LABEL=moni-disktest
 SIZE_MB=256
 MARGIN_MB=1024
@@ -124,13 +125,77 @@ cmd_fill() {
   log "GHI XONG use=$(usage_pct)%"
 }
 
+stop_slow_writer() {
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q "disktest.sh"; then
+      kill "$pid" 2>/dev/null || true
+      sleep 0.2
+    fi
+    rm -f "$PID_FILE"
+  fi
+}
+
+cmd_fill_slow() {
+  preflight
+  local target="${1:-}"
+  local duration_s="${2:-900}"
+  if ! [[ "$target" =~ ^[0-9]+$ ]] || (( target < 1 || target > MAX_TARGET )); then
+    die "mức mục tiêu phải từ 1 đến $MAX_TARGET (%)."
+  fi
+  if ! [[ "$duration_s" =~ ^[0-9]+$ ]] || (( duration_s < 30 || duration_s > 7200 )); then
+    die "thời gian ghi chậm phải từ 30 đến 7200 giây."
+  fi
+  require_test_mount
+  stop_slow_writer
+
+  local size_mb avail_mb need_mb before
+  read -r size_mb avail_mb < <(df -Pm "$MNT" | awk 'NR==2 {print $2, $4}')
+  before=$(usage_pct)
+  need_mb=$(( avail_mb - size_mb * (100 - target) / 100 ))
+  if (( need_mb <= 0 )); then
+    echo "Đã ở mức ${before}%, không cần ghi thêm."
+    exit 0
+  fi
+  (( need_mb <= avail_mb - 2 )) || need_mb=$(( avail_mb - 2 ))
+
+  mkdir -p "$FILL_DIR"
+  echo "$$" > "$PID_FILE"
+  trap 'rm -f "$PID_FILE"' EXIT INT TERM
+
+  local steps=$(( need_mb < 30 ? need_mb : 30 ))
+  (( steps >= 1 )) || steps=1
+  local chunk_mb=$(( (need_mb + steps - 1) / steps ))
+  local pause_s=$(( duration_s / steps ))
+  (( pause_s >= 1 )) || pause_s=1
+
+  log "GHI CHẬM BẮT ĐẦU target=${target}% before=${before}% total=${need_mb}MiB duration=${duration_s}s step=${chunk_mb}MiB/${pause_s}s"
+  local written=0 idx=0 rem file
+  while (( written < need_mb )); do
+    require_test_mount
+    rem=$(( need_mb - written ))
+    (( rem < chunk_mb )) || rem=$chunk_mb
+    idx=$(( idx + 1 ))
+    file="$FILL_DIR/fill-slow-$(date -u +%Y%m%dT%H%M%SZ)-${idx}.bin"
+    dd if=/dev/zero of="$file" bs=1M count="$rem" conv=fsync status=none
+    written=$(( written + rem ))
+    log "GHI CHẬM TIẾN ĐỘ written=${written}/${need_mb}MiB use=$(usage_pct)%"
+    if (( written < need_mb )); then
+      sleep "$pause_s"
+    fi
+  done
+  log "GHI CHẬM XONG use=$(usage_pct)%"
+}
+
 cmd_clean() {
   preflight
   require_test_mount
+  stop_slow_writer
   local before
   before=$(usage_pct)
   if [[ -d "$FILL_DIR" ]]; then
-    find "$FILL_DIR" -maxdepth 1 -type f -name 'fill-*.bin' -delete
+    find "$FILL_DIR" -maxdepth 1 -type f -name 'fill*.bin' -delete
     rmdir "$FILL_DIR" 2>/dev/null || true
   fi
   sync
@@ -166,7 +231,8 @@ case "${1:-}" in
   remount) cmd_remount ;;
   status) cmd_status ;;
   fill) cmd_fill "${2:-}" ;;
+  fill-slow) cmd_fill_slow "${2:-}" "${3:-900}" ;;
   clean) cmd_clean ;;
   teardown) cmd_teardown ;;
-  *) echo "Cách dùng: sudo $0 setup|status|fill <phần trăm>|clean|remount|teardown"; exit 2 ;;
+  *) echo "Cách dùng: sudo $0 setup|status|fill <phần trăm>|fill-slow <phần trăm> [giây]|clean|remount|teardown"; exit 2 ;;
 esac

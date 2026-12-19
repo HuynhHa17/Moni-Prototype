@@ -1,0 +1,73 @@
+rule_files:
+  - ../rules/resources.yml
+  - ../rules/anomaly.yml
+  - ../rules/ml.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: GpuThermalAnomaly fires only when model_ready is 1 and residual exceeds thresholds
+    interval: 15s
+    input_series:
+      - series: 'up{job="gpu",host="workload-vm2",instance="vm2:9400"}'
+        values: '1+0x20'
+      - series: 'moni_ml_model_ready{model="gpu_thermal",host="workload-vm2",gpu="0",service="gpu-sim"}'
+        values: '0x4 1+0x16'
+      - series: 'moni_ml_gpu_temp_residual_zscore{host="workload-vm2",gpu="0",service="gpu-sim"}'
+        values: '6.5+0x20'
+      - series: 'moni_ml_gpu_temp_residual_celsius{host="workload-vm2",gpu="0",service="gpu-sim"}'
+        values: '12.0+0x20'
+    alert_rule_test:
+      # At 30s model_ready is still 0 -> must stay silent during cold start
+      - eval_time: 45s
+        alertname: GpuThermalAnomaly
+        exp_alerts: []
+      # Model becomes ready at 1m (sample 4); after 30s for: duration -> fires at 1m30s with service=gpu-sim
+      - eval_time: 1m30s
+        alertname: GpuThermalAnomaly
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: service
+              host: workload-vm2
+              gpu: "0"
+              service: gpu-sim
+            exp_annotations:
+              summary: "Nhiệt độ GPU 0 trên workload-vm2 cao bất thường so với mức tải"
+              description: "Phần dư nhiệt độ của GPU 0 vượt trên 6 °C và lệch 6.5 MAD z-score so với mô hình quán tính nhiệt theo GPU_UTIL liên tục 30 giây, thường là dấu hiệu quạt hoặc tản nhiệt gặp sự cố trước khi chạm ngưỡng tĩnh 85 °C."
+              action: "Kiểm tra tốc độ quạt, luồng gió, SM clock và nhiệt độ thực tế của GPU 0 trên workload-vm2 bằng nvidia-smi và đối chiếu đường kỳ vọng trên dashboard Dự báo ML."
+              dashboard: "/d/moni-ml/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#gputhermalanomaly"
+
+  - name: DiskExhaustionForecast fires when Theil-Sen ETA drops under 4 hours and stays quiet on +Inf
+    interval: 15s
+    input_series:
+      - series: 'up{job="node",host="workload-vm2",instance="vm2:9100"}'
+        values: '1+0x20'
+      - series: 'moni_ml_model_ready{model="disk_exhaustion",host="workload-vm2",mountpoint="/mnt/moni-disktest",device="/dev/loop0",fstype="ext4"}'
+        values: '1+0x20'
+      - series: 'moni_ml_disk_exhaustion_eta_seconds{host="workload-vm2",mountpoint="/mnt/moni-disktest",device="/dev/loop0",fstype="ext4"}'
+        values: '3600+0x20'
+      - series: 'moni_ml_model_ready{model="disk_exhaustion",host="workload-vm2",mountpoint="/",device="/dev/sda1",fstype="ext4"}'
+        values: '1+0x20'
+      - series: 'moni_ml_disk_exhaustion_eta_seconds{host="workload-vm2",mountpoint="/",device="/dev/sda1",fstype="ext4"}'
+        values: 'inf+0x20'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: DiskExhaustionForecast
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              moni_state: anomaly
+              type: noise
+              host: workload-vm2
+              mountpoint: /mnt/moni-disktest
+              device: /dev/loop0
+              fstype: ext4
+            exp_annotations:
+              summary: "Dự báo filesystem /mnt/moni-disktest trên workload-vm2 đầy trong dưới 4 giờ"
+              description: "Mô hình hồi quy kháng nhiễu Theil-Sen ước tính /mnt/moni-disktest (/dev/loop0) sẽ chạm 100% dung lượng sau khoảng 1h nếu tốc độ tăng hiện tại tiếp diễn."
+              action: "Trên workload-vm2 chạy df -h /mnt/moni-disktest và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
+              dashboard: "/d/moni-ml/?var-host=workload-vm2"
+              runbook: "docs/alerts.md#diskexhaustionforecast"

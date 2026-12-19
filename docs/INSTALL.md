@@ -8,7 +8,7 @@ Mọi lệnh chạy trong thư mục repo trên từng máy, trừ khi ghi khác
 
 | Máy | Cấu hình tối thiểu | Hệ điều hành | Ghi chú |
 |---|---|---|---|
-| VM1 `monitoring-vm1` | 2 vCPU, 4 GB RAM, 30 GB đĩa | Ubuntu 22.04/24.04 | Chạy Prometheus, Alertmanager, Engine, Grafana, Loki |
+| VM1 `monitoring-vm1` | 2 vCPU, 5 GB RAM, 30 GB đĩa | Ubuntu 22.04/24.04 | Chạy Prometheus, Alertmanager, Engine, Grafana, Loki, `moni-ml` |
 | VM2 `workload-vm2` | 2 vCPU, 2 GB RAM, 20 GB đĩa | Ubuntu 22.04/24.04 | Cần sẵn khoảng 300 MiB trống cho ổ loopback thử đầy đĩa |
 | EC2 `cloud-workload` | t4g.micro (arm64, 1 GB) | Ubuntu 24.04 arm64 | Có tên miền trỏ về IP công khai (Caddy cấp HTTPS tự động) |
 

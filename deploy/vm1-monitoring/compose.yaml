@@ -240,6 +240,28 @@ services:
     command:
       - /config/config.yml
 
+  # ML-01 (Step 1): incremental 48h@1m ring store + Residual & Theil-Sen/Fourier scorer (:8082).
+  # Reads test_window_ranges via read-only grafana_ro to keep demo.sh faults out of baselines.
+  moni-ml:
+    build: ../../src/ml
+    image: moni-ml:local
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    cpus: "0.25"
+    depends_on:
+      prometheus:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      MONI_ML_PG_DSN: "postgresql://grafana_ro:${GRAFANA_PG_PASSWORD:?GRAFANA_PG_PASSWORD chưa đặt trong .env}@postgres:5432/${POSTGRES_DB:-moni_history}"
+      MONI_ML_STORE: /data/series.sqlite
+      MONI_ML_RETENTION_HOURS: "48"
+    volumes:
+      - moni-ml-data:/data
+
 volumes:
   prometheus-data:
   grafana-data:
@@ -248,3 +270,4 @@ volumes:
   postgres-data:
   loki-data:
   alloy-data:
+  moni-ml-data:

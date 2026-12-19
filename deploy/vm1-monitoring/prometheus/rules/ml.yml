@@ -1,0 +1,126 @@
+# Step 1 Moni-ML alerts (ML-01): contextual residual anomaly detection & robust Theil-Sen
+# Time-to-Exhaustion / 24h Fourier seasonal baselines.
+# Every rule gates on moni_ml_model_ready == 1 (cold-start protection) and carries
+# moni_state: anomaly so Correlation Engine folds early warnings into E3 precursors.
+groups:
+  - name: ml_anomalies_and_forecasts
+    rules:
+      - alert: GpuThermalAnomaly
+        expr: |
+          (
+            moni_ml_gpu_temp_residual_zscore > 4
+            and
+            moni_ml_gpu_temp_residual_celsius > 6
+          )
+          and on(host, gpu, service) (moni_ml_model_ready{model="gpu_thermal"} == 1)
+          and on(host) (up{job="gpu"} == 1)
+        for: 30s
+        keep_firing_for: 2m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: service
+        annotations:
+          summary: "Nhiệt độ GPU {{ $labels.gpu }} trên {{ $labels.host }} cao bất thường so với mức tải"
+          description: "Phần dư nhiệt độ của GPU {{ $labels.gpu }} vượt trên 6 °C và lệch {{ $value | printf \"%.1f\" }} MAD z-score so với mô hình quán tính nhiệt theo GPU_UTIL liên tục 30 giây, thường là dấu hiệu quạt hoặc tản nhiệt gặp sự cố trước khi chạm ngưỡng tĩnh 85 °C."
+          action: "Kiểm tra tốc độ quạt, luồng gió, SM clock và nhiệt độ thực tế của GPU {{ $labels.gpu }} trên {{ $labels.host }} bằng nvidia-smi và đối chiếu đường kỳ vọng trên dashboard Dự báo ML."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#gputhermalanomaly"
+
+      - alert: HostCpuSeasonalAnomaly
+        expr: |
+          (
+            moni_ml_cpu_seasonal_zscore > 3.5
+            and
+            (
+              avg by(host) (anomaly:node_cpu_usage:avg5m)
+              - on(host) moni_ml_cpu_expected_ratio
+            ) > 0.15
+          )
+          and on(host) (moni_ml_model_ready{model="cpu_seasonal"} == 1)
+          and on(host) (max by(host) (up{job="node"} == 1))
+        for: 5m
+        keep_firing_for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "CPU trên {{ $labels.host }} lệch mạnh khỏi đường nền chu kỳ 24 giờ"
+          description: "CPU trung bình 5 phút trên {{ $labels.host }} vượt mức nền Fourier 24 giờ hơn 15 điểm phần trăm ({{ $value | printf \"%.1f\" }} MAD z-score) liên tục 5 phút trên nền đã lọc sạch cửa sổ thử nghiệm."
+          action: "Trên {{ $labels.host }} chạy top hoặc ps -eo pid,comm,%cpu --sort=-%cpu | head để kiểm tra tiến trình bất thường và đối chiếu dải băng nền trên dashboard Dự báo ML."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#hostcpuseasonalanomaly"
+
+      - alert: DiskExhaustionForecast
+        expr: |
+          (moni_ml_disk_exhaustion_eta_seconds < 14400)
+          and on(host, mountpoint, device, fstype) (moni_ml_model_ready{model="disk_exhaustion"} == 1)
+          and on(host) (max by(host) (up{job="node"} == 1))
+        for: 2m
+        keep_firing_for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "Dự báo filesystem {{ $labels.mountpoint }} trên {{ $labels.host }} đầy trong dưới 4 giờ"
+          description: "Mô hình hồi quy kháng nhiễu Theil-Sen ước tính {{ $labels.mountpoint }} ({{ $labels.device }}) sẽ chạm 100% dung lượng sau khoảng {{ $value | humanizeDuration }} nếu tốc độ tăng hiện tại tiếp diễn."
+          action: "Trên {{ $labels.host }} chạy df -h {{ $labels.mountpoint }} và tìm thư mục đang phình nhanh để xử lý sớm trước khi chạm ngưỡng cứng 90%."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#diskexhaustionforecast"
+
+      - alert: MemoryExhaustionForecast
+        expr: |
+          (moni_ml_memory_exhaustion_eta_seconds < 7200)
+          and on(host) (moni_ml_model_ready{model="memory_exhaustion"} == 1)
+          and on(host) (max by(host) (up{job="node"} == 1))
+        for: 2m
+        keep_firing_for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "Dự báo RAM trên {{ $labels.host }} chạm ngưỡng cạn kiệt trong dưới 2 giờ"
+          description: "Xu hướng tăng bộ nhớ bền vững theo Theil-Sen dự báo RAM khả dụng của {{ $labels.host }} sẽ cạn xuống dưới 5% sau khoảng {{ $value | humanizeDuration }}."
+          action: "Trên {{ $labels.host }} chạy free -h và ps -eo pid,comm,%mem --sort=-%mem | head hoặc docker stats --no-stream để tìm tiến trình rò rỉ bộ nhớ."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#memoryexhaustionforecast"
+
+      - alert: ContainerMemoryExhaustionForecast
+        expr: |
+          (moni_ml_container_memory_exhaustion_eta_seconds < 3600)
+          and on(host, container_label_com_docker_compose_project, container_label_com_docker_compose_service, name)
+            (moni_ml_model_ready{model="container_memory_exhaustion"} == 1)
+          and on(host) (max by(host) (up{job="cadvisor"} == 1))
+        for: 1m
+        keep_firing_for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "Dự báo container {{ $labels.name }} trên {{ $labels.host }} chạm mem_limit trong dưới 1 giờ"
+          description: "Working set của {{ $labels.container_label_com_docker_compose_project }}/{{ $labels.container_label_com_docker_compose_service }} đang tăng đơn điệu và dự kiến chạm giới hạn OOM sau khoảng {{ $value | humanizeDuration }}."
+          action: "Trên {{ $labels.host }} chạy docker stats --no-stream, kiểm tra log của service trên dashboard moni-logs và xem xét xử lý rò rỉ RAM trước khi kernel kích hoạt OOM killer."
+          dashboard: "/d/moni-ml/?var-host={{ $labels.host }}"
+          runbook: "docs/alerts.md#containermemoryexhaustionforecast"
+
+      - alert: CloudCreditExhaustionForecast
+        expr: |
+          (moni_ml_cloud_credit_exhaustion_eta_seconds < 7200)
+          and on(host, node, path) (moni_ml_model_ready{model="cloud_credit_exhaustion"} == 1)
+          and on() (max(up{job="cloud-api"}) == 1)
+        for: 3m
+        keep_firing_for: 5m
+        labels:
+          severity: warning
+          moni_state: anomaly
+          type: noise
+        annotations:
+          summary: "Dự báo quỹ CPU Credits của EC2 {{ $labels.host }} cạn về 0 trong dưới 2 giờ"
+          description: "Theo tốc độ tiêu thụ Theil-Sen hiện tại, quỹ CPU Credit của máy burstable t4g.micro trên AWS dự kiến cạn sạch sau khoảng {{ $value | humanizeDuration }}, dẫn tới nguy cơ bóp xung nhịp CPU."
+          action: "Kiểm tra tiến trình chiếm CPU trên {{ $labels.host }} và đối chiếu biểu đồ CPU Steal cùng số dư CPUCreditBalance trên dashboard Cloud và dashboard Dự báo ML."
+          dashboard: "/d/moni-ml/?var-host=cloud-workload"
+          runbook: "docs/alerts.md#cloudcreditexhaustionforecast"

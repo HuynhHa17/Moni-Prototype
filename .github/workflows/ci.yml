@@ -68,6 +68,11 @@ jobs:
           python -m unittest discover -s src/engine/tests -p "test_engine_pipeline.py" -v
       - name: Run agent tests
         run: python -m unittest discover -s src/agents/tests -v
+      - name: Run Moni-ML unit tests & evaluation benchmark self-check
+        run: |
+          python -m pip install --quiet -r src/ml/requirements.txt
+          python -m unittest discover -s src/ml/tests -v
+          python src/ml/eval/cli.py --self-check
 
   config-and-rules:
     name: Prometheus, Alertmanager & Compose Checks
@@ -131,7 +136,7 @@ jobs:
           bash bootstrap.sh --role vm2 --dry-run --env-file .runtime/ci.env
           bash bootstrap.sh --role ec2 --dry-run --env-file .runtime/ci.env
           # Verify demo.sh --dry-run across all Hybrid, On-Prem, Self-Health & GPU scenarios
-          for sc in preflight status reset vpn-cut db-down cpu-high cpu-anomaly disk-full exporter-down caddy-down engine-down engine-db-down gpu-overheat gpu-ecc gpu-lost; do
+          for sc in preflight status reset vpn-cut db-down cpu-high cpu-anomaly disk-full disk-full-slow exporter-down caddy-down engine-down engine-db-down gpu-overheat gpu-ecc gpu-lost; do
             if [ "$sc" = "preflight" ] || [ "$sc" = "status" ] || [ "$sc" = "reset" ]; then
               bash demo.sh --dry-run --env-file .runtime/ci.env "$sc"
             else
@@ -184,9 +189,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Build Engine local image
+      - name: Build Engine & Moni-ML local images
         run: |
           docker build -t moni-webhook:ci src/engine
+          docker build -t moni-ml:ci src/ml
       - name: Scan Engine image with Trivy (advisory)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
