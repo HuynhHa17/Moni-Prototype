@@ -179,3 +179,43 @@ class HonestBaselineTests(unittest.TestCase):
         cli = (Path(__file__).resolve().parents[1] / "eval" / "cli.py").read_text(encoding="utf-8")
         self.assertIn('"--out"', cli)
         self.assertIn('"trials_per_scenario"', cli)
+
+
+class TrialExplainTests(unittest.TestCase):
+    """ML-04: live 19/12 ML caught db-degrade 1/3; each miss must say whether the model was ready."""
+
+    def test_explain_trials_reports_delays_carry_over_and_model_state(self):
+        import numpy as np
+        import eval.cli as cli
+        from eval.lead_time import EpisodeRecord, LeadTimeTrial
+        from eval.moni_nab import TestWindow
+
+        def fake_range(url, expr, lo, hi, step_s=60):
+            ts = np.array([lo, hi])
+            if "model_ready" in expr:
+                return [({}, ts, np.array([0.0, 0.0]))]
+            if expr.startswith("min("):
+                return [({}, ts, np.array([900.0, 300.0]))]
+            return [({}, ts, np.array([1.0, 7.5]))]
+
+        orig = cli._fetch_prom_range
+        cli._fetch_prom_range = fake_range
+        try:
+            tw = TestWindow("db-degrade", 1000.0, 1300.0, "demo-x")
+            tr = LeadTimeTrial("db-degrade", 1000.0, 1300.0, None, 1240.0)
+            eps = [EpisodeRecord("ServiceMultimodalAnomaly", 850.0, "workload-vm2", "postgres")]
+            rows = cli.explain_trials("http://p", [tr], [tw], eps)
+        finally:
+            cli._fetch_prom_range = orig
+        row = rows[0]
+        self.assertIsNone(row["ml_delay_s"])
+        self.assertEqual(row["static_delay_s"], 240.0)
+        self.assertEqual(row["ml_already_firing_before"], ["ServiceMultimodalAnomaly"])
+        self.assertEqual(row["model_ready_max"], 0.0)
+        self.assertEqual(row["log_err_per_min_max"], 7.5)
+
+    def test_live_eval_compares_step2_with_a_predict_linear_variant(self):
+        from pathlib import Path
+        cli = (Path(__file__).resolve().parents[1] / "eval" / "cli.py").read_text(encoding="utf-8")
+        self.assertIn('"step2_predict_linear"', cli)
+        self.assertIn('"trial_details"', cli)
