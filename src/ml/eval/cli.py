@@ -49,6 +49,60 @@ from models.multimodal_iforest import MultimodalConfig, MultimodalIsolationFores
 from storage.ring_store import RingStore  # noqa: E402
 
 
+# ML-04: what to look at when a trial's ML alert did not fire. Each entry: label -> PromQL whose
+# value over the trial window says whether the model was ready and how close it came.
+TRIAL_PROBES: dict[str, dict[str, str]] = {
+    "db-degrade": {
+        "model_ready_max": 'max(moni_ml_model_ready{model="multimodal_iforest",host="workload-vm2"})',
+        "multimodal_z_max": 'max(moni_ml_multimodal_zscore{host="workload-vm2"})',
+        "log_err_per_min_max": 'max(moni_ml_log_error_rate_per_minute{host="workload-vm2"})',
+    },
+    "mem-leak": {
+        "model_ready_max": 'max(moni_ml_model_ready{model="memory_exhaustion",host="workload-vm2"})',
+        "eta_min_s": 'min(moni_ml_memory_exhaustion_eta_seconds{host="workload-vm2"})',
+    },
+    "disk-full-slow": {
+        "model_ready_max": 'max(moni_ml_model_ready{model="disk_exhaustion",host="workload-vm2"})',
+        "eta_min_s": 'min(moni_ml_disk_exhaustion_eta_seconds{host="workload-vm2",mountpoint="/mnt/moni-disktest"})',
+    },
+}
+
+
+def _window_extreme(prom_url: str, expr: str, lo: float, hi: float) -> float | None:
+    """max (or min, for min(...) expressions) of ``expr`` over [lo, hi] at 15s resolution."""
+    rows = _fetch_prom_range(prom_url, expr, lo, hi, step_s=15)
+    vals = [v for _, _, ys in rows for v in ys.tolist() if np.isfinite(v)]
+    if not vals:
+        return None
+    return float(min(vals) if expr.lstrip().startswith("min(") else max(vals))
+
+
+def explain_trials(prom_url: str, trials, windows, episodes) -> list[dict]:
+    """ML-04: one row per trial with when each alert fired and, for misses, why."""
+    rows = []
+    for tr, tw in zip(trials, windows):
+        ml_names, _ = SCENARIO_ALERT_PAIRS.get(tw.scenario, ((), ()))
+        carried = [ep.alertname for ep in episodes
+                   if ep.alertname in ml_names and tw.started_at - 300.0 <= ep.starts_at < tw.started_at]
+        row = {
+            "scenario": tw.scenario,
+            "run_id": tw.run_id,
+            "start_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(tw.started_at)),
+            "duration_s": round(tw.ended_at - tw.started_at, 1),
+            "ml_delay_s": None if tr.ml_fired_at is None else round(tr.ml_fired_at - tw.started_at, 1),
+            "static_delay_s": None if tr.static_fired_at is None else round(tr.static_fired_at - tw.started_at, 1),
+            # an ML episode that started up to 5 min before the trial (keep_firing_for) is not a new one
+            "ml_already_firing_before": sorted(set(carried)),
+        }
+        for label, expr in TRIAL_PROBES.get(tw.scenario, {}).items():
+            try:
+                row[label] = _window_extreme(prom_url, expr, tw.started_at, tw.ended_at + 15.0)
+            except Exception:
+                row[label] = None
+        rows.append(row)
+    return rows
+
+
 def _fetch_prom_range(prom_url: str, expr: str, start_s: float, end_s: float, step_s: int = 60) -> list[tuple[dict, np.ndarray, np.ndarray]]:
     params = urllib.parse.urlencode({
         "query": expr,
@@ -162,6 +216,7 @@ def run_live_evaluation(
         for tw in eligible_windows
     ]
     lead_summary = summarize_lead_times(trials)
+    trial_details = explain_trials(prom_url, trials, eligible_windows, episodes)
 
     # 2. Quiet-period false positives per 24h
     quiet_report = evaluate_quiet_episodes(start_s, now, episodes_by_rule, excluded_ranges)
@@ -322,7 +377,18 @@ def run_live_evaluation(
             return f1 | (_det_static_plus_logql(s) & ~_det_moc0(s))
 
         def _det_step2(s: LabSeries) -> np.ndarray:
-            f1 = _det_step1(s)
+            return _det_step1(s) | _mm_flags(s)
+
+        def _det_step2_predict_linear(s: LabSeries) -> np.ndarray:
+            """ML-04 variant: Step 2 with PromQL predict_linear[15m] in place of Theil-Sen.
+
+            Live 19/12: predict_linear 46.6 vs Theil-Sen Step 1 25.6 on Moni-NAB, so test whether
+            Fourier (CPU) + predict_linear (RAM/disk/container) + Isolation Forest beats Step 2."""
+            f = _det_step1(s) if s.key.startswith("host_cpu:") else _det_predict_linear(s)
+            return f | _mm_flags(s)
+
+        def _mm_flags(s: LabSeries) -> np.ndarray:
+            f1 = np.zeros(len(s.timestamps), dtype=bool)
             if not s.key.startswith("service:"):
                 return f1
             _, host, svc = s.key.split(":", 2)
@@ -349,7 +415,7 @@ def run_live_evaluation(
             _, _, _, _, f_mm_sub = mm.score_series(ts_sub, err_arr, tot_arr, cpu_arr, ys_sub)
             f_mm_full = np.zeros(len(s.timestamps), dtype=bool)
             f_mm_full[sub] = f_mm_sub
-            return f1 | f_mm_full
+            return f_mm_full
 
         scores = evaluate_moni_nab(
             corpus,
@@ -361,6 +427,7 @@ def run_live_evaluation(
                 "step1_metric_only": _det_step1,
                 "step1_plus_logql": _det_step1_plus_logql,
                 "step2_metric_plus_loki": _det_step2,
+                "step2_predict_linear": _det_step2_predict_linear,
             },
         )
         nab_out = {
@@ -382,6 +449,7 @@ def run_live_evaluation(
         "simulated_trials_excluded": simulated_trials_excluded,
         "pre_ml_trials_excluded": pre_ml_trials_excluded,
         "lead_time": lead_summary,
+        "trial_details": trial_details,
         "quiet_fp": {
             "quiet_hours": quiet_report.quiet_hours,
             "total_fp": quiet_report.total_fp,
