@@ -133,7 +133,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -197,9 +197,9 @@
         "uid": "postgres-history"
       },
       "gridPos": {
-        "x": 5,
+        "x": 4,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -259,7 +259,7 @@
         "uid": "postgres-history"
       },
       "gridPos": {
-        "x": 10,
+        "x": 8,
         "y": 0,
         "w": 4,
         "h": 4
@@ -321,9 +321,9 @@
         "uid": "postgres-history"
       },
       "gridPos": {
-        "x": 14,
+        "x": 12,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -383,9 +383,9 @@
         "uid": "postgres-history"
       },
       "gridPos": {
-        "x": 19,
+        "x": 16,
         "y": 0,
-        "w": 5,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -440,6 +440,72 @@
           "format": "table",
           "rawQuery": true,
           "rawSql": "SELECT round(100.0 * avg(stabilized_by_timeout), 1) AS \"Chốt do hết giờ\" FROM incidents_labeled WHERE $__timeFilter(t0) AND root_locked_at IS NOT NULL AND ('${loai}' = 'all' OR is_test = ('${loai}' = 'test'))"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Chờ trực ca NOC",
+      "description": "Số sự cố chưa được trực ca bấm Đóng ca (CLOSE), bao gồm cả sự cố tự hồi phục lúc nửa đêm khi chưa ai nhận (UNACKED_RECOVERED).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres-history"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres-history"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Chờ đóng ca\" FROM incidents_labeled WHERE op_closed_at IS NULL AND ($__timeFilter(t0) OR status = 'open') AND ('${loai}' = 'all' OR is_test = ('${loai}' = 'test'))"
         }
       ]
     },
@@ -810,6 +876,96 @@
                 "value": "thật"
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Quy trình NOC"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "DETECTED": {
+                        "text": "DETECTED",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "UNACKED_RECOVERED": {
+                        "text": "CHƯA ACK · TỰ HỒI",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "ACKNOWLEDGED": {
+                        "text": "ĐÃ NHẬN (ACK)",
+                        "color": "blue",
+                        "index": 2
+                      },
+                      "INVESTIGATING": {
+                        "text": "CHỜ ĐÓNG CA",
+                        "color": "yellow",
+                        "index": 3
+                      },
+                      "CLOSED": {
+                        "text": "ĐÃ ĐÓNG CA",
+                        "color": "green",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 148
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Người trực"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "chưa nhận"
+              },
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ghi chú RCA"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              },
+              {
+                "id": "custom.wrapText",
+                "value": true
+              },
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
           }
         ]
       },
@@ -834,7 +990,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", i.dag_version AS \"dag_version\", i.test_run_id AS \"Lần thử\" FROM incidents_labeled i WHERE ($__timeFilter(i.t0) OR i.status = 'open') AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
+          "rawSql": "SELECT i.id AS \"Sự cố\", i.status AS \"Trạng thái\", i.root_cause AS \"Gốc\", i.severity AS \"Mức độ\", i.t0 AS \"t0\", i.resolved_at AS \"Đóng lúc\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'impacted', '[]'::jsonb)) AS x(n)), '—') AS \"IMPACTED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'degraded', '[]'::jsonb)) AS x(n)), '—') AS \"DEGRADED\", COALESCE((SELECT string_agg(x.n, ', ' ORDER BY x.n) FROM jsonb_array_elements_text(COALESCE(i.blast_radius_json -> 'unknown', '[]'::jsonb)) AS x(n)), '—') AS \"UNKNOWN\", i.root_locked_at AS \"Chốt gốc\", i.impact_locked_at AS \"Chốt ảnh hưởng\", CASE WHEN i.stabilized_by_timeout = 1 THEN 'hết giờ chờ' END AS \"Chốt do\", i.dag_version AS \"dag_version\", i.test_run_id AS \"Lần thử\", i.noc_stage AS \"Quy trình NOC\", COALESCE(i.op_closed_by, i.acked_by) AS \"Người trực\", i.op_note AS \"Ghi chú RCA\" FROM incidents_labeled i WHERE ($__timeFilter(i.t0) OR i.status = 'open') AND ('${loai}' = 'all' OR i.is_test = ('${loai}' = 'test')) ORDER BY (i.status = 'open') DESC, i.id DESC LIMIT 200"
         }
       ]
     },

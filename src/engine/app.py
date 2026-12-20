@@ -84,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(200, {"status": "ok", "db": "ok", "scope": HEALTH_SCOPE})
 
     def do_POST(self):
-        if self.path != "/alerts":
+        if self.path not in ("/alerts", "/incidents/action"):
             self._reply(404, {"error": "không có đường dẫn này"})
             return
 
@@ -98,8 +98,34 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(400, {"error": "Content-Length thiếu hoặc quá lớn"})
             return
 
+        raw_body = self.rfile.read(length)
+        if self.path == "/incidents/action":
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("JSON body must be an object")
+                inc_id = int(body["incident_id"])
+                action = str(body["action"])
+                actor = str(body.get("actor") or "cli")
+                note = str(body.get("note") or "")
+            except (KeyError, TypeError, ValueError) as exc:
+                self._reply(400, {"error": f"payload /incidents/action không hợp lệ: {exc}"})
+                return
+            engine = self._engine()
+            try:
+                ok, code, msg, updated = engine.apply_operator_action(inc_id, action, actor, note=note)
+            except Exception as exc:
+                if is_db_error(exc):
+                    self._metrics().inc_db_error()
+                    self._metrics().set_ready(False)
+                log.error("lỗi xử lý /incidents/action: %s", exc)
+                self._reply(500, {"error": "CSDL không sẵn sàng khi ghi nhận thao tác NOC"})
+                return
+            self._reply(code, {"ok": ok, "message": msg, "incident": updated})
+            return
+
         try:
-            group_key, alerts, truncated = parse_payload_with_meta(self.rfile.read(length))
+            group_key, alerts, truncated = parse_payload_with_meta(raw_body)
         except PayloadError as exc:
             log.warning("từ chối payload: %s", exc)
             self._reply(400, {"error": str(exc)})
@@ -157,10 +183,12 @@ def main():
 
     threading.Thread(target=engine.reconciler.startup, name="reconciler", daemon=True).start()
     ticker = engine.start_ticker()
+    tg_poller = engine.start_telegram_poller()
 
     def _handle_signal(signum, _frame):
         log.info("nhận tín hiệu %s, đang dừng webhook an toàn...", signum)
         ticker.set()
+        tg_poller.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     for sig in (signal.SIGTERM, signal.SIGINT):

@@ -56,7 +56,12 @@ CREATE TABLE IF NOT EXISTS incidents (
     resolved_at           TIMESTAMPTZ,
     created_at            TIMESTAMPTZ NOT NULL,
     updated_at            TIMESTAMPTZ NOT NULL,
-    recovering_since      TIMESTAMPTZ  -- ENG-07: root healthy again, consequences may still fire
+    recovering_since      TIMESTAMPTZ, -- ENG-07: root healthy again, consequences may still fire
+    acked_at              TIMESTAMPTZ, -- NOC-01: operator acknowledged responsibility
+    acked_by              TEXT,
+    op_closed_at          TIMESTAMPTZ, -- NOC-01: explicit operational ticket closure after recovery
+    op_closed_by          TEXT,
+    op_note               TEXT
 );
 
 CREATE TABLE IF NOT EXISTS incident_episodes (
@@ -100,6 +105,11 @@ ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_due TIMESTAMPTZ;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS pending_severity TEXT;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS merged_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE incidents ADD COLUMN IF NOT EXISTS recovering_since TIMESTAMPTZ;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS acked_at TIMESTAMPTZ;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS acked_by TEXT;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS op_closed_at TIMESTAMPTZ;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS op_closed_by TEXT;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS op_note TEXT;
 
 -- C1: one row per Telegram sendMessage/editMessageText call (ok or failed).
 -- Only a hash of the text is kept. Used to measure alert-to-card latency.
@@ -146,7 +156,14 @@ FROM test_windows;
 CREATE VIEW incidents_labeled AS
 SELECT i.*,
        w.run_id IS NOT NULL AS is_test,
-       w.run_id AS test_run_id
+       w.run_id AS test_run_id,
+       CASE
+           WHEN i.op_closed_at IS NOT NULL THEN 'CLOSED'
+           WHEN i.acked_at IS NOT NULL AND i.status = 'resolved' THEN 'INVESTIGATING'
+           WHEN i.acked_at IS NOT NULL THEN 'ACKNOWLEDGED'
+           WHEN i.status = 'resolved' THEN 'UNACKED_RECOVERED'
+           ELSE 'DETECTED'
+       END AS noc_stage
 FROM incidents i
 LEFT JOIN LATERAL (
     SELECT r.run_id FROM test_window_ranges r

@@ -14,4 +14,7 @@ datasources:
       sslmode: disable
       postgresVersion: 1600
       timescaledb: false
+      maxOpenConns: 6
+      maxIdleConns: 2
+      connMaxLifetime: 300
     editable: false

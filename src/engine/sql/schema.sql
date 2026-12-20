@@ -55,7 +55,12 @@ CREATE TABLE IF NOT EXISTS incidents (
     resolved_at           TEXT,
     created_at            TEXT    NOT NULL,
     updated_at            TEXT    NOT NULL,
-    recovering_since      TEXT    -- ENG-07: root healthy again, consequences may still fire
+    recovering_since      TEXT,   -- ENG-07: root healthy again, consequences may still fire
+    acked_at              TEXT,   -- NOC-01: operator acknowledged responsibility
+    acked_by              TEXT,
+    op_closed_at          TEXT,   -- NOC-01: explicit operational ticket closure after recovery
+    op_closed_by          TEXT,
+    op_note               TEXT
 );
 
 CREATE TABLE IF NOT EXISTS incident_episodes (
@@ -131,7 +136,14 @@ SELECT i.*,
        (SELECT tw.run_id FROM test_windows tw
          WHERE ROUND((julianday(i.t0) - julianday(tw.started_at)) * 86400, 3) >= -30
            AND ROUND((julianday(i.t0) - julianday(COALESCE(tw.ended_at, datetime(tw.started_at, '+2 hours')))) * 86400, 3) <= 900
-         ORDER BY tw.started_at DESC LIMIT 1) AS test_run_id
+         ORDER BY tw.started_at DESC LIMIT 1) AS test_run_id,
+       CASE
+           WHEN i.op_closed_at IS NOT NULL THEN 'CLOSED'
+           WHEN i.acked_at IS NOT NULL AND i.status = 'resolved' THEN 'INVESTIGATING'
+           WHEN i.acked_at IS NOT NULL THEN 'ACKNOWLEDGED'
+           WHEN i.status = 'resolved' THEN 'UNACKED_RECOVERED'
+           ELSE 'DETECTED'
+       END AS noc_stage
 FROM incidents i;
 
 -- L32 · E1: raw up/probe_success snapshots (min/max over 30 s) the correlator decided from.
