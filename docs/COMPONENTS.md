@@ -8,8 +8,8 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 |---|---|---|---|
 | `prometheus` | compose, job | Thu thập số liệu, đánh giá rule | Watchdog → deadman (EC2) + hb-a |
 | `alertmanager` | compose, job | Chuyển alert tới Engine; Watchdog tới deadman; đường thẳng Telegram khi Engine hỏng | `AlertmanagerNotificationFailed`, Watchdog |
-| `webhook` (Engine) | compose, job | Gom sự cố theo DAG, gửi thẻ Telegram | `EngineDown`, `EngineLagging`, `EngineFailOpenRelay` |
-| `postgres` (`moni_history`) | compose | Lịch sử sự cố của Engine: bằng chứng cho EVAL | Engine `moni_engine_ready` → `EngineFailOpenRelay` |
+| `webhook` (Engine) | compose, job | Gom sự cố theo DAG, quản lý vòng đời trực ca NOC (`ACK/CLOSE`), tự nạp nóng DAG và gửi thẻ Telegram | `EngineDown`, `EngineLagging`, `EngineFailOpenRelay` |
+| `postgres` (`moni_history`) | compose | Lịch sử sự cố & trạng thái trực ca NOC của Engine: nguồn dữ liệu cho Dashboard `02 · Sự cố` và EVAL | Engine `moni_engine_ready` → `EngineFailOpenRelay` |
 | `grafana` | compose | Dashboard, xem log | Probe `http://grafana:3000/api/health` (job `http`, ngoài DAG) |
 | `blackbox`, `blackbox-exporter` | compose, job | Probe HTTP/ICMP/TCP tới EC2 và đường VPN | `ProbeScrapeFailed`, `ExporterDown` |
 | `http` | job | Probe HTTP: `/healthz` công khai của EC2, Grafana | `ServiceHttpDown` |

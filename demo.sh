@@ -19,6 +19,9 @@ Usage:
   ./demo.sh [options] preflight
   ./demo.sh [options] status
   ./demo.sh [options] reset
+  ./demo.sh [options] ack <incident_id> [actor]
+  ./demo.sh [options] close <incident_id> [rca_note]
+  ./demo.sh [options] scale-check [host_count]
   ./demo.sh [options] <scenario> [start|stop]
 
 Options:
@@ -84,6 +87,7 @@ done
 
 CMD="${1:-}"
 ACTION="${2:-start}"
+EXTRA_ARG="${3:-}"
 
 if [[ -z "$CMD" ]]; then
   usage >&2
@@ -182,6 +186,17 @@ gpu_fault() {
 # prompting. SQL comes on stdin. Extra psql flags go in "$@".
 # L13: right after `start postgres` the socket is not there yet ("No such file or
 # directory"); wait up to 60 s for pg_isready before any SQL.
+# Use docker directly when the caller already has Docker socket access (e.g. moni in the
+# docker group during unattended nohup/setsid runs on VM1, where sudo would open /dev/tty
+# and freeze the background job with SIGTTIN); fall back to sudo otherwise.
+vm1_docker() {
+  if docker ps >/dev/null 2>&1; then
+    docker "$@"
+  else
+    sudo docker "$@"
+  fi
+}
+
 moni_pg_wait() {
   local i
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -189,7 +204,7 @@ moni_pg_wait() {
     return 0
   fi
   for i in $(seq 60); do
-    sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
+    vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T postgres \
       sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1 && return 0
     sleep 1
   done
@@ -206,7 +221,7 @@ moni_psql() {
     return 0
   fi
   moni_pg_wait || return 1
-  sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
+  vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T -e PGCONNECT_TIMEOUT=5 postgres \
     sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 "$@"' sh "$@" <<< "$sql"
 }
 
@@ -234,7 +249,7 @@ if firing:
     sys.exit(1)
 print("Preflight OK: all scrape targets UP and 0 non-Watchdog alerts firing.")
 PY
-  sudo docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T webhook \
+  vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T webhook \
     python -c "import json, sys, urllib.request; d = json.loads(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read().decode()); print('Engine /health:', d['status'], 'db:', d['db']); sys.exit(0 if d.get('status')=='ok' and d.get('db')=='ok' else 1)"
 }
 
@@ -260,12 +275,57 @@ if shown == 0:
     print(" (none)")
 PY
   echo "=== Recent Incidents in Engine PostgreSQL ==="
-  moni_psql <<< "SELECT id, status, severity, root_cause, t0, resolved_at FROM incidents ORDER BY id DESC LIMIT 8;" || true
+  moni_psql <<< "SELECT id, status, noc_stage, severity, root_cause, COALESCE(op_closed_by, acked_by, '-') AS operator, t0 FROM incidents_labeled ORDER BY id DESC LIMIT 8;" || true
+}
+
+do_noc_action() {
+  local act="$1" inc_id="$2" third="$3"
+  if [[ -z "$inc_id" || ! "$inc_id" =~ ^[0-9]+$ ]]; then
+    echo "[ERROR] Cần truyền số thứ tự sự cố hợp lệ (vd: ./demo.sh ${act} 12)" >&2
+    exit 2
+  fi
+  local actor="${NOC_ACTOR:-${USER:-operator}}"
+  local note=""
+  if [[ "$act" == "ack" && -n "$third" ]]; then
+    actor="$third"
+  elif [[ "$act" == "close" && -n "$third" ]]; then
+    note="$third"
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] POST /incidents/action action=%s incident_id=%s actor=%s note=%s\n' "$act" "$inc_id" "$actor" "$note"
+    return 0
+  fi
+  vm1_docker compose --env-file "$ENV_FILE" -f deploy/vm1-monitoring/compose.yaml exec -T webhook \
+    python - "$inc_id" "$act" "$actor" "$note" <<'PY'
+import json, sys, urllib.error, urllib.request
+inc_id, act, actor, note = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+req = urllib.request.Request(
+    "http://127.0.0.1:8080/incidents/action",
+    data=json.dumps({"incident_id": inc_id, "action": act, "actor": actor, "note": note}).encode("utf-8"),
+    method="POST",
+    headers={"Content-Type": "application/json"},
+)
+try:
+    with urllib.request.urlopen(req, timeout=5) as r:
+        print(r.read().decode("utf-8"))
+except urllib.error.HTTPError as e:
+    print(e.read().decode("utf-8"), file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+do_scale_check() {
+  local n="${1:-500}"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '[DRY-RUN] python3 src/tools/discover_inventory.py --benchmark-scale %s\n' "$n"
+    return 0
+  fi
+  python3 src/tools/discover_inventory.py --benchmark-scale "$n"
 }
 
 do_reset() {
   echo "Resetting all fault injections and restoring normal lab state..."
-  run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true"
+  run_vm2 "pkill -f '[c]pu-load.sh' 2>/dev/null || true; pkill -f '[m]oni_cpu_duty_worker' 2>/dev/null || true; pkill -f '[m]em-hog.py' 2>/dev/null || true"
   run_vm2 "if [ -d /mnt/moni-disktest ]; then sudo bash ~/Moni-Prototype/deploy/vm2-workload/chaos/disktest.sh clean || true; fi"
   run_vm2 "cd ~/Moni-Prototype && sudo docker compose --env-file .env -f deploy/vm2-workload/compose.yaml start postgres cadvisor node-exporter postgres-exporter >/dev/null 2>&1 || true"
   if [[ -n "${GPU_FAULT_TOKEN:-}" || "$DRY_RUN" -eq 1 ]]; then gpu_fault clear stop || true; fi
@@ -288,6 +348,14 @@ case "$CMD" in
     ;;
   reset)
     do_reset
+    exit 0
+    ;;
+  ack|close)
+    do_noc_action "$CMD" "${2:-}" "$EXTRA_ARG"
+    exit 0
+    ;;
+  scale-check)
+    do_scale_check "${2:-500}"
     exit 0
     ;;
 esac
