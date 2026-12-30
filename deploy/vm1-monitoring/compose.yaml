@@ -12,8 +12,9 @@ services:
     image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
     restart: unless-stopped
     # L63 (cơ sở S): đo 18/12 sau 2 ngày chạy, lab chỉ vài nghìn chuỗi; 1536m cũ làm tổng trần
-    # 3840 MiB trên VM1 3875 MiB. 1024m vẫn dư nhiều lần, PrometheusTSDBNearCap canh dung lượng.
-    mem_limit: 1024m
+    # 3840 MiB trên VM1 3875 MiB. L65: hạ tiếp 896m để chừa 128m cho cAdvisor VM1; vẫn dư
+    # hơn 10 lần mức đo (72 MiB), PrometheusTSDBNearCap canh dung lượng.
+    mem_limit: 896m
     logging: *default-logging
     cpus: "1.5"
     ports:
@@ -59,6 +60,30 @@ services:
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
     volumes:
       - /:/host:ro,rslave
+
+  # L65: số liệu container của chính VM1 cho dashboard 05 (Container). Cùng image và cờ với
+  # VM2; không mở cổng ra ngoài, Prometheus đọc cadvisor:8080 trong mạng compose.
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.55.1@sha256:e02855207ec07bb45ee41f720645945251f093f24c28f8c29cf718490f784922
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    cpus: "0.25"
+    privileged: true
+    devices:
+      - /dev/kmsg
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=10s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+      - --disable_metrics=percpu,sched,tcp,udp,process,hugetlb,referenced_memory,cpu_topology,resctrl,advtcp
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
 
   postgres:
     image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf

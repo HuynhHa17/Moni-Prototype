@@ -1076,6 +1076,300 @@
           "range": false
         }
       ]
+    },
+    {
+      "id": 104,
+      "type": "row",
+      "title": "Góc nhìn từ AWS (CloudWatch): Status Check, CPU Credit, CPU theo AWS",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "title": "Status Check (AWS)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "StatusCheckFailed (Maximum) do AWS tự kiểm tra phần cứng và hệ điều hành của instance. LỖI = CloudVmStatusCheckFailed sắp bật. CloudWatch trả số liệu trễ khoảng 5–10 phút so với node-exporter; ô trống nghĩa là chưa có số liệu, không phải máy hỏng.",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "decimals": 0,
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "OK",
+                  "color": "green"
+                },
+                "1": {
+                  "text": "LỖI",
+                  "color": "red"
+                },
+                "-1": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(last_over_time(aws_ec2_status_check_failed_maximum{job=\"cloud-api\"}[10m])) or on() (max(up{job=\"cloud-api\"}) * 0 - 1)",
+          "legendFormat": "aws",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "CPU Credit còn lại",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Số dư CPU credit (Minimum) của t4g.micro. Dưới 20 trong 5 phút thì CloudCpuCreditsLow bật; hết credit thì CPU bị ghìm về mức nền. CloudWatch trả số liệu trễ khoảng 5–10 phút so với node-exporter; ô trống nghĩa là chưa có số liệu, không phải máy hỏng.",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 1,
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 20
+              },
+              {
+                "color": "green",
+                "value": 50
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "CHƯA XÁC ĐỊNH",
+                  "color": "gray"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(last_over_time(aws_ec2_cpucredit_balance_minimum{job=\"cloud-api\"}[10m]))",
+          "legendFormat": "aws",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "CPU Credit theo thời gian (vạch đỏ = ngưỡng cảnh báo 20)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Credit tăng khi CPU dưới mức nền và giảm khi chạy vượt mức nền. CloudWatch trả số liệu trễ khoảng 5–10 phút so với node-exporter; ô trống nghĩa là chưa có số liệu, không phải máy hỏng.",
+      "gridPos": {
+        "x": 4,
+        "y": 25,
+        "w": 10,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 20
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(aws_ec2_cpucredit_balance_minimum{job=\"cloud-api\"})",
+          "legendFormat": "Credit còn lại (AWS)",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "CPU EC2: theo AWS (CloudWatch) và theo node-exporter (%)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Hai nguồn đo cùng một máy: AWS đo từ hypervisor qua đường public API, node-exporter đo trong máy qua hầm VPN. Hai đường lệch nhau khoảng 5–10 phút vì CloudWatch trả trễ; khi mất VPN thì chỉ còn đường AWS.",
+      "gridPos": {
+        "x": 14,
+        "y": 25,
+        "w": 10,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "noValue": "CHƯA XÁC ĐỊNH",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 85
+              }
+            ]
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(aws_ec2_cpuutilization_average{job=\"cloud-api\"})",
+          "legendFormat": "CPU theo AWS (trung bình 1 phút)",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "(100 * (1 - avg by(host) (rate(node_cpu_seconds_total{job=\"node\",host=\"cloud-workload\",mode=\"idle\"}[2m])))) and on(host) (up{job=\"node\",host=\"cloud-workload\"} == 1)",
+          "legendFormat": "CPU theo node-exporter (2m)",
+          "instant": false,
+          "range": true
+        }
+      ]
     }
   ]
 }

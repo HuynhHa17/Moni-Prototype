@@ -30,7 +30,7 @@ Thứ không có trong bảng thì xoá. Thêm hay bớt service, job Prometheus
 | `postgres` (DB `workload`) | compose | DB mục tiêu giám sát, chỉ có role `exporter` đọc số liệu | `WorkloadDatabaseDown` |
 | `postgres-exporter` | compose, job `postgres` | Số liệu DB | `ExporterDown` |
 | `workload-db` | nút DAG | PostgreSQL trên VM2 (alias `postgres`, `postgres-exporter`) | `WorkloadDatabaseDown` |
-| `cadvisor` | compose, job, nút DAG | Số liệu container. Chỉ đặt ở VM2: EC2 quá yếu (1 GB, credit CPU), VM1 canh container bằng job scrape/probe riêng | `ExporterDown`, `ContainerDown` |
+| `cadvisor` | compose, job, nút DAG | Số liệu container cho dashboard 05. Đặt ở VM2 (nút DAG `cadvisor`) và VM1 (`cadvisor:8080`, 128m, không nằm trong DAG nên `ExporterDown` của nó không gắn `node`). EC2 không đặt: quá yếu (1 GB, credit CPU) | `ExporterDown`, `ContainerDown` |
 | `gpu-sim` | compose | 1 GPU giả lập chuẩn dcgm-exporter | `ExporterDown`, rule GPU |
 | `gpu` | job | Scrape `gpu-sim` | `ExporterDown` |
 | `gpu-0` | nút DAG | GPU 0 của `gpu-sim` | `GpuLost`, `GpuOverheat`, `GpuEccDoubleBit` |
