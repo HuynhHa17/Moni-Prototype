@@ -10,7 +10,7 @@ groups:
           severity: warning
           moni_state: unknown
           type: collection
-          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if eq $labels.job "cadvisor" }}cadvisor{{ end }}'
+          node: '{{ if and (eq $labels.job "node") (ne $labels.path "tailscale") }}node-exporter{{ else if and (eq $labels.job "cadvisor") (ne $labels.host "monitoring-vm1") }}cadvisor{{ end }}'
         annotations:
           summary: "Prometheus không thu thập được {{ $labels.job }} tại {{ $labels.instance }}"
           description: "up = 0 liên tục ít nhất 1 phút. Số liệu của target này không còn cập nhật nên trạng thái là chưa xác định; không phải bằng chứng host đã tắt hay dịch vụ vẫn ổn."
