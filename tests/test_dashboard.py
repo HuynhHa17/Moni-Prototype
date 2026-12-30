@@ -194,6 +194,33 @@ class AllDashboardsSuiteTests(unittest.TestCase):
         self.assertNotIn(4, panels)
         self.assertIn('mode="steal"', panels[13]["targets"][0]["expr"])
 
+    def test_cloud_dashboard_shows_what_aws_cloudwatch_sees(self):
+        """L65: CloudWatch data was collected but drawn nowhere."""
+        cloud = self.dashboards["cloud.json"]
+        rows = [p for p in cloud["panels"] if p["type"] == "row"]
+        aws_row = [r for r in rows if "CloudWatch" in r["title"]]
+        self.assertEqual(len(aws_row), 1, [r["title"] for r in rows])
+        row_y = aws_row[0]["gridPos"]["y"]
+        below = [p for p in cloud["panels"] if p["type"] != "row" and p["gridPos"]["y"] > row_y]
+        exprs = [t["expr"] for p in below for t in p.get("targets", [])]
+        for metric in ("aws_ec2_cpucredit_balance_minimum", "aws_ec2_status_check_failed_maximum",
+                       "aws_ec2_cpuutilization_average"):
+            with self.subTest(metric=metric):
+                self.assertTrue(any(f'{metric}{{job="cloud-api"}}' in e for e in exprs), metric)
+        credit = [p for p in below if any("cpucredit" in t["expr"] for t in p.get("targets", []))]
+        self.assertTrue(credit)
+        for panel in credit:
+            steps = [s["value"] for s in panel["fieldConfig"]["defaults"]["thresholds"]["steps"]]
+            self.assertIn(20, steps, "same threshold as CloudCpuCreditsLow")
+        status = [p for p in below if any("status_check" in t["expr"] for t in p.get("targets", []))]
+        texts = {v["text"] for p in status for m in p["fieldConfig"]["defaults"].get("mappings", [])
+                 for v in (m["options"].values() if m["type"] == "value" else [])}
+        self.assertTrue({"OK", "LỖI"} <= texts, texts)
+        cpu = [p for p in below if any("cpuutilization" in t["expr"] for t in p.get("targets", []))]
+        self.assertEqual(len(cpu), 1)
+        self.assertTrue(any('node_cpu_seconds_total{job="node",host="cloud-workload"' in t["expr"]
+                            for t in cpu[0]["targets"]), "AWS CPU next to node-exporter CPU")
+
     def test_gpu_dashboard_uses_dcgm_metrics_and_lists_gpu_alerts(self):
         gpu = self.dashboards["gpu.json"]
         panels = {p["id"]: p for p in gpu["panels"]}
